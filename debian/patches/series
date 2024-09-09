@@ -16,3 +16,4 @@ debian/reftests-Allow-minor-differences-to-be-tolerated.patch
 debian/Disable-inscription-markup.ui-reftest.patch
 debian/Disable-clipboard-test.patch
 gooroom/gooroom-fix-error-when-searching-with-Double-byte-character-set.patch
+gooroom/gooroom-gdkdrag-x11-handle-GDK_TOUCH_-events.patch
