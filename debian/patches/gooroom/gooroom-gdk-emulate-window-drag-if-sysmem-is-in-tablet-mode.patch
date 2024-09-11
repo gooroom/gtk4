@@ -1,0 +1,63 @@
+diff --git a/gdk/gdk.c b/gdk/gdk.c
+index e6a1ebb..4d05db7 100644
+--- a/gdk/gdk.c
++++ b/gdk/gdk.c
+@@ -140,6 +140,8 @@ static const GdkDebugKey gdk_debug_keys[] = {
+ G_DEFINE_CONSTRUCTOR(stash_desktop_startup_notification_id)
+ #endif
+
++static guint is_tablet_mode = -1;
++
+ static char *startup_notification_id = NULL;
+
+ static void
+@@ -421,3 +423,12 @@ gdk_source_set_static_name_by_id (guint           tag,
+
+   g_source_set_static_name (source, name);
+ }
++
++gboolean
++gdk_gooroom_is_tablet_mode (void)
++{
++  if (is_tablet_mode == -1)
++    is_tablet_mode = g_file_test ("/etc/gooroom/.tablet-mode", G_FILE_TEST_EXISTS);
++
++  return is_tablet_mode;
++}
+diff --git a/gdk/gdkprivate.h b/gdk/gdkprivate.h
+index 3c125a9..cc024d4 100644
+--- a/gdk/gdkprivate.h
++++ b/gdk/gdkprivate.h
+@@ -27,6 +27,8 @@ gboolean gdk_running_in_sandbox (void);
+ gboolean gdk_should_use_portal (void);
+
+ const char *   gdk_get_startup_notification_id (void);
++gboolean gdk_gooroom_is_tablet_mode (void);
++
+
+ PangoDirection gdk_unichar_direction (gunichar    ch) G_GNUC_CONST;
+ PangoDirection gdk_find_base_dir     (const char *text,
+diff --git a/gdk/x11/gdksurface-x11.c b/gdk/x11/gdksurface-x11.c
+index 7c0f466..562625f 100644
+--- a/gdk/x11/gdksurface-x11.c
++++ b/gdk/x11/gdksurface-x11.c
+@@ -4511,7 +4511,8 @@ gdk_x11_toplevel_begin_resize (GdkToplevel    *toplevel,
+   gdk_x11_surface_get_root_coords (surface, x, y, &root_x, &root_y);
+
+   /* Avoid EWMH for touch devices */
+-  if (_should_perform_ewmh_drag (surface, device))
++  if (!gdk_gooroom_is_tablet_mode() &&
++      _should_perform_ewmh_drag (surface, device))
+     wmspec_resize_drag (surface, edge, device, button, root_x, root_y, timestamp);
+   else
+     emulate_resize_drag (surface, edge, device, button, root_x, root_y, timestamp);
+@@ -4540,7 +4541,8 @@ gdk_x11_toplevel_begin_move (GdkToplevel *toplevel,
+   gdk_x11_surface_get_root_coords (surface, x, y, &root_x, &root_y);
+
+   /* Avoid EWMH for touch devices */
+-  if (_should_perform_ewmh_drag (surface, device))
++  if (!gdk_gooroom_is_tablet_mode() &&
++      _should_perform_ewmh_drag (surface, device))
+     wmspec_moveresize (surface, direction, device, button, root_x, root_y, timestamp);
+   else
+     emulate_move_drag (surface, device, button, root_x, root_y, timestamp);

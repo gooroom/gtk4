@@ -17,3 +17,4 @@ debian/Disable-inscription-markup.ui-reftest.patch
 debian/Disable-clipboard-test.patch
 gooroom/gooroom-fix-error-when-searching-with-Double-byte-character-set.patch
 gooroom/gooroom-gdkdrag-x11-handle-GDK_TOUCH_-events.patch
+gooroom/gooroom-gdk-emulate-window-drag-if-sysmem-is-in-tablet-mode.patch
