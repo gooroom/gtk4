@@ -35,10 +35,12 @@
 /**
  * GtkStackSwitcher:
  *
- * The `GtkStackSwitcher` shows a row of buttons to switch between `GtkStack`
- * pages.
+ * Shows a row of buttons to switch between `GtkStack` pages.
  *
- * ![An example GtkStackSwitcher](stackswitcher.png)
+ * <picture>
+ *   <source srcset="stackswitcher-dark.png" media="(prefers-color-scheme: dark)">
+ *   <img alt="An example GtkStackSwitcher" src="stackswitcher.png">
+ * </picture>
  *
  * It acts as a controller for the associated `GtkStack`.
  *
@@ -60,8 +62,8 @@
  *
  * # Accessibility
  *
- * `GtkStackSwitcher` uses the %GTK_ACCESSIBLE_ROLE_TAB_LIST role
- * and uses the %GTK_ACCESSIBLE_ROLE_TAB for its buttons.
+ * `GtkStackSwitcher` uses the [enum@Gtk.AccessibleRole.tab_list] role
+ * and uses the [enum@Gtk.AccessibleRole.tab] role for its buttons.
  *
  * # Orientable
  *
@@ -412,7 +414,7 @@ unset_stack (GtkStackSwitcher *switcher)
 }
 
 /**
- * gtk_stack_switcher_set_stack: (attributes org.gtk.Method.set_property=stack)
+ * gtk_stack_switcher_set_stack:
  * @switcher: a `GtkStackSwitcher`
  * @stack: (nullable): a `GtkStack`
  *
@@ -437,7 +439,7 @@ gtk_stack_switcher_set_stack (GtkStackSwitcher *switcher,
 }
 
 /**
- * gtk_stack_switcher_get_stack: (attributes org.gtk.Method.get_property=stack)
+ * gtk_stack_switcher_get_stack:
  * @switcher: a `GtkStackSwitcher`
  *
  * Retrieves the stack.
@@ -542,7 +544,7 @@ gtk_stack_switcher_class_init (GtkStackSwitcherClass *class)
   object_class->finalize = gtk_stack_switcher_finalize;
 
   /**
-   * GtkStackSwitcher:stack: (attributes org.gtk.Property.get=gtk_stack_switcher_get_stack org.gtk.Property.set=gtk_stack_switcher_set_stack)
+   * GtkStackSwitcher:stack:
    *
    * The stack.
    */

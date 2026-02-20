@@ -62,12 +62,18 @@
 #include "gtkimcontextquartz.h"
 #endif
 
+#ifdef GDK_WINDOWING_ANDROID
+#include "gtkimcontextandroid.h"
+#endif
+
 #ifdef G_OS_WIN32
 #include <windows.h>
 #endif
 
-#define SIMPLE_ID "gtk-im-context-simple"
-#define NONE_ID   "gtk-im-context-none"
+#define SIMPLE_ID     "gtk-im-context-simple"
+#define ALT_SIMPLE_ID "simple"
+#define NONE_ID       "gtk-im-context-none"
+#define ALT_NONE_ID   "none"
 
 /**
  * _gtk_im_module_create:
@@ -137,6 +143,13 @@ match_backend (GdkDisplay *display,
     return FALSE;
 #endif
 
+  if (g_strcmp0 (context_id, "android") == 0)
+#ifdef GDK_WINDOWING_ANDROID
+    return GDK_IS_ANDROID_DISPLAY (display);
+#else
+    return FALSE;
+#endif
+
   return TRUE;
 }
 
@@ -151,9 +164,11 @@ lookup_immodule (GdkDisplay  *display,
       if (!match_backend (display, immodules_list[i]))
         continue;
 
-      if (g_strcmp0 (immodules_list[i], SIMPLE_ID) == 0)
+      if (g_strcmp0 (immodules_list[i], SIMPLE_ID) == 0 ||
+          g_strcmp0 (immodules_list[i], ALT_SIMPLE_ID) == 0)
         return SIMPLE_ID;
-      else if (g_strcmp0 (immodules_list[i], NONE_ID) == 0)
+      else if (g_strcmp0 (immodules_list[i], NONE_ID) == 0 ||
+               g_strcmp0 (immodules_list[i], ALT_NONE_ID) == 0)
         return NONE_ID;
       else
         {
@@ -199,6 +214,16 @@ _gtk_im_module_get_default_context_id (GdkDisplay *display)
 
       if (context_id)
         return context_id;
+      else
+        {
+          static gboolean warned;
+
+          if (!warned)
+            {
+              g_warning ("No IM module matching GTK_IM_MODULE=%s found", envvar);
+              warned = TRUE;
+            }
+        }
     }
 
   /* Check if the certain immodule is set in XSETTINGS. */
@@ -270,6 +295,9 @@ gtk_im_modules_init (void)
 #endif
 #ifdef GDK_WINDOWING_MACOS
   g_type_ensure (gtk_im_context_quartz_get_type ());
+#endif
+#ifdef GDK_WINDOWING_ANDROID
+  g_type_ensure (gtk_im_context_android_get_type ());
 #endif
 
   scope = g_io_module_scope_new (G_IO_MODULE_SCOPE_BLOCK_DUPLICATES);

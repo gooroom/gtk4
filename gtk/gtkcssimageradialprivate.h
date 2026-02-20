@@ -17,8 +17,7 @@
  * Authors: Matthias Clasen <mclasen@redhat.com>
  */
 
-#ifndef __GTK_CSS_IMAGE_RADIAL_PRIVATE_H__
-#define __GTK_CSS_IMAGE_RADIAL_PRIVATE_H__
+#pragma once
 
 #include "gtk/gtkcssimageprivate.h"
 #include "gtk/gtkcssvalueprivate.h"
@@ -55,8 +54,13 @@ struct _GtkCssImageRadial
 
   GtkCssValue *position;
   GtkCssValue *sizes[2];
+
+  GtkCssColorSpace color_space;
+  GtkCssHueInterpolation hue_interp;
+
   guint n_stops;
   GtkCssImageRadialColorStop *color_stops;
+
   GtkCssRadialSize size;
   guint circle : 1;
   guint repeating :1;
@@ -71,4 +75,3 @@ GType          _gtk_css_image_radial_get_type             (void) G_GNUC_CONST;
 
 G_END_DECLS
 
-#endif /* __GTK_CSS_IMAGE_RADIAL_PRIVATE_H__ */

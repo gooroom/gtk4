@@ -1,5 +1,10 @@
 gtk_tests = [
   # testname, optional extra sources
+  ['testcursor'],
+  ['callbackcursor'],
+  ['devicepixels'],
+  ['testsections'],
+  ['testfilelauncher'],
   ['input'],
   ['testpopup'],
   ['testupload'],
@@ -13,7 +18,6 @@ gtk_tests = [
   ['animated-revealing', ['frame-stats.c', 'variable.c']],
   ['motion-compression'],
   ['scrolling-performance', ['frame-stats.c', 'variable.c']],
-  ['blur-performance', ['../gsk/gskcairoblur.c']],
   ['simple'],
   ['video-timer', ['variable.c']],
   ['testaccel'],
@@ -22,15 +26,15 @@ gtk_tests = [
   ['testappchooserbutton'],
   ['testassistant'],
   ['testbaseline'],
+  ['testbaseline2'],
   ['testcalendar'],
-  ['testclipboard2'],
   ['testcombo'],
   ['testcolumnview'],
   ['testcombochange'],
   ['testcellrenderertext'],
   ['testdialog'],
-  ['testdnd'],
   ['testdnd2'],
+  ['testdndresize'],
   ['testellipsise'],
   ['testentrycompletion'],
   ['testentryicons'],
@@ -101,6 +105,7 @@ gtk_tests = [
   ['teststack'],
   ['testrevealer'],
   ['testrevealer2'],
+  ['testsuspended'],
   ['testwindowsize'],
   ['testpopover'],
   ['listmodel'],
@@ -117,11 +122,21 @@ gtk_tests = [
   ['testwindowdrag'],
   ['testinhibitshortcuts'],
   ['testzoom'],
-  ['testdatatable', ['frame-stats.c', 'variable.c']]
+  ['testdatatable', ['frame-stats.c', 'variable.c']],
+  ['testfiledialog'],
 ]
 
 if os_unix
-  gtk_tests += [['testfontchooserdialog']]
+  gtk_tests += [
+    ['testfontchooserdialog'],
+    ['parallel', [], [ libgtk_static_dep, libm ] ],
+  ]
+endif
+
+if os_linux
+  gtk_tests += [
+    ['testdmabuf', ['testdmabuf.c', 'gtkclipper.c']],
+  ]
 endif
 
 if x11_enabled
@@ -135,17 +150,14 @@ test_args = ['-DGTK_SRCDIR="@0@"'.format(meson.current_source_dir())]
 foreach t: gtk_tests
   test_name = t.get(0)
   test_srcs = ['@0@.c'.format(test_name), t.get(1, [])]
+  test_libs = t.get(2,[])
+  if test_libs == []
+    test_libs = [ libgtk_dep, libm ]
+  endif
   executable(test_name,
     sources: test_srcs,
     include_directories: [confinc, gdkinc],
     c_args: test_args + common_cflags,
-    dependencies: [libgtk_dep, libm],
+    dependencies: test_libs,
   )
 endforeach
-
-if libsysprof_dep.found()
-  executable('testperf',
-    sources: 'testperf.c',
-    dependencies: [libsysprof_dep, platform_gio_dep, libm],
-  )
-endif

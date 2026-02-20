@@ -195,7 +195,7 @@ gtk_message_row_update (GtkMessageRow *row)
   if (priv->message->resent_by)
     gtk_button_set_label (GTK_BUTTON (priv->resent_by_button), priv->message->resent_by);
 
-  if (strcmp (priv->message->sender_nick, "@GTKtoolkit") == 0)
+  if (strcmp (priv->message->sender_nick, "GTKtoolkit") == 0)
     gtk_image_set_from_icon_name (priv->avatar_image, "org.gtk.Demo4");
   else
     gtk_image_set_from_paintable (priv->avatar_image, GDK_PAINTABLE (avatar_texture_other));
@@ -380,7 +380,6 @@ do_listbox (GtkWidget *do_widget)
         {
           message = gtk_message_new (lines[i]);
           row = gtk_message_row_new (message);
-          gtk_widget_show (GTK_WIDGET (row));
           gtk_list_box_insert (GTK_LIST_BOX (listbox), GTK_WIDGET (row), -1);
         }
 
@@ -389,7 +388,7 @@ do_listbox (GtkWidget *do_widget)
     }
 
   if (!gtk_widget_get_visible (window))
-    gtk_widget_show (window);
+    gtk_widget_set_visible (window, TRUE);
   else
     gtk_window_destroy (GTK_WINDOW (window));
 

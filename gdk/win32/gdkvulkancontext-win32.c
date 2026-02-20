@@ -30,32 +30,22 @@
 #include "gdkprivate-win32.h"
 #include "gdkwin32misc.h"
 
-extern HINSTANCE	 _gdk_dll_hinstance;
-
 G_DEFINE_TYPE (GdkWin32VulkanContext, gdk_win32_vulkan_context, GDK_TYPE_VULKAN_CONTEXT)
 
 static VkResult
 gdk_win32_vulkan_context_create_surface (GdkVulkanContext *context,
                                          VkSurfaceKHR     *surface)
 {
-  GdkSurface *window = gdk_draw_context_get_surface (GDK_DRAW_CONTEXT (context));
+  GdkSurface *gdk_surface = gdk_draw_context_get_surface (GDK_DRAW_CONTEXT (context));
   GdkDisplay *display = gdk_draw_context_get_display (GDK_DRAW_CONTEXT (context));
-  GdkWin32Surface *win32_surface = GDK_WIN32_SURFACE (window);
   VkWin32SurfaceCreateInfoKHR info;
   VkResult result;
 
   info.sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR;
   info.pNext = NULL;
   info.flags = 0;
-  info.hinstance = _gdk_dll_hinstance;
-  info.hwnd = GDK_SURFACE_HWND (window);
-
-  /* This is necessary so that Vulkan sees the Window.
-   * Usually, vkCreateWin32SurfaceKHR() will not cause a problem to happen as
-   * it just creates resources, but further calls with the resulting surface
-   * do cause issues.
-   */
-  gdk_display_sync (display);
+  info.hinstance = this_module ();
+  info.hwnd = GDK_SURFACE_HWND (gdk_surface);
 
   result = GDK_VK_CHECK (vkCreateWin32SurfaceKHR,
                          gdk_vulkan_context_get_instance (context),
@@ -67,13 +57,20 @@ gdk_win32_vulkan_context_create_surface (GdkVulkanContext *context,
 }
 
 static void
-gdk_win32_vulkan_context_begin_frame (GdkDrawContext *draw_context,
-                                      gboolean        prefers_high_depth,
-                                      cairo_region_t *update_area)
+gdk_win32_vulkan_context_begin_frame (GdkDrawContext  *draw_context,
+                                      GdkMemoryDepth   depth,
+                                      cairo_region_t  *update_area,
+                                      GdkColorState  **out_color_state,
+                                      GdkMemoryDepth  *out_depth)
 {
   gdk_win32_surface_handle_queued_move_resize (draw_context);
 
-  GDK_DRAW_CONTEXT_CLASS (gdk_win32_vulkan_context_parent_class)->begin_frame (draw_context, prefers_high_depth, update_area);
+  GDK_DRAW_CONTEXT_CLASS (gdk_win32_vulkan_context_parent_class)->begin_frame (draw_context, depth, update_area, out_color_state, out_depth);
+}
+
+static void
+gdk_win32_vulkan_context_empty_frame (GdkDrawContext *draw_context)
+{
 }
 
 static void
@@ -84,6 +81,7 @@ gdk_win32_vulkan_context_class_init (GdkWin32VulkanContextClass *klass)
 
   context_class->create_surface = gdk_win32_vulkan_context_create_surface;
   draw_context_class->begin_frame = gdk_win32_vulkan_context_begin_frame;
+  draw_context_class->empty_frame = gdk_win32_vulkan_context_empty_frame;
 }
 
 static void

@@ -174,7 +174,7 @@ new_window (GApplication *app)
                     G_CALLBACK (row_without_gaction_activated_cb), label);
 
   /* let the show begin */
-  gtk_widget_show (GTK_WIDGET (window));
+  gtk_window_present (GTK_WINDOW (window));
 }
 
 static void
@@ -203,7 +203,7 @@ test_app_new (void)
 
   test_app = g_object_new (test_app_get_type (),
                            "application-id", "org.gtk.testlist4",
-                           "flags", G_APPLICATION_FLAGS_NONE,
+                           "flags", G_APPLICATION_DEFAULT_FLAGS,
                            NULL);
 
   return test_app;

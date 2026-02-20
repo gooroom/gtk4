@@ -25,6 +25,7 @@
 #include "config.h"
 #include "gtkdrawingarea.h"
 #include "gtkmarshalers.h"
+#include "gdk/gdkmarshalers.h"
 #include "gtkprivate.h"
 #include "gtksnapshot.h"
 #include "gtkwidgetprivate.h"
@@ -59,9 +60,12 @@ static guint signals[LAST_SIGNAL] = { 0, };
 /**
  * GtkDrawingArea:
  *
- * `GtkDrawingArea` is a widget that allows drawing with cairo.
+ * Allows drawing with cairo.
  *
- * ![An example GtkDrawingArea](drawingarea.png)
+ * <picture>
+ *   <source srcset="drawingarea-dark.png" media="(prefers-color-scheme: dark)">
+ *   <img alt="An example GtkDrawingArea" src="drawingarea.png">
+ * </picture>
  *
  * It’s essentially a blank widget; you can draw on it. After
  * creating a drawing area, the application may want to connect to:
@@ -91,17 +95,14 @@ static guint signals[LAST_SIGNAL] = { 0, };
  *                gpointer        data)
  * {
  *   GdkRGBA color;
- *   GtkStyleContext *context;
- *
- *   context = gtk_widget_get_style_context (GTK_WIDGET (area));
  *
  *   cairo_arc (cr,
  *              width / 2.0, height / 2.0,
  *              MIN (width, height) / 2.0,
  *              0, 2 * G_PI);
  *
- *   gtk_style_context_get_color (context,
- *                                &color);
+ *   gtk_widget_get_color (GTK_WIDGET (area),
+ *                         &color);
  *   gdk_cairo_set_source_rgba (cr, &color);
  *
  *   cairo_fill (cr);
@@ -281,7 +282,7 @@ gtk_drawing_area_class_init (GtkDrawingAreaClass *class)
   widget_class->snapshot = gtk_drawing_area_snapshot;
 
   /**
-   * GtkDrawingArea:content-width: (attributes org.gtk.Property.get=gtk_drawing_area_get_content_width org.gtk.Property.set=gtk_drawing_area_set_content_width)
+   * GtkDrawingArea:content-width:
    *
    * The content width.
    */
@@ -291,7 +292,7 @@ gtk_drawing_area_class_init (GtkDrawingAreaClass *class)
                       GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkDrawingArea:content-height: (attributes org.gtk.Property.get=gtk_drawing_area_get_content_height org.gtk.Property.set=gtk_drawing_area_set_content_height)
+   * GtkDrawingArea:content-height:
    *
    * The content height.
    */
@@ -320,11 +321,11 @@ gtk_drawing_area_class_init (GtkDrawingAreaClass *class)
                   G_SIGNAL_RUN_LAST,
                   G_STRUCT_OFFSET (GtkDrawingAreaClass, resize),
                   NULL, NULL,
-                  _gtk_marshal_VOID__INT_INT,
+                  _gdk_marshal_VOID__INT_INT,
                   G_TYPE_NONE, 2, G_TYPE_INT, G_TYPE_INT);
   g_signal_set_va_marshaller (signals[RESIZE],
                               G_TYPE_FROM_CLASS (class),
-                              _gtk_marshal_VOID__INT_INTv);
+                              _gdk_marshal_VOID__INT_INTv);
 }
 
 static void
@@ -347,7 +348,7 @@ gtk_drawing_area_new (void)
 }
 
 /**
- * gtk_drawing_area_set_content_width: (attributes org.gtk.Method.set_property=content-width)
+ * gtk_drawing_area_set_content_width:
  * @self: a `GtkDrawingArea`
  * @width: the width of contents
  *
@@ -379,7 +380,7 @@ gtk_drawing_area_set_content_width (GtkDrawingArea *self,
 }
 
 /**
- * gtk_drawing_area_get_content_width: (attributes org.gtk.Method.get_property=content-width)
+ * gtk_drawing_area_get_content_width:
  * @self: a `GtkDrawingArea`
  *
  * Retrieves the content width of the `GtkDrawingArea`.
@@ -397,7 +398,7 @@ gtk_drawing_area_get_content_width (GtkDrawingArea *self)
 }
 
 /**
- * gtk_drawing_area_set_content_height: (attributes org.gtk.Method.set_property=content-height)
+ * gtk_drawing_area_set_content_height:
  * @self: a `GtkDrawingArea`
  * @height: the height of contents
  *
@@ -429,7 +430,7 @@ gtk_drawing_area_set_content_height (GtkDrawingArea *self,
 }
 
 /**
- * gtk_drawing_area_get_content_height: (attributes org.gtk.Method.get_property=content-height)
+ * gtk_drawing_area_get_content_height:
  * @self: a `GtkDrawingArea`
  *
  * Retrieves the content height of the `GtkDrawingArea`.
@@ -449,9 +450,9 @@ gtk_drawing_area_get_content_height (GtkDrawingArea *self)
 /**
  * gtk_drawing_area_set_draw_func:
  * @self: a `GtkDrawingArea`
- * @draw_func: (nullable): callback that lets you draw
- *   the drawing area's contents
- * @user_data: (closure): user data passed to @draw_func
+ * @draw_func: (nullable) (scope notified) (closure user_data) (destroy destroy): callback
+ *   that lets you draw the drawing area's contents
+ * @user_data: user data passed to @draw_func
  * @destroy: destroy notifier for @user_data
  *
  * Setting a draw function is the main thing you want to do when using

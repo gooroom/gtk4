@@ -16,14 +16,17 @@
  * License along with this library. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef __GTK_FILE_FILTER_PRIVATE_H__
-#define __GTK_FILE_FILTER_PRIVATE_H__
+#pragma once
 
 #include <gtk/gtkfilefilter.h>
 #include <gdk/gdkconfig.h>
 
 #ifdef GDK_WINDOWING_MACOS
 #import <Foundation/Foundation.h>
+#endif
+
+#ifdef GDK_WINDOWING_ANDROID
+#include <jni.h>
 #endif
 
 G_BEGIN_DECLS
@@ -34,7 +37,9 @@ char ** _gtk_file_filter_get_as_patterns (GtkFileFilter      *filter);
 NSArray * _gtk_file_filter_get_as_pattern_nsstrings (GtkFileFilter *filter);
 #endif
 
+#ifdef GDK_WINDOWING_ANDROID
+void _gtk_file_filter_store_types_in_list (GtkFileFilter *filter, jobject list);
+#endif
 
 G_END_DECLS
 
-#endif /* __GTK_FILE_FILTER_PRIVATE_H__ */

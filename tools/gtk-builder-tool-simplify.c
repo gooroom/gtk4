@@ -1,6 +1,6 @@
 /*  Copyright 2015 Red Hat, Inc.
  *
- * GTK+ is free software; you can redistribute it and/or modify it
+ * GTK is free software; you can redistribute it and/or modify it
  * under the terms of the GNU Lesser General Public License as
  * published by the Free Software Foundation; either version 2 of the
  * License, or (at your option) any later version.
@@ -11,7 +11,7 @@
  * Lesser General Public License for more details.
  *
  * You should have received a copy of the GNU Lesser General Public
- * License along with GTK+; see the file COPYING.  If not,
+ * License along with GTK; see the file COPYING.  If not,
  * see <http://www.gnu.org/licenses/>.
  *
  * Author: Matthias Clasen
@@ -23,7 +23,7 @@
 #include <string.h>
 #include <errno.h>
 
-#include <glib/gi18n.h>
+#include <glib/gi18n-lib.h>
 #include <glib/gprintf.h>
 #include <glib/gstdio.h>
 #include <gtk/gtk.h>
@@ -141,7 +141,10 @@ canonical_boolean_value (MyParserData *data,
   gboolean b = FALSE;
 
   if (gtk_builder_value_from_string_type (data->builder, G_TYPE_BOOLEAN, string, &value, NULL))
-    b = g_value_get_boolean (&value);
+    {
+      b = g_value_get_boolean (&value);
+      g_value_unset (&value);
+    }
 
   return b ? "1" : "0";
 }
@@ -367,10 +370,12 @@ get_property_pspec (MyParserData *data,
       {
         GObjectClass *cell_class;
 
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
         /* We're just assuming that the cell layout is using a GtkCellAreaBox. */
         cell_class = g_type_class_ref (GTK_TYPE_CELL_AREA_BOX);
         pspec = gtk_cell_area_class_find_cell_property (GTK_CELL_AREA_CLASS (cell_class), canonical_name);
         g_type_class_unref (cell_class);
+G_GNUC_END_IGNORE_DEPRECATIONS
       }
       break;
 
@@ -627,13 +632,18 @@ canonical_enum_value (MyParserData *data,
 
   if (gtk_builder_value_from_string_type (data->builder, type, string, &value, NULL))
     {
+      char *strval;
       GEnumClass *eclass = g_type_class_ref (type);
       GEnumValue *evalue = g_enum_get_value (eclass, g_value_get_enum (&value));
 
       if (evalue)
-        return g_strdup (evalue->value_nick);
+        strval = g_strdup (evalue->value_nick);
       else
-        return g_strdup_printf ("%d", g_value_get_enum (&value));
+        strval = g_strdup_printf ("%d", g_value_get_enum (&value));
+
+      g_type_class_unref (eclass);
+      g_value_unset (&value);
+      return strval;
     }
 
   return NULL;
@@ -646,10 +656,31 @@ warn_missing_property (Element      *element,
                        const char   *property_name,
                        PropKind      kind)
 {
-  const char *kind_str[] = { "", "Packing ", "Cell ", "Layout " };
+  char *name;
+  char *msg;
 
-  g_printerr (_("%s:%d: %sproperty %s::%s not found\n"),
-              data->input_filename, element->line_number, kind_str[kind], class_name, property_name);
+  name = g_strconcat (class_name, "::", property_name, NULL);
+  switch (kind)
+    {
+    case PROP_KIND_OBJECT:
+      msg = g_strdup_printf (_("Property %s not found"), name);
+      break;
+    case PROP_KIND_PACKING:
+      msg = g_strdup_printf (_("Packing property %s not found"), name);
+      break;
+    case PROP_KIND_CELL_PACKING:
+      msg = g_strdup_printf (_("Cell property %s not found"), name);
+      break;
+    case PROP_KIND_LAYOUT:
+      msg = g_strdup_printf (_("Layout property %s not found"), name);
+      break;
+    default:
+      g_assert_not_reached ();
+    }
+
+  g_printerr ("%s:%d: %s\n", data->input_filename, element->line_number, msg);
+  g_free (name);
+  g_free (msg);
 }
 
 static gboolean
@@ -1277,6 +1308,117 @@ rewrite_paned (Element *element,
 }
 
 static void
+replace_child_by_property (Element *element,
+                           Element *child,
+                           const char *property,
+                           MyParserData *data)
+{
+  Element *obj, *elt;
+
+  obj = child->children->data;
+  g_assert (obj && g_str_equal (obj->element_name, "object"));
+  child->children = g_list_remove (child->children, obj);
+
+  elt = g_new0 (Element, 1);
+  elt->parent = element;
+  elt->element_name = g_strdup ("property");
+  elt->attribute_names = g_new0 (char *, 2);
+  elt->attribute_names[0] = g_strdup ("name");
+  elt->attribute_values = g_new0 (char *, 2);
+  elt->attribute_values[0] = g_strdup (property);
+  elt->children = g_list_prepend (NULL, obj);
+
+  for (GList *l = element->children; l; l = l->next)
+    {
+      if (l->data == child)
+        {
+          l->data = elt;
+          elt = NULL;
+          free_element (child);
+          break;
+        }
+     }
+
+  g_assert (elt == NULL);
+}
+
+static void
+rewrite_start_end_children (Element      *element,
+                            MyParserData *data)
+{
+  Element *start_child = NULL;
+  Element *end_child = NULL;
+  GList *l;
+
+  for (l = element->children; l; l = l->next)
+    {
+      Element *child = l->data;
+
+      if (!g_str_equal (child->element_name, "child"))
+        continue;
+
+      if (has_attribute (child, "type", "start"))
+        start_child = child;
+      else if (has_attribute (child, "type", "end"))
+        end_child = child;
+      else if (start_child == NULL)
+        start_child = child;
+      else if (end_child == NULL)
+        end_child = child;
+      else
+        g_warning ("%s only accepts two children", get_class_name (element));
+    }
+
+  if (start_child)
+    replace_child_by_property (element, start_child, "start-child", data);
+
+  if (end_child)
+    replace_child_by_property (element, end_child, "end-child", data);
+}
+
+static void
+rewrite_start_center_end_children (Element      *element,
+                                   MyParserData *data)
+{
+  Element *start_child = NULL;
+  Element *center_child = NULL;
+  Element *end_child = NULL;
+  GList *l;
+
+  for (l = element->children; l; l = l->next)
+    {
+      Element *child = l->data;
+
+      if (!g_str_equal (child->element_name, "child"))
+        continue;
+
+      if (has_attribute (child, "type", "start"))
+        start_child = child;
+      else if (has_attribute (child, "type", "center"))
+        center_child = child;
+      else if (has_attribute (child, "type", "end"))
+        end_child = child;
+      else if (start_child == NULL)
+        start_child = child;
+      else if (center_child == NULL)
+        center_child = child;
+      else if (end_child == NULL)
+        end_child = child;
+      else
+        g_warning (_("%s only accepts three children"), get_class_name (element));
+    }
+
+  if (start_child)
+    replace_child_by_property (element, start_child, "start-widget", data);
+
+  if (center_child)
+    replace_child_by_property (element, center_child, "center-widget", data);
+
+  if (end_child)
+    replace_child_by_property (element, end_child, "end-widget", data);
+}
+
+static void
 rewrite_dialog (Element *element,
                MyParserData *data)
 {
@@ -1457,10 +1599,33 @@ write_box_prop (Element *element,
   return element;
 }
 
+static Element *
+rewrite_start_end_box_children (Element *element,
+                                const char *type,
+                                GtkOrientation orientation,
+                                GList *children)
+{
+  Element *child;
+  Element *object;
+
+  child = add_element (element, "child");
+  set_attribute_value (child, "type", type);
+
+  object = add_element (child, "object");
+  set_attribute_value (object, "class", "GtkBox");
+  if (orientation == GTK_ORIENTATION_VERTICAL)
+    write_box_prop (NULL, object, "orientation", "vertical");
+  object->children = g_list_concat (object->children, children);
+
+  return child;
+}
+
 static void
 rewrite_box (Element *element,
              MyParserData *data)
 {
+  GList *start_children = NULL, *end_children = NULL, *other_children = NULL;
+  Element *center_child = NULL;
   GList *l, *ll;
   GtkOrientation orientation = GTK_ORIENTATION_HORIZONTAL;
 
@@ -1485,7 +1650,10 @@ rewrite_box (Element *element,
                                                       child->data,
                                                       &value,
                                                       NULL))
-                orientation = g_value_get_enum (&value);
+                {
+                  orientation = g_value_get_enum (&value);
+                  g_value_unset (&value);
+                }
             }
         }
     }
@@ -1497,6 +1665,9 @@ rewrite_box (Element *element,
         {
           Element *object = NULL;
           Element *packing = NULL;
+
+          GtkPackType pack_type = GTK_PACK_START;
+          gint position = G_MAXINT;
 
           for (ll = child->children; ll; ll = ll->next)
             {
@@ -1548,7 +1719,10 @@ rewrite_box (Element *element,
                                                               elt->data,
                                                               &value,
                                                               NULL))
-                        expand = g_value_get_boolean (&value);
+                        {
+                          expand = g_value_get_boolean (&value);
+                          g_value_unset (&value);
+                        }
                     }
 
                   if (has_attribute (elt, "name", "fill"))
@@ -1560,7 +1734,40 @@ rewrite_box (Element *element,
                                                               elt->data,
                                                               &value,
                                                               NULL))
-                        fill = g_value_get_boolean (&value);
+                        {
+                          fill = g_value_get_boolean (&value);
+                          g_value_unset (&value);
+                        }
+                    }
+
+                  if (has_attribute (elt, "name", "position"))
+                    {
+                      GValue value = G_VALUE_INIT;
+
+                      if (gtk_builder_value_from_string_type (data->builder,
+                                                              G_TYPE_INT,
+                                                              elt->data,
+                                                              &value,
+                                                              NULL))
+                        {
+                          position = g_value_get_int (&value);
+                          g_value_unset (&value);
+                        }
+                    }
+
+                  if (has_attribute (elt, "name", "pack-type"))
+                    {
+                      GValue value = G_VALUE_INIT;
+
+                      if (gtk_builder_value_from_string_type (data->builder,
+                                                              GTK_TYPE_PACK_TYPE,
+                                                              elt->data,
+                                                              &value,
+                                                              NULL))
+                        {
+                          pack_type = g_value_get_enum (&value);
+                          g_value_unset (&value);
+                        }
                     }
                 }
 
@@ -1582,8 +1789,49 @@ rewrite_box (Element *element,
               child->children = g_list_remove (child->children, packing);
               free_element (packing);
             }
+
+          if (has_attribute (child, "type", "center"))
+            {
+              if (center_child != NULL)
+                g_warning (_ ("%s only accepts one center child"), get_class_name (element));
+              center_child = child;
+            }
+          else if (pack_type == GTK_PACK_START)
+            start_children = g_list_insert (start_children, child, position);
+          else
+            end_children = g_list_insert (end_children, child, position);
+        }
+      else
+        other_children = g_list_append (other_children, child);
+    }
+
+  end_children = g_list_reverse (end_children);
+
+  if (center_child || end_children)
+    {
+      set_attribute_value (element, "class", "GtkCenterBox");
+
+      l = NULL;
+      if (start_children)
+        {
+          Element *child = rewrite_start_end_box_children (element, "start", orientation, start_children);
+          l = g_list_append (l, child);
+        }
+
+      if (center_child)
+        l = g_list_append (l, center_child);
+
+      if (end_children)
+        {
+          Element *child = rewrite_start_end_box_children (element, "end", orientation, end_children);
+          l = g_list_append (l, child);
         }
     }
+  else
+    l = start_children;
+
+  g_list_free (element->children);
+  element->children = g_list_concat (other_children, l);
 }
 
 static void
@@ -1708,6 +1956,36 @@ rewrite_scale (Element      *element,
       set_attribute_value (child, "name", "draw-value");
       child->data = g_strdup ("1");
     }
+}
+
+static Element *
+write_separator_prop (Element *element,
+                      Element *parent,
+                      const char *name,
+                      const char *value)
+{
+
+  if (element)
+    g_free (element->data);
+  else
+    {
+      element = add_element (parent, "property");
+      set_attribute_value (element, "name", name);
+    }
+  element->data = g_strdup (value);
+
+  return element;
+}
+
+static void
+rewrite_separator (Element *element,
+                   MyParserData *data)
+{
+  if (g_str_equal (get_class_name (element), "GtkVSeparator"))
+    write_separator_prop (NULL, element, "orientation", "vertical");
+
+  if (!g_str_equal (get_class_name (element), "GtkSeparator"))
+    set_attribute_value (element, "class", "GtkSeparator");
 }
 
 static void
@@ -1901,12 +2179,18 @@ rewrite_fixed (Element      *element,
                   if (has_attribute (elt2, "name", "x"))
                     {
                       if (gtk_builder_value_from_string_type (data->builder, G_TYPE_INT, elt2->data, &value, NULL))
-                        x = g_value_get_int (&value);
+                        {
+                          x = g_value_get_int (&value);
+                          g_value_unset (&value);
+                        }
                     }
                   else if (has_attribute (elt2, "name", "y"))
                     {
                       if (gtk_builder_value_from_string_type (data->builder, G_TYPE_INT, elt2->data, &value, NULL))
-                        y = g_value_get_int (&value);
+                        {
+                          y = g_value_get_int (&value);
+                          g_value_unset (&value);
+                        }
                     }
                 }
 
@@ -2002,23 +2286,10 @@ simplify_tree (MyParserData *data)
 }
 
 static gboolean
-rewrite_element (Element      *element,
-                 MyParserData *data)
+rewrite_element_3to4 (Element      *element,
+                      MyParserData *data)
 {
   GList *l;
-
-  l = element->children;
-  while (l)
-    {
-      GList *next = l->next;
-      Element *child = l->data;
-      if (rewrite_element (child, data))
-        {
-          element->children = g_list_remove (element->children, child);
-          free_element (child);
-        }
-      l = next;
-    }
 
   if (element_is_object_or_template (element) &&
       g_str_equal (get_class_name (element), "GtkStack"))
@@ -2068,6 +2339,70 @@ rewrite_element (Element      *element,
     rewrite_fixed (element, data);
 
   if (element_is_object_or_template (element) &&
+      g_str_equal (get_class_name (element), "GtkRadioButton"))
+    rewrite_radio_button (element, data);
+
+  if (element_is_object_or_template (element) &&
+      g_str_equal (get_class_name (element), "GtkScale"))
+    rewrite_scale (element, data);
+
+  if (element_is_object_or_template (element) &&
+      (g_str_equal (get_class_name (element), "GtkHSeparator") ||
+       g_str_equal (get_class_name (element), "GtkVSeparator")))
+    rewrite_separator(element, data);
+
+  if (g_str_equal (element->element_name, "property"))
+    maybe_rename_property (element, data);
+
+  if (g_str_equal (element->element_name, "property") &&
+      property_has_been_removed (element, data))
+    return TRUE;
+
+  if (g_str_equal (element->element_name, "requires"))
+    rewrite_requires (element, data);
+
+  l = element->children;
+  while (l)
+    {
+      GList *next = l->next;
+      Element *child = l->data;
+      if (rewrite_element_3to4 (child, data))
+        {
+          element->children = g_list_remove (element->children, child);
+          free_element (child);
+        }
+      l = next;
+    }
+
+  return FALSE;
+}
+
+static void
+rewrite_tree_3to4 (MyParserData *data)
+{
+  rewrite_element_3to4 (data->root, data);
+}
+
+static gboolean
+rewrite_element (Element      *element,
+                 MyParserData *data)
+{
+  GList *l;
+
+  l = element->children;
+  while (l)
+    {
+      GList *next = l->next;
+      Element *child = l->data;
+      if (rewrite_element (child, data))
+        {
+          element->children = g_list_remove (element->children, child);
+          free_element (child);
+        }
+      l = next;
+    }
+
+  if (element_is_object_or_template (element) &&
       (g_str_equal (get_class_name (element), "GtkAspectFrame") ||
        g_str_equal (get_class_name (element), "GtkComboBox") ||
        g_str_equal (get_class_name (element), "GtkComboBoxText") ||
@@ -2085,22 +2420,12 @@ rewrite_element (Element      *element,
     rewrite_bin_child (element, data);
 
   if (element_is_object_or_template (element) &&
-      g_str_equal (get_class_name (element), "GtkRadioButton"))
-    rewrite_radio_button (element, data);
+      g_str_equal (get_class_name (element), "GtkPaned"))
+    rewrite_start_end_children (element, data);
 
   if (element_is_object_or_template (element) &&
-      g_str_equal (get_class_name (element), "GtkScale"))
-    rewrite_scale (element, data);
-
-  if (g_str_equal (element->element_name, "property"))
-    maybe_rename_property (element, data);
-
-  if (g_str_equal (element->element_name, "property") &&
-      property_has_been_removed (element, data))
-    return TRUE;
-
-  if (g_str_equal (element->element_name, "requires"))
-    rewrite_requires (element, data);
+      g_str_equal (get_class_name (element), "GtkCenterBox"))
+    rewrite_start_center_end_children (element, data);
 
   return FALSE;
 }
@@ -2264,6 +2589,7 @@ simplify_file (const char *filename,
 {
   GMarkupParseContext *context;
   char *buffer;
+  gsize buffer_len;
   MyParserData data;
   GError *error = NULL;
 
@@ -2275,7 +2601,13 @@ simplify_file (const char *filename,
   if (replace)
     {
       int fd;
-      fd = g_file_open_tmp ("gtk-builder-tool-XXXXXX", &data.output_filename, NULL);
+      fd = g_file_open_tmp ("gtk-builder-tool-XXXXXX", &data.output_filename, &error);
+      if (fd < 0) {
+        g_printerr (_("Unable to create temporary file: %s\n"), error->message);
+        g_error_free (error);
+        return FALSE;
+      }
+
       data.output = fdopen (fd, "w");
     }
   else
@@ -2283,9 +2615,10 @@ simplify_file (const char *filename,
       data.output = stdout;
     }
 
-  if (!g_file_get_contents (filename, &buffer, NULL, &error))
+  if (!g_file_get_contents (filename, &buffer, &buffer_len, &error))
     {
       g_printerr (_("Can’t load “%s”: %s\n"), filename, error->message);
+      g_error_free (error);
       return FALSE;
     }
 
@@ -2294,21 +2627,28 @@ simplify_file (const char *filename,
   data.value = g_string_new ("");
 
   context = g_markup_parse_context_new (&parser, G_MARKUP_TREAT_CDATA_AS_TEXT, &data, NULL);
-  if (!g_markup_parse_context_parse (context, buffer, -1, &error))
+  if (!g_markup_parse_context_parse (context, buffer, buffer_len, &error))
     {
       g_printerr (_("Can’t parse “%s”: %s\n"), filename, error->message);
+      g_error_free (error);
+      g_free (buffer);
       return FALSE;
     }
+
+  g_free (buffer);
 
   if (!g_markup_parse_context_end_parse (context, &error))
     {
       g_printerr (_("Can’t parse “%s”: %s\n"), filename, error->message);
+      g_error_free (error);
+      g_markup_parse_context_free (context);
       return FALSE;
     }
 
+  g_markup_parse_context_free (context);
   if (data.root == NULL)
     {
-      g_printerr (_("Can’t parse “%s”\n"), filename);
+      g_printerr (_("Can’t parse “%s”: %s\n"), filename, "");
       return FALSE;
     }
 
@@ -2317,8 +2657,10 @@ simplify_file (const char *filename,
   if (data.convert3to4)
     {
       enhance_tree (&data);
-      rewrite_tree (&data);
+      rewrite_tree_3to4 (&data);
     }
+
+  rewrite_tree (&data);
   simplify_tree (&data);
 
   dump_tree (&data);
@@ -2333,16 +2675,23 @@ simplify_file (const char *filename,
       if (!g_file_get_contents (data.output_filename, &content, &length, &error))
         {
           g_printerr (_("Failed to read “%s”: %s\n"), data.output_filename, error->message);
+          g_error_free (error);
           return FALSE;
         }
 
       if (!g_file_set_contents (data.input_filename, content, length, &error))
         {
-          g_printerr (_("Failed to write %s: “%s”\n"), data.input_filename, error->message);
+          g_printerr (_("Failed to write “%s”: “%s”\n"), data.input_filename, error->message);
+          g_error_free (error);
+          g_free (content);
           return FALSE;
         }
+
+      g_free (content);
+      g_free (data.output_filename);
     }
 
+  g_string_free (data.value, TRUE);
   return TRUE;
 }
 
@@ -2372,6 +2721,7 @@ do_simplify (int          *argc,
   if (!g_option_context_parse (context, argc, (char ***)argv, &error))
     {
       g_printerr ("%s\n", error->message);
+      g_option_context_free (context);
       g_error_free (error);
       exit (1);
     }

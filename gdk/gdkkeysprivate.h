@@ -15,8 +15,7 @@
  * License along with this library. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef __GDK_KEYS_PRIVATE_H__
-#define __GDK_KEYS_PRIVATE_H__
+#pragma once
 
 #include "gdkkeys.h"
 
@@ -62,6 +61,8 @@ struct _GdkKeymapClass
                                          int             *level,
                                          GdkModifierType *consumed_modifiers);
   guint (* get_modifier_state)          (GdkKeymap *keymap);
+  gint (* get_active_layout_index)      (GdkKeymap *keymap);
+  gchar ** (* get_layout_names)         (GdkKeymap *keymap);
 
 
   /* Signals */
@@ -115,6 +116,8 @@ gboolean       gdk_keymap_get_caps_lock_state      (GdkKeymap           *keymap)
 gboolean       gdk_keymap_get_num_lock_state       (GdkKeymap           *keymap);
 gboolean       gdk_keymap_get_scroll_lock_state    (GdkKeymap           *keymap);
 guint          gdk_keymap_get_modifier_state       (GdkKeymap           *keymap);
+gchar **       gdk_keymap_get_layout_names         (GdkKeymap           *keymap);
+gint           gdk_keymap_get_active_layout_index  (GdkKeymap           *keymap);
 
 void           gdk_keymap_get_cached_entries_for_keyval (GdkKeymap     *keymap,
                                                          guint          keyval,
@@ -123,4 +126,3 @@ void           gdk_keymap_get_cached_entries_for_keyval (GdkKeymap     *keymap,
 
 G_END_DECLS
 
-#endif

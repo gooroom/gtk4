@@ -18,8 +18,7 @@
  * License along with this library. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef __GDK_X11_GL_CONTEXT_H__
-#define __GDK_X11_GL_CONTEXT_H__
+#pragma once
 
 #if !defined (__GDKX_H_INSIDE__) && !defined (GTK_COMPILATION)
 #error "Only <gdk/x11/gdkx.h> can be included directly."
@@ -39,18 +38,17 @@ typedef struct _GdkX11GLContextClass	GdkX11GLContextClass;
 GDK_AVAILABLE_IN_ALL
 GType gdk_x11_gl_context_get_type (void) G_GNUC_CONST;
 
-GDK_AVAILABLE_IN_ALL
+GDK_DEPRECATED_IN_4_18
 gboolean        gdk_x11_display_get_glx_version (GdkDisplay *display,
                                                  int        *major,
                                                  int        *minor);
-GDK_AVAILABLE_IN_4_4
+GDK_DEPRECATED_IN_4_18
 gboolean        gdk_x11_display_get_egl_version (GdkDisplay *display,
                                                  int        *major,
                                                  int        *minor);
 
-GDK_AVAILABLE_IN_4_4
+GDK_DEPRECATED_IN_4_18
 gpointer        gdk_x11_display_get_egl_display (GdkDisplay *display);
 
 G_END_DECLS
 
-#endif /* __GDK_X11_GL_CONTEXT_H__ */

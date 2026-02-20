@@ -36,6 +36,7 @@
 
 #include "gtkscalebutton.h"
 
+#include "gtkaccessiblerange.h"
 #include "gtkadjustment.h"
 #include "gtkbox.h"
 #include "gtkbuttonprivate.h"
@@ -62,16 +63,28 @@
 /**
  * GtkScaleButton:
  *
- * `GtkScaleButton` provides a button which pops up a scale widget.
+ * Provides a button which pops up a scale widget.
  *
  * This kind of widget is commonly used for volume controls in multimedia
  * applications, and GTK provides a [class@Gtk.VolumeButton] subclass that
  * is tailored for this use case.
  *
+ * # Shortcuts and Gestures
+ *
+ * The following signals have default keybindings:
+ *
+ * - [signal@Gtk.ScaleButton::popup]
+ *
  * # CSS nodes
  *
- * `GtkScaleButton` has a single CSS node with name button. To differentiate
- * it from a plain `GtkButton`, it gets the .scale style class.
+ * ```
+ * scalebutton.scale
+ * ╰── button.toggle
+ *     ╰── <icon>
+ * ```
+ *
+ * `GtkScaleButton` has a single CSS node with name scalebutton and `.scale`
+ * style class, and contains a `button` node with a `.toggle` style class.
  */
 
 
@@ -94,7 +107,9 @@ enum
   PROP_VALUE,
   PROP_SIZE,
   PROP_ADJUSTMENT,
-  PROP_ICONS
+  PROP_ICONS,
+  PROP_ACTIVE,
+  PROP_HAS_FRAME
 };
 
 typedef struct
@@ -159,11 +174,31 @@ static gboolean gtk_scale_button_scroll_controller_scroll (GtkEventControllerScr
                                                            double                    dy,
                                                            GtkScaleButton           *button);
 
+static void     gtk_scale_button_accessible_range_init    (GtkAccessibleRangeInterface *iface);
+
+
 G_DEFINE_TYPE_WITH_CODE (GtkScaleButton, gtk_scale_button, GTK_TYPE_WIDGET,
                          G_ADD_PRIVATE (GtkScaleButton)
+                         G_IMPLEMENT_INTERFACE (GTK_TYPE_ACCESSIBLE_RANGE,
+                                                gtk_scale_button_accessible_range_init)
                          G_IMPLEMENT_INTERFACE (GTK_TYPE_ORIENTABLE, NULL))
 
 static guint signals[LAST_SIGNAL] = { 0, };
+
+static gboolean
+accessible_range_set_current_value (GtkAccessibleRange *accessible_range,
+                                    double              value)
+{
+  gtk_scale_button_set_value (GTK_SCALE_BUTTON (accessible_range), value);
+
+  return TRUE;
+}
+
+static void
+gtk_scale_button_accessible_range_init (GtkAccessibleRangeInterface *iface)
+{
+  iface->set_current_value = accessible_range_set_current_value;
+}
 
 static void
 gtk_scale_button_class_init (GtkScaleButtonClass *klass)
@@ -186,7 +221,7 @@ gtk_scale_button_class_init (GtkScaleButtonClass *klass)
   g_object_class_override_property (gobject_class, PROP_ORIENTATION, "orientation");
 
   /**
-   * GtkScaleButton:value: (attributes org.gtk.Property.get=gtk_scale_button_get_value org.gtk.Property.set=gtk_scale_button_set_value)
+   * GtkScaleButton:value:
    *
    * The value of the scale.
    */
@@ -199,7 +234,7 @@ gtk_scale_button_class_init (GtkScaleButtonClass *klass)
 							GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY));
 
   /**
-   * GtkScaleButton:adjustment: (attributes org.gtk.Property.get=gtk_scale_button_get_adjustment org.gtk.Property.set=gtk_scale_button_set_adjustment)
+   * GtkScaleButton:adjustment:
    *
    * The `GtkAdjustment` that is used as the model.
    */
@@ -207,10 +242,10 @@ gtk_scale_button_class_init (GtkScaleButtonClass *klass)
                                    PROP_ADJUSTMENT,
                                    g_param_spec_object ("adjustment", NULL, NULL,
                                                         GTK_TYPE_ADJUSTMENT,
-                                                        GTK_PARAM_READWRITE));
+                                                        GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY));
 
   /**
-   * GtkScaleButton:icons: (attributes org.gtk.Property.set=gtk_scale_button_set_icons)
+   * GtkScaleButton:icons:
    *
    * The names of the icons to be used by the scale button.
    *
@@ -234,6 +269,32 @@ gtk_scale_button_class_init (GtkScaleButtonClass *klass)
                                    g_param_spec_boxed ("icons", NULL, NULL,
                                                        G_TYPE_STRV,
                                                        GTK_PARAM_READWRITE));
+
+  /**
+   * GtkScaleButton:active:
+   *
+   * If the scale button should be pressed in.
+   *
+   * Since: 4.10
+   */
+  g_object_class_install_property (gobject_class,
+                                   PROP_ACTIVE,
+                                   g_param_spec_boolean ("active", NULL, NULL,
+                                                         FALSE,
+                                                         GTK_PARAM_READABLE));
+
+  /**
+   * GtkScaleButton:has-frame:
+   *
+   * If the scale button has a frame.
+   *
+   * Since: 4.14
+   */
+  g_object_class_install_property (gobject_class,
+                                   PROP_HAS_FRAME,
+                                   g_param_spec_boolean ("has-frame", NULL, NULL,
+                                                         FALSE,
+                                                         GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY));
 
   /**
    * GtkScaleButton::value-changed:
@@ -333,6 +394,7 @@ gtk_scale_button_class_init (GtkScaleButtonClass *klass)
   gtk_widget_class_bind_template_callback (widget_class, cb_popup_mapped);
 
   gtk_widget_class_set_css_name (widget_class, I_("scalebutton"));
+  gtk_widget_class_set_accessible_role (widget_class, GTK_ACCESSIBLE_ROLE_GROUP);
 }
 
 static gboolean
@@ -372,6 +434,8 @@ gtk_scale_button_toggled (GtkScaleButton *button)
 {
   GtkScaleButtonPrivate *priv = gtk_scale_button_get_instance_private (button);
   gboolean active;
+
+  g_object_notify (G_OBJECT (button), "active");
 
   active = gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (priv->button));
 
@@ -465,6 +529,9 @@ gtk_scale_button_set_property (GObject       *object,
       gtk_scale_button_set_icons (button,
                                   (const char **)g_value_get_boxed (value));
       break;
+    case PROP_HAS_FRAME:
+      gtk_scale_button_set_has_frame (button, g_value_get_boolean (value));
+      break;
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
       break;
@@ -493,6 +560,12 @@ gtk_scale_button_get_property (GObject     *object,
       break;
     case PROP_ICONS:
       g_value_set_boxed (value, priv->icon_list);
+      break;
+    case PROP_ACTIVE:
+      g_value_set_boolean (value, gtk_scale_button_get_active (button));
+      break;
+    case PROP_HAS_FRAME:
+      g_value_set_boolean (value, gtk_scale_button_get_has_frame (button));
       break;
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
@@ -562,7 +635,7 @@ gtk_scale_button_new (double        min,
 }
 
 /**
- * gtk_scale_button_get_value: (attributes org.gtk.Method.get_property=value)
+ * gtk_scale_button_get_value:
  * @button: a `GtkScaleButton`
  *
  * Gets the current value of the scale button.
@@ -580,7 +653,7 @@ gtk_scale_button_get_value (GtkScaleButton * button)
 }
 
 /**
- * gtk_scale_button_set_value: (attributes org.gtk.Method.set_property=value)
+ * gtk_scale_button_set_value:
  * @button: a `GtkScaleButton`
  * @value: new value of the scale button
  *
@@ -605,7 +678,7 @@ gtk_scale_button_set_value (GtkScaleButton *button,
 }
 
 /**
- * gtk_scale_button_set_icons: (attributes org.gtk.Method.set_property=icons)
+ * gtk_scale_button_set_icons:
  * @button: a `GtkScaleButton`
  * @icons: (array zero-terminated=1): a %NULL-terminated array of icon names
  *
@@ -629,7 +702,7 @@ gtk_scale_button_set_icons (GtkScaleButton  *button,
 }
 
 /**
- * gtk_scale_button_get_adjustment: (attributes org.gtk.Method.get_property=adjustment)
+ * gtk_scale_button_get_adjustment:
  * @button: a `GtkScaleButton`
  *
  * Gets the `GtkAdjustment` associated with the `GtkScaleButton`’s scale.
@@ -649,7 +722,7 @@ gtk_scale_button_get_adjustment	(GtkScaleButton *button)
 }
 
 /**
- * gtk_scale_button_set_adjustment: (attributes org.gtk.Method.set_property=adjustment)
+ * gtk_scale_button_set_adjustment:
  * @button: a `GtkScaleButton`
  * @adjustment: a `GtkAdjustment`
  *
@@ -747,6 +820,107 @@ gtk_scale_button_get_popup (GtkScaleButton *button)
   return priv->dock;
 }
 
+/**
+ * gtk_scale_button_get_active:
+ * @button: a `GtkScaleButton`
+ *
+ * Queries a `GtkScaleButton` and returns its current state.
+ *
+ * Returns %TRUE if the scale button is pressed in and %FALSE
+ * if it is raised.
+ *
+ * Returns: whether the button is pressed
+ *
+ * Since: 4.10
+ */
+gboolean
+gtk_scale_button_get_active (GtkScaleButton *button)
+{
+  GtkScaleButtonPrivate *priv = gtk_scale_button_get_instance_private (button);
+
+  g_return_val_if_fail (GTK_IS_SCALE_BUTTON (button), FALSE);
+
+  return gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (priv->button));
+}
+
+/**
+ * gtk_scale_button_get_has_frame:
+ * @button: a `GtkScaleButton`
+ *
+ * Returns whether the button has a frame.
+ *
+ * Returns: %TRUE if the button has a frame
+ *
+ * Since: 4.14
+ */
+gboolean
+gtk_scale_button_get_has_frame (GtkScaleButton *button)
+{
+  GtkScaleButtonPrivate *priv = gtk_scale_button_get_instance_private (button);
+
+  g_return_val_if_fail (GTK_IS_SCALE_BUTTON (button), TRUE);
+
+  return gtk_button_get_has_frame (GTK_BUTTON (priv->button));
+}
+
+/**
+ * gtk_scale_button_set_has_frame:
+ * @button: a `GtkScaleButton`
+ * @has_frame: whether the button should have a visible frame
+ *
+ * Sets the style of the button.
+ *
+ * Since: 4.14
+ */
+void
+gtk_scale_button_set_has_frame (GtkScaleButton *button,
+                                gboolean        has_frame)
+{
+  GtkScaleButtonPrivate *priv = gtk_scale_button_get_instance_private (button);
+
+  g_return_if_fail (GTK_IS_SCALE_BUTTON (button));
+
+  if (gtk_button_get_has_frame (GTK_BUTTON (priv->button)) == has_frame)
+    return;
+
+  gtk_button_set_has_frame (GTK_BUTTON (priv->button), has_frame);
+  g_object_notify (G_OBJECT (button), "has-frame");
+}
+
+static void
+apply_orientation (GtkScaleButton *button,
+                   GtkOrientation  orientation)
+{
+  GtkScaleButtonPrivate *priv = gtk_scale_button_get_instance_private (button);
+
+  if (priv->applied_orientation != orientation)
+    {
+      priv->applied_orientation = orientation;
+
+      gtk_orientable_set_orientation (GTK_ORIENTABLE (priv->box), orientation);
+      gtk_orientable_set_orientation (GTK_ORIENTABLE (priv->scale), orientation);
+
+      if (orientation == GTK_ORIENTATION_VERTICAL)
+        {
+          gtk_box_reorder_child_after (GTK_BOX (priv->box), priv->scale,
+                                                            priv->plus_button);
+          gtk_box_reorder_child_after (GTK_BOX (priv->box), priv->minus_button,
+                                                            priv->scale);
+          gtk_widget_set_size_request (GTK_WIDGET (priv->scale), -1, SCALE_SIZE);
+          gtk_range_set_inverted (GTK_RANGE (priv->scale), TRUE);
+        }
+      else
+        {
+          gtk_box_reorder_child_after (GTK_BOX (priv->box), priv->scale,
+                                                            priv->minus_button);
+          gtk_box_reorder_child_after (GTK_BOX (priv->box), priv->plus_button,
+                                                            priv->scale);
+          gtk_widget_set_size_request (GTK_WIDGET (priv->scale), SCALE_SIZE, -1);
+          gtk_range_set_inverted (GTK_RANGE (priv->scale), FALSE);
+        }
+    }
+}
+
 static void
 gtk_scale_button_set_orientation_private (GtkScaleButton *button,
                                           GtkOrientation  orientation)
@@ -756,6 +930,9 @@ gtk_scale_button_set_orientation_private (GtkScaleButton *button,
   if (priv->orientation != orientation)
     {
       priv->orientation = orientation;
+
+      apply_orientation (button, priv->orientation);
+
       g_object_notify (G_OBJECT (button), "orientation");
     }
 }
@@ -791,6 +968,8 @@ gtk_scale_popup (GtkWidget *widget)
 {
   GtkScaleButton *button = GTK_SCALE_BUTTON (widget);
   GtkScaleButtonPrivate *priv = gtk_scale_button_get_instance_private (button);
+
+  apply_orientation (button, priv->orientation);
 
   gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (priv->button), TRUE);
 }

@@ -23,7 +23,9 @@
 
 #include "gtktextprivate.h"
 
+#include "gtkaccessibletextprivate.h"
 #include "gtkactionable.h"
+#include "gtkactionmuxerprivate.h"
 #include "gtkadjustment.h"
 #include "gtkbox.h"
 #include "gtkbutton.h"
@@ -44,57 +46,104 @@
 #include "gtkimageprivate.h"
 #include "gtkimcontextsimple.h"
 #include "gtkimmulticontext.h"
-#include <glib/gi18n-lib.h>
+#include "gtkjoinedmenuprivate.h"
 #include "gtklabel.h"
 #include "gtkmagnifierprivate.h"
 #include "gtkmain.h"
 #include "gtkmarshalers.h"
-#include "gtkpango.h"
+#include "gtknative.h"
+#include "gtkpangoprivate.h"
 #include "gtkpopovermenu.h"
 #include "gtkprivate.h"
+#include "gtkrenderbackgroundprivate.h"
+#include "gtkrenderborderprivate.h"
+#include "gtkrenderlayoutprivate.h"
 #include "gtksettings.h"
 #include "gtksnapshot.h"
-#include "gtkstylecontextprivate.h"
 #include "gtktexthandleprivate.h"
 #include "gtktexthistoryprivate.h"
-#include "gtktextutil.h"
+#include "gtktextutilprivate.h"
 #include "gtktooltip.h"
 #include "gtktypebuiltins.h"
 #include "gtkwidgetprivate.h"
 #include "gtkwindow.h"
-#include "gtknative.h"
-#include "gtkactionmuxerprivate.h"
-#include "gtkjoinedmenuprivate.h"
 
-#include <cairo-gobject.h>
+#include "deprecated/gtkrender.h"
+#include "a11y/gtkatspipangoprivate.h"
+
 #include <string.h>
+#include <cairo-gobject.h>
+#include <glib/gi18n-lib.h>
 
 /**
  * GtkText:
  *
- * The `GtkText` widget is a single-line text entry widget.
+ * A single-line text entry.
  *
  * `GtkText` is the common implementation of single-line text editing
- * that is shared between `GtkEntry`, `GtkPasswordEntry`, `GtkSpinButton`
- * and other widgets. In all of these, `GtkText` is used as the delegate
- * for the [iface@Gtk.Editable] implementation.
+ * that is shared between [class@Gtk.Entry], [class@Gtk.PasswordEntry],
+ * [class@Gtk.SpinButton], and other widgets. In all of these, a `GtkText`
+ * instance is used as the delegate for the [iface@Gtk.Editable] implementation.
  *
- * A fairly large set of key bindings are supported by default. If the
- * entered text is longer than the allocation of the widget, the widget
- * will scroll so that the cursor position is visible.
+ * A large number of key bindings s supported by default. If the entered
+ * text is longer than the allocation of the widget, the widget will scroll
+ * so that the cursor position is visible.
  *
  * When using an entry for passwords and other sensitive information,
  * it can be put into “password mode” using [method@Gtk.Text.set_visibility].
- * In this mode, entered text is displayed using a “invisible” character.
+ * In this mode, entered text is displayed using an “invisible” character.
  * By default, GTK picks the best invisible character that is available
  * in the current font, but it can be changed with
  * [method@Gtk.Text.set_invisible_char].
  *
- * If you are looking to add icons or progress display in an entry, look
- * at `GtkEntry`. There other alternatives for more specialized use cases,
- * such as `GtkSearchEntry`.
+ * If you want to add icons or progress display in an entry, look at
+ * [class@Gtk.Entry]. There are other alternatives for more specialized
+ * use cases, such as [class@Gtk.SearchEntry].
  *
- * If you need multi-line editable text, look at `GtkTextView`.
+ * If you need multi-line editable text, use [class@Gtk.TextView].
+ *
+ * # Shortcuts and Gestures
+ *
+ * `GtkText` supports the following keyboard shortcuts:
+ *
+ * - <kbd>Shift</kbd>+<kbd>F10</kbd> or <kbd>Menu</kbd> opens the context menu.
+ * - <kbd>Ctrl</kbd>+<kbd>A</kbd> or <kbd>Ctrl</kbd>+<kbd>&sol;</kbd>
+ *   selects all the text.
+ * - <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> or
+ *   <kbd>Ctrl</kbd>+<kbd>&bsol;</kbd> unselects all.
+ * - <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes the last modification.
+ * - <kbd>Ctrl</kbd>+<kbd>Y</kbd> or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd>
+ *   redoes the last undone modification.
+ * - <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> toggles the text direction.
+ *
+ * Additionally, the following signals have default keybindings:
+ *
+ * - [signal@Gtk.Text::activate]
+ * - [signal@Gtk.Text::backspace]
+ * - [signal@Gtk.Text::copy-clipboard]
+ * - [signal@Gtk.Text::cut-clipboard]
+ * - [signal@Gtk.Text::delete-from-cursor]
+ * - [signal@Gtk.Text::insert-emoji]
+ * - [signal@Gtk.Text::move-cursor]
+ * - [signal@Gtk.Text::paste-clipboard]
+ * - [signal@Gtk.Text::toggle-overwrite]
+ *
+ * # Actions
+ *
+ * `GtkText` defines a set of built-in actions:
+ *
+ * - `clipboard.copy` copies the contents to the clipboard.
+ * - `clipboard.cut` copies the contents to the clipboard and deletes it from
+ *   the widget.
+ * - `clipboard.paste` inserts the contents of the clipboard into the widget.
+ * - `menu.popup` opens the context menu.
+ * - `misc.insert-emoji` opens the Emoji chooser.
+ * - `misc.toggle-visibility` toggles the `GtkText`:visibility property.
+ * - `misc.toggle-direction` toggles the text direction.
+ * - `selection.delete` deletes the current selection.
+ * - `selection.select-all` selects all of the widgets content.
+ * - `text.redo` redoes the last change to the contents.
+ * - `text.undo` undoes the last change to the contents.
  *
  * # CSS nodes
  *
@@ -104,33 +153,36 @@
  * ├── undershoot.left
  * ├── undershoot.right
  * ├── [selection]
+ * ├── [cursor-handle[.top]
+ * ├── [cursor-handle.bottom]
  * ├── [block-cursor]
+ * ├── [cursor-handle[.top/.bottom][.insertion-cursor]]
  * ╰── [window.popup]
  * ```
  *
- * `GtkText` has a main node with the name text. Depending on the properties
- * of the widget, the .read-only style class may appear.
+ * `GtkText` has a main node with the name `text`. Depending on the properties
+ * of the widget, the `.read-only` style class may appear.
  *
- * When the entry has a selection, it adds a subnode with the name selection.
+ * When the entry has a selection, it adds a subnode with the name `selection`.
  *
  * When the entry is in overwrite mode, it adds a subnode with the name
- * block-cursor that determines how the block cursor is drawn.
+ * `block-cursor` that determines how the block cursor is drawn.
  *
- * The CSS node for a context menu is added as a subnode below text as well.
+ * The CSS node for a context menu is added as a subnode with the name `popup`.
  *
- * The undershoot nodes are used to draw the underflow indication when content
- * is scrolled out of view. These nodes get the .left and .right style classes
+ * The `undershoot` nodes are used to draw the underflow indication when content
+ * is scrolled out of view. These nodes get the `.left` or `.right` style class
  * added depending on where the indication is drawn.
  *
  * When touch is used and touch selection handles are shown, they are using
- * CSS nodes with name cursor-handle. They get the .top or .bottom style class
- * depending on where they are shown in relation to the selection. If there is
- * just a single handle for the text cursor, it gets the style class
- * .insertion-cursor.
+ * CSS nodes with name `cursor-handle`. They get the `.top` or `.bottom` style
+ * class depending on where they are shown in relation to the selection. If
+ * there is just a single handle for the text cursor, it gets the style class
+ * `.insertion-cursor`.
  *
  * # Accessibility
  *
- * `GtkText` uses the %GTK_ACCESSIBLE_ROLE_NONE role, which causes it to be
+ * `GtkText` uses the [enum@Gtk.AccessibleRole.none] role, which causes it to be
  * skipped for accessibility. This is because `GtkText` is expected to be used
  * as a delegate for a `GtkEditable` implementation that will be represented
  * to accessibility.
@@ -243,6 +295,7 @@ struct _GtkTextPrivate
   guint         populate_all            : 1;
   guint         propagate_text_width    : 1;
   guint         text_handles_enabled    : 1;
+  guint         enable_undo             : 1;
 };
 
 struct _GtkTextPasswordHint
@@ -314,6 +367,8 @@ static void   gtk_text_set_property         (GObject      *object,
 static void   gtk_text_get_property         (GObject      *object,
                                              guint         prop_id,
                                              GValue       *value,
+                                             GParamSpec   *pspec);
+static void   gtk_text_notify               (GObject      *object,
                                              GParamSpec   *pspec);
 static void   gtk_text_finalize             (GObject      *object);
 static void   gtk_text_dispose              (GObject      *object);
@@ -393,6 +448,9 @@ static void        gtk_text_set_max_width_chars  (GtkText    *self,
 static void        gtk_text_set_alignment        (GtkText    *self,
                                                   float       xalign);
 
+static void        gtk_text_set_enable_undo      (GtkText    *self,
+                                                  gboolean    enable_undo);
+
 /* Default signal handlers
  */
 static GMenuModel *gtk_text_get_menu_model  (GtkText         *self);
@@ -414,12 +472,8 @@ static void     gtk_text_copy_clipboard     (GtkText         *self);
 static void     gtk_text_paste_clipboard    (GtkText         *self);
 static void     gtk_text_toggle_overwrite   (GtkText         *self);
 static void     gtk_text_insert_emoji       (GtkText         *self);
-static void     gtk_text_select_all         (GtkText         *self);
+static gboolean gtk_text_select_all         (GtkText         *self);
 static void     gtk_text_real_activate      (GtkText         *self);
-
-static void     direction_changed           (GdkDevice       *keyboard,
-                                             GParamSpec      *pspec,
-                                             GtkText         *self);
 
 /* IM Context Callbacks
  */
@@ -462,10 +516,15 @@ static void     gtk_text_motion_controller_motion   (GtkEventControllerMotion *c
                                                      double                    y,
                                                      GtkText                  *self);
 static void     gtk_text_click_gesture_pressed (GtkGestureClick     *gesture,
-                                                     int                       n_press,
-                                                     double                    x,
-                                                     double                    y,
-                                                     GtkText                  *self);
+                                                int                       n_press,
+                                                double                    x,
+                                                double                    y,
+                                                GtkText                  *self);
+static void     gtk_text_click_gesture_released (GtkGestureClick     *gesture,
+                                                 int                       n_press,
+                                                 double                    x,
+                                                 double                    y,
+                                                 GtkText                  *self);
 static void     gtk_text_drag_gesture_update        (GtkGestureDrag           *gesture,
                                                      double                    offset_x,
                                                      double                    offset_y,
@@ -552,6 +611,7 @@ static void         begin_change                       (GtkText *self);
 static void         end_change                         (GtkText *self);
 static void         emit_changed                       (GtkText *self);
 
+static void         gtk_text_update_history           (GtkText *self);
 static void         gtk_text_update_clipboard_actions (GtkText *self);
 static void         gtk_text_update_emoji_action      (GtkText *self);
 static void         gtk_text_update_handles           (GtkText *self);
@@ -569,6 +629,9 @@ static void gtk_text_activate_selection_delete       (GtkWidget  *widget,
                                                       const char *action_name,
                                                       GVariant   *parameter);
 static void gtk_text_activate_selection_select_all   (GtkWidget  *widget,
+                                                      const char *action_name,
+                                                      GVariant   *parameter);
+static void gtk_text_activate_misc_toggle_direction  (GtkWidget  *widget,
                                                       const char *action_name,
                                                       GVariant   *parameter);
 static void gtk_text_activate_misc_insert_emoji      (GtkWidget  *widget,
@@ -690,9 +753,14 @@ static const GtkTextHistoryFuncs history_funcs = {
   gtk_text_history_select_cb,
 };
 
+static void     gtk_text_accessible_text_init (GtkAccessibleTextInterface *iface);
+
 G_DEFINE_TYPE_WITH_CODE (GtkText, gtk_text, GTK_TYPE_WIDGET,
                          G_ADD_PRIVATE (GtkText)
-                         G_IMPLEMENT_INTERFACE (GTK_TYPE_EDITABLE, gtk_text_editable_init))
+                         G_IMPLEMENT_INTERFACE (GTK_TYPE_EDITABLE, gtk_text_editable_init)
+                         G_IMPLEMENT_INTERFACE (GTK_TYPE_ACCESSIBLE_TEXT,
+                                                gtk_text_accessible_text_init))
+
 
 static void
 add_move_binding (GtkWidgetClass *widget_class,
@@ -724,6 +792,7 @@ gtk_text_class_init (GtkTextClass *class)
   gobject_class->finalize = gtk_text_finalize;
   gobject_class->set_property = gtk_text_set_property;
   gobject_class->get_property = gtk_text_get_property;
+  gobject_class->notify = gtk_text_notify;
 
   widget_class->map = gtk_text_map;
   widget_class->unmap = gtk_text_unmap;
@@ -752,7 +821,7 @@ gtk_text_class_init (GtkTextClass *class)
   quark_password_hint = g_quark_from_static_string ("gtk-entry-password-hint");
 
   /**
-   * GtkText:buffer: (attributes org.gtk.Property.get=gtk_text_get_buffer org.gtk.Property.set=gtk_text_set_buffer)
+   * GtkText:buffer:
    *
    * The `GtkEntryBuffer` object which stores the text.
    */
@@ -762,7 +831,7 @@ gtk_text_class_init (GtkTextClass *class)
                            GTK_PARAM_READWRITE|G_PARAM_CONSTRUCT|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkText:max-length: (attributes org.gtk.Property.get=gtk_text_get_max_length org.gtk.Property.set=gtk_text_set_max_length)
+   * GtkText:max-length:
    *
    * Maximum number of characters that are allowed.
    *
@@ -775,7 +844,7 @@ gtk_text_class_init (GtkTextClass *class)
                         GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkText:invisible-char: (attributes org.gtk.Property.get=gtk_text_set_invisible_char org.gtk.Property.set=gtk_text_set_invisible_char)
+   * GtkText:invisible-char:
    *
    * The character to used when masking contents (in “password mode”).
    */
@@ -785,9 +854,9 @@ gtk_text_class_init (GtkTextClass *class)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkText:activates-default: (attributes org.gtk.Property.get=gtk_text_get_activates_default org.gtk.Property.set=gtk_text_set_activates_default)
+   * GtkText:activates-default:
    *
-   * Whether to activate the default widget when Enter is pressed.
+   * Whether to activate the default widget when <kbd>Enter</kbd> is pressed.
    */
   text_props[PROP_ACTIVATES_DEFAULT] =
       g_param_spec_boolean ("activates-default", NULL, NULL,
@@ -806,9 +875,9 @@ gtk_text_class_init (GtkTextClass *class)
                         GTK_PARAM_READABLE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkText:truncate-multiline: (attributes org.gtk.Property.get=gtk_text_get_truncate_multiline org.gtk.Property.set=gtk_text_set_truncate_multiline)
+   * GtkText:truncate-multiline:
    *
-   * When %TRUE, pasted multi-line text is truncated to the first line.
+   * When true, pasted multi-line text is truncated to the first line.
    */
   text_props[PROP_TRUNCATE_MULTILINE] =
       g_param_spec_boolean ("truncate-multiline", NULL, NULL,
@@ -816,9 +885,9 @@ gtk_text_class_init (GtkTextClass *class)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkText:overwrite-mode: (attributes org.gtk.Property.get=gtk_text_get_overwrite_mode org.gtk.Property.set=gtk_text_set_overwrite_mode)
+   * GtkText:overwrite-mode:
    *
-   * If text is overwritten when typing in the `GtkText`.
+   * If text is overwritten when typing.
    */
   text_props[PROP_OVERWRITE_MODE] =
       g_param_spec_boolean ("overwrite-mode", NULL, NULL,
@@ -828,7 +897,7 @@ gtk_text_class_init (GtkTextClass *class)
   /**
    * GtkText:invisible-char-set:
    *
-   * Whether the invisible char has been set for the `GtkText`.
+   * Whether the invisible char has been set.
    */
   text_props[PROP_INVISIBLE_CHAR_SET] =
       g_param_spec_boolean ("invisible-char-set", NULL, NULL,
@@ -836,7 +905,7 @@ gtk_text_class_init (GtkTextClass *class)
                             GTK_PARAM_READWRITE);
 
   /**
-  * GtkText:placeholder-text: (attributes org.gtk.Property.get=gtk_text_get_placeholder_text org.gtk.Property.set=gtk_text_set_placeholder_text)
+  * GtkText:placeholder-text:
   *
   * The text that will be displayed in the `GtkText` when it is empty
   * and unfocused.
@@ -849,13 +918,13 @@ gtk_text_class_init (GtkTextClass *class)
   /**
    * GtkText:im-module:
    *
-   * Which IM (input method) module should be used for this self.
+   * Which input method module should be used.
    *
    * See [class@Gtk.IMMulticontext].
    *
-   * Setting this to a non-%NULL value overrides the system-wide
-   * IM module setting. See the [property@Gtk.Settings:gtk-im-module]
-   * property.
+   * Setting this to a non-`NULL` value overrides the system-wide
+   * input method. See the [property@Gtk.Settings:gtk-im-module]
+   * setting.
    */
   text_props[PROP_IM_MODULE] =
       g_param_spec_string ("im-module", NULL, NULL,
@@ -863,15 +932,15 @@ gtk_text_class_init (GtkTextClass *class)
                            GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkText:input-purpose: (attributes org.gtk.Property.get=gtk_text_get_input_purpose org.gtk.Property.set=gtk_text_set_input_purpose)
+   * GtkText:input-purpose:
    *
    * The purpose of this text field.
    *
-   * This property can be used by on-screen keyboards and other input
+   * This information can be used by on-screen keyboards and other input
    * methods to adjust their behaviour.
    *
-   * Note that setting the purpose to %GTK_INPUT_PURPOSE_PASSWORD or
-   * %GTK_INPUT_PURPOSE_PIN is independent from setting
+   * Note that setting the purpose to [enum@Gtk.InputPurpose.password]
+   * or [enum@Gtk.InputPurpose.pin] is independent from setting
    * [property@Gtk.Text:visibility].
    */
   text_props[PROP_INPUT_PURPOSE] =
@@ -881,7 +950,7 @@ gtk_text_class_init (GtkTextClass *class)
                          GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkText:input-hints: (attributes org.gtk.Property.get=gtk_text_get_input_hints org.gtk.Property.set=gtk_text_set_input_hints)
+   * GtkText:input-hints:
    *
    * Additional hints that allow input methods to fine-tune
    * their behaviour.
@@ -893,9 +962,9 @@ gtk_text_class_init (GtkTextClass *class)
                           GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkText:attributes: (attributes org.gtk.Property.get=gtk_text_get_attributes org.gtk.Property.set=gtk_text_set_attributes)
+   * GtkText:attributes:
    *
-   * A list of Pango attributes to apply to the text of the `GtkText`.
+   * A list of Pango attributes to apply to the text.
    *
    * This is mainly useful to change the size or weight of the text.
    *
@@ -908,9 +977,9 @@ gtk_text_class_init (GtkTextClass *class)
                           GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkText:tabs: (attributes org.gtk.Property.get=gtk_text_get_tabs org.gtk.Property.set=gtk_text_set_tabs)
+   * GtkText:tabs:
    *
-   * A list of tabstops to apply to the text of the `GtkText`.
+   * Custom tabs for this text widget.
    */
   text_props[PROP_TABS] =
       g_param_spec_boxed ("tabs", NULL, NULL,
@@ -918,7 +987,7 @@ gtk_text_class_init (GtkTextClass *class)
                           GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkText:enable-emoji-completion: (attributes org.gtk.Property.get=gtk_text_get_enable_emoji_completion org.gtk.Property.set=gtk_text_set_enable_emoji_completion)
+   * GtkText:enable-emoji-completion:
    *
    * Whether to suggest Emoji replacements.
    */
@@ -928,9 +997,9 @@ gtk_text_class_init (GtkTextClass *class)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkText:visibility: (attributes org.gtk.Property.get=gtk_text_get_visibility org.gtk.Property.set=gtk_text_set_visibility)
+   * GtkText:visibility:
    *
-   * If %FALSE, the text is masked with the “invisible char”.
+   * If false, the text is masked with the “invisible char”.
    */
   text_props[PROP_VISIBILITY] =
       g_param_spec_boolean ("visibility", NULL, NULL,
@@ -938,7 +1007,7 @@ gtk_text_class_init (GtkTextClass *class)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkText:propagate-text-width: (attributes org.gtk.Property.get=gtk_text_get_propagate_text_width org.gtk.Property.set=gtk_text_set_propagate_text_width)
+   * GtkText:propagate-text-width:
    *
    * Whether the widget should grow and shrink with the content.
    */
@@ -948,10 +1017,9 @@ gtk_text_class_init (GtkTextClass *class)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkText:extra-menu: (attributes org.gtk.Property.get=gtk_text_get_extra_menu org.gtk.Property.set=gtk_text_set_extra_menu)
+   * GtkText:extra-menu:
    *
-   * A menu model whose contents will be appended to
-   * the context menu.
+   * A menu model whose contents will be appended to the context menu.
    */
   text_props[PROP_EXTRA_MENU] =
       g_param_spec_object ("extra-menu", NULL, NULL,
@@ -966,9 +1034,9 @@ gtk_text_class_init (GtkTextClass *class)
 
   /**
    * GtkText::activate:
-   * @self: The widget on which the signal is emitted
+   * @self: the text widget which emitted the signal
    *
-   * Emitted when the user hits the Enter key.
+   * Emitted when the user hits the <kbd>Enter</kbd> key.
    *
    * The default bindings for this signal are all forms
    * of the <kbd>Enter</kbd> key.
@@ -984,10 +1052,10 @@ gtk_text_class_init (GtkTextClass *class)
 
   /**
    * GtkText::move-cursor:
-   * @self: the object which received the signal
-   * @step: the granularity of the move, as a `GtkMovementStep`
+   * @self: the text widget which emitted the signal
+   * @step: the granularity of the move
    * @count: the number of @step units to move
-   * @extend: %TRUE if the move should extend the selection
+   * @extend: true if the move should extend the selection
    *
    * Emitted when the user initiates a cursor movement.
    *
@@ -997,8 +1065,8 @@ gtk_text_class_init (GtkTextClass *class)
    * This is a [keybinding signal](class.SignalAction.html).
    *
    * Applications should not connect to it, but may emit it with
-   * g_signal_emit_by_name() if they need to control the cursor
-   * programmatically.
+   * [func@GObject.signal_emit_by_name] if they need to control
+   * the cursor programmatically.
    *
    * The default bindings for this signal come in two variants,
    * the variant with the <kbd>Shift</kbd> modifier extends the
@@ -1007,8 +1075,8 @@ gtk_text_class_init (GtkTextClass *class)
    *
    * - <kbd>←</kbd>, <kbd>→</kbd>, <kbd>↑</kbd>, <kbd>↓</kbd>
    *   move by individual characters/lines
-   * - <kbd>Ctrl</kbd>-<kbd>→</kbd>, etc. move by words/paragraphs
-   * - <kbd>Home</kbd>, <kbd>End</kbd> move to the ends of the buffer
+   * - <kbd>Ctrl</kbd>+<kbd>←</kbd>, etc. move by words/paragraphs
+   * - <kbd>Home</kbd> and <kbd>End</kbd> move to the ends of the buffer
    */
   signals[MOVE_CURSOR] =
     g_signal_new (I_("move-cursor"),
@@ -1021,10 +1089,13 @@ gtk_text_class_init (GtkTextClass *class)
                   GTK_TYPE_MOVEMENT_STEP,
                   G_TYPE_INT,
                   G_TYPE_BOOLEAN);
+  g_signal_set_va_marshaller (signals[MOVE_CURSOR],
+                              G_OBJECT_CLASS_TYPE (gobject_class),
+                              _gtk_marshal_VOID__ENUM_INT_BOOLEANv);
 
   /**
    * GtkText::insert-at-cursor:
-   * @self: the object which received the signal
+   * @self: the text widget which emitted the signal
    * @string: the string to insert
    *
    * Emitted when the user initiates the insertion of a
@@ -1046,20 +1117,20 @@ gtk_text_class_init (GtkTextClass *class)
 
   /**
    * GtkText::delete-from-cursor:
-   * @self: the object which received the signal
-   * @type: the granularity of the deletion, as a `GtkDeleteType`
+   * @self: the text widget which emitted the signal
+   * @type: the granularity of the deletion
    * @count: the number of @type units to delete
    *
    * Emitted when the user initiates a text deletion.
    *
    * This is a [keybinding signal](class.SignalAction.html).
    *
-   * If the @type is %GTK_DELETE_CHARS, GTK deletes the selection
-   * if there is one, otherwise it deletes the requested number
-   * of characters.
+   * If the @type is [enum@Gtk.DeleteType.chars], GTK deletes the
+   * selection if there is one, otherwise it deletes the requested
+   * number of characters.
    *
    * The default bindings for this signal are <kbd>Delete</kbd>
-   * for deleting a character and <kbd>Ctrl</kbd>-<kbd>Delete</kbd>
+   * for deleting a character and <kbd>Ctrl</kbd>+<kbd>Delete</kbd>
    * for deleting a word.
    */
   signals[DELETE_FROM_CURSOR] =
@@ -1072,17 +1143,20 @@ gtk_text_class_init (GtkTextClass *class)
                   G_TYPE_NONE, 2,
                   GTK_TYPE_DELETE_TYPE,
                   G_TYPE_INT);
+  g_signal_set_va_marshaller (signals[DELETE_FROM_CURSOR],
+                              G_OBJECT_CLASS_TYPE (gobject_class),
+                              _gtk_marshal_VOID__ENUM_INTv);
 
   /**
    * GtkText::backspace:
-   * @self: the object which received the signal
+   * @self: the text widget which emitted the signal
    *
    * Emitted when the user asks for it.
    *
    * This is a [keybinding signal](class.SignalAction.html).
    *
    * The default bindings for this signal are
-   * <kbd>Backspace</kbd> and <kbd>Shift</kbd>-<kbd>Backspace</kbd>.
+   * <kbd>Backspace</kbd> and <kbd>Shift</kbd>+<kbd>Backspace</kbd>.
    */
   signals[BACKSPACE] =
     g_signal_new (I_("backspace"),
@@ -1095,15 +1169,15 @@ gtk_text_class_init (GtkTextClass *class)
 
   /**
    * GtkText::cut-clipboard:
-   * @self: the object which received the signal
+   * @self: the text widget which emitted the signal
    *
    * Emitted to cut the selection to the clipboard.
    *
    * This is a [keybinding signal](class.SignalAction.html).
    *
    * The default bindings for this signal are
-   * <kbd>Ctrl</kbd>-<kbd>x</kbd> and
-   * <kbd>Shift</kbd>-<kbd>Delete</kbd>.
+   * <kbd>Ctrl</kbd>+<kbd>x</kbd> and
+   * <kbd>Shift</kbd>+<kbd>Delete</kbd>.
    */
   signals[CUT_CLIPBOARD] =
     g_signal_new (I_("cut-clipboard"),
@@ -1116,15 +1190,15 @@ gtk_text_class_init (GtkTextClass *class)
 
   /**
    * GtkText::copy-clipboard:
-   * @self: the object which received the signal
+   * @self: the text widget which emitted the signal
    *
    * Emitted to copy the selection to the clipboard.
    *
    * This is a [keybinding signal](class.SignalAction.html).
    *
    * The default bindings for this signal are
-   * <kbd>Ctrl</kbd>-<kbd>c</kbd> and
-   * <kbd>Ctrl</kbd>-<kbd>Insert</kbd>.
+   * <kbd>Ctrl</kbd>+<kbd>c</kbd> and
+   * <kbd>Ctrl</kbd>+<kbd>Insert</kbd>.
    */
   signals[COPY_CLIPBOARD] =
     g_signal_new (I_("copy-clipboard"),
@@ -1137,14 +1211,14 @@ gtk_text_class_init (GtkTextClass *class)
 
   /**
    * GtkText::paste-clipboard:
-   * @self: the object which received the signal
+   * @self: the text widget which emitted the signal
    *
    * Emitted to paste the contents of the clipboard.
    *
    * This is a [keybinding signal](class.SignalAction.html).
    *
    * The default bindings for this signal are
-   * <kbd>Ctrl</kbd>-<kbd>v</kbd> and <kbd>Shift</kbd>-<kbd>Insert</kbd>.
+   * <kbd>Ctrl</kbd>+<kbd>v</kbd> and <kbd>Shift</kbd>+<kbd>Insert</kbd>.
    */
   signals[PASTE_CLIPBOARD] =
     g_signal_new (I_("paste-clipboard"),
@@ -1157,9 +1231,9 @@ gtk_text_class_init (GtkTextClass *class)
 
   /**
    * GtkText::toggle-overwrite:
-   * @self: the object which received the signal
+   * @self: the text widget which emitted the signal
    *
-   * Emitted to toggle the overwrite mode of the `GtkText`.
+   * Emitted to toggle the overwrite mode.
    *
    * This is a [keybinding signal](class.SignalAction.html).
    *
@@ -1176,7 +1250,7 @@ gtk_text_class_init (GtkTextClass *class)
 
   /**
    * GtkText::preedit-changed:
-   * @self: the object which received the signal
+   * @self: the text widget which emitted the signal
    * @preedit: the current preedit string
    *
    * Emitted when the preedit text changes.
@@ -1197,15 +1271,15 @@ gtk_text_class_init (GtkTextClass *class)
 
   /**
    * GtkText::insert-emoji:
-   * @self: the object which received the signal
+   * @self: the text widget which emitted the signal
    *
-   * Emitted to present the Emoji chooser for the widget.
+   * Emitted to present the Emoji chooser.
    *
    * This is a [keybinding signal](class.SignalAction.html).
    *
    * The default bindings for this signal are
-   * <kbd>Ctrl</kbd>-<kbd>.</kbd> and
-   * <kbd>Ctrl</kbd>-<kbd>;</kbd>
+   * <kbd>Ctrl</kbd>+<kbd>.</kbd> and
+   * <kbd>Ctrl</kbd>+<kbd>;</kbd>
    */
   signals[INSERT_EMOJI] =
     g_signal_new (I_("insert-emoji"),
@@ -1269,6 +1343,14 @@ gtk_text_class_init (GtkTextClass *class)
                                    gtk_text_activate_misc_insert_emoji);
 
   /**
+   * GtkText|misc.toggle-direction:
+   *
+   * Toggles the text direction.
+   */
+  gtk_widget_class_install_action (widget_class, "misc.toggle-direction", NULL,
+                                   gtk_text_activate_misc_toggle_direction);
+
+  /**
    * GtkText|misc.toggle-visibility:
    *
    * Toggles the `GtkText`:visibility property.
@@ -1309,6 +1391,11 @@ gtk_text_class_init (GtkTextClass *class)
   gtk_widget_class_add_binding_action (widget_class,
                                        GDK_KEY_Menu, 0,
                                        "menu.popup",
+                                       NULL);
+
+  gtk_widget_class_add_binding_action (widget_class,
+                                       GDK_KEY_t, GDK_CONTROL_MASK | GDK_SHIFT_MASK,
+                                       "misc.toggle-direction",
                                        NULL);
 
   /* Moving the insertion point */
@@ -1360,8 +1447,51 @@ gtk_text_class_init (GtkTextClass *class)
   add_move_binding (widget_class, GDK_KEY_KP_End, GDK_CONTROL_MASK,
                     GTK_MOVEMENT_BUFFER_ENDS, 1);
 
-  /* Select all
-   */
+#ifdef __APPLE__
+  add_move_binding (widget_class, GDK_KEY_Right, GDK_ALT_MASK,
+                    GTK_MOVEMENT_WORDS, 1);
+
+  add_move_binding (widget_class, GDK_KEY_Left, GDK_ALT_MASK,
+                    GTK_MOVEMENT_WORDS, -1);
+
+  add_move_binding (widget_class, GDK_KEY_KP_Right, GDK_ALT_MASK,
+                    GTK_MOVEMENT_WORDS, 1);
+
+  add_move_binding (widget_class, GDK_KEY_KP_Left, GDK_ALT_MASK,
+                    GTK_MOVEMENT_WORDS, -1);
+
+  add_move_binding (widget_class, GDK_KEY_Right, GDK_META_MASK,
+                    GTK_MOVEMENT_DISPLAY_LINE_ENDS, 1);
+
+  add_move_binding (widget_class, GDK_KEY_Left, GDK_META_MASK,
+                    GTK_MOVEMENT_DISPLAY_LINE_ENDS, -1);
+
+  add_move_binding (widget_class, GDK_KEY_KP_Right, GDK_META_MASK,
+                    GTK_MOVEMENT_DISPLAY_LINE_ENDS, 1);
+
+  add_move_binding (widget_class, GDK_KEY_KP_Left, GDK_META_MASK,
+                    GTK_MOVEMENT_DISPLAY_LINE_ENDS, -1);
+
+  add_move_binding (widget_class, GDK_KEY_Up, GDK_META_MASK,
+                    GTK_MOVEMENT_BUFFER_ENDS, -1);
+
+  add_move_binding (widget_class, GDK_KEY_Down, GDK_META_MASK,
+                    GTK_MOVEMENT_BUFFER_ENDS, 1);
+
+  add_move_binding (widget_class, GDK_KEY_KP_Up, GDK_META_MASK,
+                    GTK_MOVEMENT_BUFFER_ENDS, -1);
+
+  add_move_binding (widget_class, GDK_KEY_KP_Down, GDK_META_MASK,
+                    GTK_MOVEMENT_BUFFER_ENDS, 1);
+#endif
+
+  /* Select all */
+#ifdef __APPLE__
+  gtk_widget_class_add_binding (widget_class,
+                                GDK_KEY_a, GDK_META_MASK,
+                                (GtkShortcutFunc) gtk_text_select_all,
+                                NULL);
+#else
   gtk_widget_class_add_binding (widget_class,
                                 GDK_KEY_a, GDK_CONTROL_MASK,
                                 (GtkShortcutFunc) gtk_text_select_all,
@@ -1371,8 +1501,15 @@ gtk_text_class_init (GtkTextClass *class)
                                 GDK_KEY_slash, GDK_CONTROL_MASK,
                                 (GtkShortcutFunc) gtk_text_select_all,
                                 NULL);
-  /* Unselect all
-   */
+#endif
+
+  /* Unselect all */
+#ifdef __APPLE__
+  gtk_widget_class_add_binding_signal (widget_class,
+                                       GDK_KEY_a, GDK_SHIFT_MASK | GDK_META_MASK,
+                                       "move-cursor",
+                                       "(iib)", GTK_MOVEMENT_VISUAL_POSITIONS, 0, FALSE);
+#else
   gtk_widget_class_add_binding_signal (widget_class,
                                        GDK_KEY_backslash, GDK_CONTROL_MASK,
                                        "move-cursor",
@@ -1381,6 +1518,7 @@ gtk_text_class_init (GtkTextClass *class)
                                        GDK_KEY_a, GDK_SHIFT_MASK | GDK_CONTROL_MASK,
                                        "move-cursor",
                                        "(iib)", GTK_MOVEMENT_VISUAL_POSITIONS, 0, FALSE);
+#endif
 
   /* Activate
    */
@@ -1421,6 +1559,17 @@ gtk_text_class_init (GtkTextClass *class)
                                        "backspace",
                                        NULL);
 
+#ifdef __APPLE__
+  gtk_widget_class_add_binding_signal (widget_class,
+                                       GDK_KEY_Delete, GDK_ALT_MASK,
+                                       "delete-from-cursor",
+                                       "(ii)", GTK_DELETE_WORD_ENDS, 1);
+
+  gtk_widget_class_add_binding_signal (widget_class,
+                                       GDK_KEY_BackSpace, GDK_ALT_MASK,
+                                       "delete-from-cursor",
+                                       "(ii)", GTK_DELETE_WORD_ENDS, -1);
+#else
   gtk_widget_class_add_binding_signal (widget_class,
                                        GDK_KEY_Delete, GDK_CONTROL_MASK,
                                        "delete-from-cursor",
@@ -1435,8 +1584,35 @@ gtk_text_class_init (GtkTextClass *class)
                                        GDK_KEY_BackSpace, GDK_CONTROL_MASK,
                                        "delete-from-cursor",
                                        "(ii)", GTK_DELETE_WORD_ENDS, -1);
+#endif
 
   /* Cut/copy/paste */
+  gtk_widget_class_add_binding_signal (widget_class,
+                                       GDK_KEY_Cut, GDK_NO_MODIFIER_MASK,
+                                       "cut-clipboard",
+                                       NULL);
+  gtk_widget_class_add_binding_signal (widget_class,
+                                       GDK_KEY_Copy, GDK_NO_MODIFIER_MASK,
+                                       "copy-clipboard",
+                                       NULL);
+  gtk_widget_class_add_binding_signal (widget_class,
+                                       GDK_KEY_Paste, GDK_NO_MODIFIER_MASK,
+                                       "paste-clipboard",
+                                       NULL);
+#ifdef __APPLE__
+  gtk_widget_class_add_binding_signal (widget_class,
+                                       GDK_KEY_x, GDK_META_MASK,
+                                       "cut-clipboard",
+                                       NULL);
+  gtk_widget_class_add_binding_signal (widget_class,
+                                       GDK_KEY_c, GDK_META_MASK,
+                                       "copy-clipboard",
+                                       NULL);
+  gtk_widget_class_add_binding_signal (widget_class,
+                                       GDK_KEY_v, GDK_META_MASK,
+                                       "paste-clipboard",
+                                       NULL);
+#else
   gtk_widget_class_add_binding_signal (widget_class,
                                        GDK_KEY_x, GDK_CONTROL_MASK,
                                        "cut-clipboard",
@@ -1475,6 +1651,7 @@ gtk_text_class_init (GtkTextClass *class)
                                        GDK_KEY_KP_Insert, GDK_SHIFT_MASK,
                                        "paste-clipboard",
                                        NULL);
+#endif
 
   /* Overwrite */
   gtk_widget_class_add_binding_signal (widget_class,
@@ -1498,6 +1675,20 @@ gtk_text_class_init (GtkTextClass *class)
 
   /* Undo/Redo */
   gtk_widget_class_add_binding_action (widget_class,
+                                       GDK_KEY_Undo, GDK_NO_MODIFIER_MASK,
+                                       "text.undo", NULL);
+  gtk_widget_class_add_binding_action (widget_class,
+                                       GDK_KEY_Redo, GDK_NO_MODIFIER_MASK,
+                                       "text.redo", NULL);
+#ifdef __APPLE__
+  gtk_widget_class_add_binding_action (widget_class,
+                                       GDK_KEY_z, GDK_META_MASK,
+                                       "text.undo", NULL);
+  gtk_widget_class_add_binding_action (widget_class,
+                                       GDK_KEY_z, GDK_META_MASK | GDK_SHIFT_MASK,
+                                       "text.redo", NULL);
+#else
+  gtk_widget_class_add_binding_action (widget_class,
                                        GDK_KEY_z, GDK_CONTROL_MASK,
                                        "text.undo", NULL);
   gtk_widget_class_add_binding_action (widget_class,
@@ -1506,6 +1697,7 @@ gtk_text_class_init (GtkTextClass *class)
   gtk_widget_class_add_binding_action (widget_class,
                                        GDK_KEY_z, GDK_CONTROL_MASK | GDK_SHIFT_MASK,
                                        "text.redo", NULL);
+#endif
 
   gtk_widget_class_set_css_name (widget_class, I_("text"));
   gtk_widget_class_set_accessible_role (widget_class, GTK_ACCESSIBLE_ROLE_NONE);
@@ -1593,11 +1785,7 @@ gtk_text_set_property (GObject      *object,
       break;
 
     case NUM_PROPERTIES + GTK_EDITABLE_PROP_ENABLE_UNDO:
-      if (g_value_get_boolean (value) != gtk_text_history_get_enabled (priv->history))
-        {
-          gtk_text_history_set_enabled (priv->history, g_value_get_boolean (value));
-          g_object_notify_by_pspec (object, pspec);
-        }
+      gtk_text_set_enable_undo (self, g_value_get_boolean (value));
       break;
 
     /* GtkText properties */
@@ -1723,7 +1911,7 @@ gtk_text_get_property (GObject    *object,
       break;
 
     case NUM_PROPERTIES + GTK_EDITABLE_PROP_ENABLE_UNDO:
-      g_value_set_boolean (value, gtk_text_history_get_enabled (priv->history));
+      g_value_set_boolean (value, priv->enable_undo);
       break;
 
     /* GtkText properties */
@@ -1806,6 +1994,17 @@ gtk_text_get_property (GObject    *object,
 }
 
 static void
+gtk_text_notify (GObject    *object,
+                 GParamSpec *pspec)
+{
+  if (pspec->name == I_("has-focus"))
+    gtk_text_check_cursor_blink (GTK_TEXT (object));
+
+  if (G_OBJECT_CLASS (gtk_text_parent_class)->notify)
+    G_OBJECT_CLASS (gtk_text_parent_class)->notify (object, pspec);
+}
+
+static void
 gtk_text_ensure_text_handles (GtkText *self)
 {
   GtkTextPrivate *priv = gtk_text_get_instance_private (self);
@@ -1849,6 +2048,7 @@ gtk_text_init (GtkText *self)
   priv->cursor_alpha = 1.0;
   priv->invisible_char = 0;
   priv->history = gtk_text_history_new (&history_funcs, self);
+  priv->enable_undo = TRUE;
 
   gtk_text_history_set_max_undo_levels (priv->history, DEFAULT_MAX_UNDO);
 
@@ -1894,6 +2094,8 @@ gtk_text_init (GtkText *self)
   gtk_event_controller_set_static_name (GTK_EVENT_CONTROLLER (gesture), "gtk-text-click-gesture");
   g_signal_connect (gesture, "pressed",
                     G_CALLBACK (gtk_text_click_gesture_pressed), self);
+  g_signal_connect (gesture, "released",
+                    G_CALLBACK (gtk_text_click_gesture_released), self);
   gtk_gesture_single_set_button (GTK_GESTURE_SINGLE (gesture), 0);
   gtk_gesture_single_set_exclusive (GTK_GESTURE_SINGLE (gesture), TRUE);
   gtk_widget_add_controller (GTK_WIDGET (self), GTK_EVENT_CONTROLLER (gesture));
@@ -1940,8 +2142,6 @@ gtk_text_dispose (GObject *object)
 {
   GtkText *self = GTK_TEXT (object);
   GtkTextPrivate *priv = gtk_text_get_instance_private (self);
-  GdkSeat *seat;
-  GdkDevice *keyboard = NULL;
   GtkWidget *chooser;
 
   priv->current_pos = priv->selection_bound = 0;
@@ -1968,12 +2168,6 @@ gtk_text_dispose (GObject *object)
   chooser = g_object_get_data (object, "gtk-emoji-chooser");
   if (chooser)
     gtk_widget_unparent (chooser);
-
-  seat = gdk_display_get_default_seat (gtk_widget_get_display (GTK_WIDGET (object)));
-  if (seat)
-    keyboard = gdk_seat_get_keyboard (seat);
-  if (keyboard)
-    g_signal_handlers_disconnect_by_func (keyboard, direction_changed, self);
 
   g_clear_pointer (&priv->selection_bubble, gtk_widget_unparent);
   g_clear_pointer (&priv->popup_menu, gtk_widget_unparent);
@@ -2027,7 +2221,7 @@ gtk_text_ensure_magnifier (GtkText *self)
   gtk_widget_add_css_class (priv->magnifier_popover, "magnifier");
   gtk_popover_set_autohide (GTK_POPOVER (priv->magnifier_popover), FALSE);
   gtk_popover_set_child (GTK_POPOVER (priv->magnifier_popover), priv->magnifier);
-  gtk_widget_show (priv->magnifier);
+  gtk_widget_set_visible (priv->magnifier, TRUE);
 }
 
 static void
@@ -2263,7 +2457,7 @@ gtk_text_move_handle (GtkText       *self,
       /* Hide the handle if it's not being manipulated
        * and fell outside of the visible text area.
        */
-      gtk_widget_hide (GTK_WIDGET (handle));
+      gtk_widget_set_visible (GTK_WIDGET (handle), FALSE);
     }
   else
     {
@@ -2276,7 +2470,7 @@ gtk_text_move_handle (GtkText       *self,
 
       gtk_text_handle_set_position (handle, &rect);
       gtk_widget_set_direction (GTK_WIDGET (handle), priv->resolved_dir);
-      gtk_widget_show (GTK_WIDGET (handle));
+      gtk_widget_set_visible (GTK_WIDGET (handle), TRUE);
     }
 }
 
@@ -2314,9 +2508,9 @@ gtk_text_update_handles (GtkText *self)
   if (!priv->text_handles_enabled)
     {
       if (priv->text_handles[TEXT_HANDLE_CURSOR])
-        gtk_widget_hide (GTK_WIDGET (priv->text_handles[TEXT_HANDLE_CURSOR]));
+        gtk_widget_set_visible (GTK_WIDGET (priv->text_handles[TEXT_HANDLE_CURSOR]), FALSE);
       if (priv->text_handles[TEXT_HANDLE_SELECTION_BOUND])
-        gtk_widget_hide (GTK_WIDGET (priv->text_handles[TEXT_HANDLE_SELECTION_BOUND]));
+        gtk_widget_set_visible (GTK_WIDGET (priv->text_handles[TEXT_HANDLE_SELECTION_BOUND]), FALSE);
     }
   else
     {
@@ -2355,7 +2549,7 @@ gtk_text_update_handles (GtkText *self)
         }
       else
         {
-          gtk_widget_hide (GTK_WIDGET (priv->text_handles[TEXT_HANDLE_SELECTION_BOUND]));
+          gtk_widget_set_visible (GTK_WIDGET (priv->text_handles[TEXT_HANDLE_SELECTION_BOUND]), FALSE);
           gtk_text_handle_set_role (priv->text_handles[TEXT_HANDLE_CURSOR],
                                     GTK_TEXT_HANDLE_ROLE_CURSOR);
           gtk_text_move_handle (self,
@@ -2521,27 +2715,27 @@ gtk_text_draw_undershoot (GtkText     *self,
   GtkTextPrivate *priv = gtk_text_get_instance_private (self);
   const int text_width = gtk_widget_get_width (GTK_WIDGET (self));
   const int text_height = gtk_widget_get_height (GTK_WIDGET (self));
-  GtkStyleContext *context;
+  GtkCssStyle *style;
   int min_offset, max_offset;
-
-  context = gtk_widget_get_style_context (GTK_WIDGET (self));
+  GtkCssBoxes boxes;
 
   gtk_text_get_scroll_limits (self, &min_offset, &max_offset);
 
   if (priv->scroll_offset > min_offset)
     {
-      gtk_style_context_save_to_node (context, priv->undershoot_node[0]);
-      gtk_snapshot_render_background (snapshot, context, 0, 0, UNDERSHOOT_SIZE, text_height);
-      gtk_snapshot_render_frame (snapshot, context, 0, 0, UNDERSHOOT_SIZE, text_height);
-      gtk_style_context_restore (context);
+      style = gtk_css_node_get_style (priv->undershoot_node[0]);
+      gtk_css_boxes_init_border_box (&boxes, style, 0, 0, UNDERSHOOT_SIZE, text_height);
+      gtk_css_style_snapshot_background (&boxes, snapshot);
+      gtk_css_style_snapshot_border (&boxes, snapshot);
     }
 
   if (priv->scroll_offset < max_offset)
     {
-      gtk_style_context_save_to_node (context, priv->undershoot_node[1]);
-      gtk_snapshot_render_background (snapshot, context, text_width - UNDERSHOOT_SIZE, 0, UNDERSHOOT_SIZE, text_height);
-      gtk_snapshot_render_frame (snapshot, context, text_width - UNDERSHOOT_SIZE, 0, UNDERSHOOT_SIZE, text_height);
-      gtk_style_context_restore (context);
+      style = gtk_css_node_get_style (priv->undershoot_node[1]);
+      gtk_css_boxes_init_border_box (&boxes, style,
+                                     text_width - UNDERSHOOT_SIZE, 0, UNDERSHOOT_SIZE, text_height);
+      gtk_css_style_snapshot_background (&boxes, snapshot);
+      gtk_css_style_snapshot_border (&boxes, snapshot);
     }
 }
 
@@ -2679,6 +2873,10 @@ gtk_text_do_popup (GtkText *self,
       gtk_popover_set_has_arrow (GTK_POPOVER (priv->popup_menu), FALSE);
       gtk_widget_set_halign (priv->popup_menu, GTK_ALIGN_START);
 
+      gtk_accessible_update_property (GTK_ACCESSIBLE (priv->popup_menu),
+                                      GTK_ACCESSIBLE_PROPERTY_LABEL, _("Context menu"),
+                                      -1);
+
       g_object_unref (model);
     }
 
@@ -2708,6 +2906,16 @@ gtk_text_click_gesture_pressed (GtkGestureClick *gesture,
   guint button;
   int tmp_pos;
 
+  if (!gtk_widget_has_focus (widget))
+    {
+      if (!gtk_widget_get_focus_on_click (widget))
+        return;
+      priv->in_click = TRUE;
+      gtk_widget_grab_focus (widget);
+      gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+      priv->in_click = FALSE;
+    }
+
   button = gtk_gesture_single_get_current_button (GTK_GESTURE_SINGLE (gesture));
   current = gtk_gesture_single_get_current_sequence (GTK_GESTURE_SINGLE (gesture));
   event = gtk_gesture_get_last_event (GTK_GESTURE (gesture), current);
@@ -2715,14 +2923,6 @@ gtk_text_click_gesture_pressed (GtkGestureClick *gesture,
   x = gesture_get_current_point_in_layout (GTK_GESTURE_SINGLE (gesture), self);
   y = widget_y;
   gtk_text_reset_blink_time (self);
-
-  if (!gtk_widget_has_focus (widget))
-    {
-      priv->in_click = TRUE;
-      gtk_widget_grab_focus (widget);
-      gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
-      priv->in_click = FALSE;
-    }
 
   tmp_pos = gtk_text_find_position (self, x);
 
@@ -2753,13 +2953,14 @@ gtk_text_click_gesture_pressed (GtkGestureClick *gesture,
       GdkDevice *source;
       guint state;
 
+      gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+
       sel_start = priv->selection_bound;
       sel_end = priv->current_pos;
       have_selection = sel_start != sel_end;
 
       source = gdk_event_get_device (event);
-      is_touchscreen = gtk_simulate_touchscreen () ||
-                       gdk_device_get_source (source) == GDK_SOURCE_TOUCHSCREEN;
+      is_touchscreen = gdk_device_get_source (source) == GDK_SOURCE_TOUCHSCREEN;
 
       priv->text_handles_enabled = is_touchscreen;
 
@@ -2787,8 +2988,6 @@ gtk_text_click_gesture_pressed (GtkGestureClick *gesture,
                     gtk_text_selection_bubble_popup_unset (self);
                   else
                     gtk_text_selection_bubble_popup_set (self);
-
-                  gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
                 }
               else if (extend_selection)
                 {
@@ -2800,8 +2999,6 @@ gtk_text_click_gesture_pressed (GtkGestureClick *gesture,
 
                   /* all done, so skip the extend_to_left stuff later */
                   extend_selection = FALSE;
-
-                  gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
                 }
               else
                 {
@@ -2809,7 +3006,6 @@ gtk_text_click_gesture_pressed (GtkGestureClick *gesture,
                   priv->in_drag = TRUE;
                   priv->drag_start_x = x;
                   priv->drag_start_y = y;
-                  gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
                 }
             }
           else
@@ -2818,13 +3014,7 @@ gtk_text_click_gesture_pressed (GtkGestureClick *gesture,
 
               if (!extend_selection)
                 {
-                  if (priv->current_pos != tmp_pos ||
-                      priv->selection_bound != tmp_pos)
-                    {
-                      gtk_text_set_selection_bounds (self, tmp_pos, tmp_pos);
-                      gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
-                    }
-
+                  gtk_text_set_selection_bounds (self, tmp_pos, tmp_pos);
                   priv->handle_place_time = g_get_monotonic_time ();
                 }
               else
@@ -2834,7 +3024,6 @@ gtk_text_click_gesture_pressed (GtkGestureClick *gesture,
                     sel_start = sel_end = priv->current_pos;
 
                   gtk_text_set_positions (self, tmp_pos, tmp_pos);
-                  gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
                 }
             }
 
@@ -2843,13 +3032,11 @@ gtk_text_click_gesture_pressed (GtkGestureClick *gesture,
         case 2:
           priv->select_words = TRUE;
           gtk_text_select_word (self);
-          gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
           break;
 
         case 3:
           priv->select_lines = TRUE;
           gtk_text_select_line (self);
-          gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
           break;
 
         default:
@@ -2883,6 +3070,23 @@ gtk_text_click_gesture_pressed (GtkGestureClick *gesture,
 
   if (n_press >= 3)
     gtk_event_controller_reset (GTK_EVENT_CONTROLLER (gesture));
+}
+
+static void
+gtk_text_click_gesture_released (GtkGestureClick *gesture,
+                                 int              n_press,
+                                 double           widget_x,
+                                 double           widget_y,
+                                 GtkText         *self)
+{
+  GtkTextPrivate *priv = gtk_text_get_instance_private (self);
+  GdkEvent *event =
+    gtk_event_controller_get_current_event (GTK_EVENT_CONTROLLER (gesture));
+
+  if (n_press == 1 &&
+      !priv->in_drag &&
+      priv->current_pos == priv->selection_bound)
+    gtk_im_context_activate_osk (priv->im_context, event);
 }
 
 static char *
@@ -3060,8 +3264,7 @@ gtk_text_drag_gesture_update (GtkGestureDrag *gesture,
       GdkDevice *source;
       guint length;
       int tmp_pos;
-
-      gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+      int pos, bound;
 
       length = gtk_entry_buffer_get_length (get_buffer (self));
 
@@ -3079,7 +3282,6 @@ gtk_text_drag_gesture_update (GtkGestureDrag *gesture,
         {
           int min, max;
           int old_min, old_max;
-          int pos, bound;
 
           min = gtk_text_move_backward_word (self, tmp_pos, TRUE);
           max = gtk_text_move_forward_word (self, tmp_pos, TRUE);
@@ -3110,15 +3312,20 @@ gtk_text_drag_gesture_update (GtkGestureDrag *gesture,
               if (priv->current_pos != max)
                 pos = min;
             }
-
-          gtk_text_set_positions (self, pos, bound);
         }
       else
-        gtk_text_set_positions (self, tmp_pos, -1);
+        {
+          pos = tmp_pos;
+          bound = -1;
+        }
+
+      if (pos != priv->current_pos)
+        gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+
+      gtk_text_set_positions (self, pos, bound);
 
       /* Update touch handles' position */
-      if (gtk_simulate_touchscreen () ||
-          input_source == GDK_SOURCE_TOUCHSCREEN)
+      if (input_source == GDK_SOURCE_TOUCHSCREEN)
         {
           priv->text_handles_enabled = TRUE;
           gtk_text_update_handles (self);
@@ -3222,28 +3429,15 @@ gtk_text_focus_changed (GtkEventControllerFocus *controller,
 {
   GtkText *self = GTK_TEXT (widget);
   GtkTextPrivate *priv = gtk_text_get_instance_private (self);
-  GdkSeat *seat = NULL;
-  GdkDevice *keyboard = NULL;
-
-  seat = gdk_display_get_default_seat (gtk_widget_get_display (widget));
-  if (seat)
-    keyboard = gdk_seat_get_keyboard (seat);
 
   gtk_widget_queue_draw (widget);
 
   if (gtk_event_controller_focus_is_focus (controller))
     {
-      if (keyboard)
-        {
-          /* Work around unexpected notify::direction emissions */
-          gdk_device_get_direction (keyboard);
-          g_signal_connect (keyboard, "notify::direction",
-                            G_CALLBACK (direction_changed), self);
-        }
-
       gtk_text_im_set_focus_in (self);
       gtk_text_reset_blink_time (self);
       gtk_text_check_cursor_blink (self);
+      gtk_text_update_primary_selection (self);
     }
   else /* Focus out */
     {
@@ -3251,9 +3445,6 @@ gtk_text_focus_changed (GtkEventControllerFocus *controller,
 
       priv->text_handles_enabled = FALSE;
       gtk_text_update_handles (self);
-
-      if (keyboard)
-        g_signal_handlers_disconnect_by_func (keyboard, direction_changed, self);
 
       if (priv->editable)
         {
@@ -3297,17 +3488,18 @@ gtk_text_grab_focus (GtkWidget *widget)
 
 /**
  * gtk_text_grab_focus_without_selecting:
- * @self: a `GtkText`
+ * @self: a text widget
  *
- * Causes @self to have keyboard focus.
+ * Causes the text widget to have the keyboard focus.
  *
  * It behaves like [method@Gtk.Widget.grab_focus],
- * except that it doesn't select the contents of @self.
- * You only want to call this on some special entries
- * which the user usually doesn't want to replace all text in,
- * such as search-as-you-type entries.
+ * except that it does not select the contents of @self.
  *
- * Returns: %TRUE if focus is now inside @self
+ * You only want to call this on some special entries
+ * which the user usually doesn't want to replace all
+ * text in, such as search-as-you-type entries.
+ *
+ * Returns: true if focus is now inside @self
  */
 gboolean
 gtk_text_grab_focus_without_selecting (GtkText *self)
@@ -3386,14 +3578,23 @@ gtk_text_insert_text (GtkText    *self,
    * The incoming text may a password or other secret. We make sure
    * not to copy it into temporary buffers.
    */
+  if (priv->change_count == 0)
+    gtk_text_history_begin_irreversible_action (priv->history);
   begin_change (self);
 
   n_inserted = gtk_entry_buffer_insert_text (get_buffer (self), *position, text, n_chars);
 
   end_change (self);
+  if (priv->change_count == 0)
+    gtk_text_history_end_irreversible_action (priv->history);
 
   if (n_inserted != n_chars)
     gtk_widget_error_bell (GTK_WIDGET (self));
+
+  gtk_accessible_text_update_contents (GTK_ACCESSIBLE_TEXT (self),
+                                       GTK_ACCESSIBLE_TEXT_CONTENT_CHANGE_INSERT,
+                                       *position,
+                                       *position + n_inserted);
 
   *position += n_inserted;
 
@@ -3409,14 +3610,27 @@ gtk_text_delete_text (GtkText *self,
 {
   GtkTextPrivate *priv = gtk_text_get_instance_private (self);
 
+  if (end_pos < 0)
+    end_pos = gtk_entry_buffer_get_length (get_buffer (self));
+
   if (start_pos == end_pos)
     return;
 
+  gtk_accessible_text_update_contents (GTK_ACCESSIBLE_TEXT (self),
+                                       GTK_ACCESSIBLE_TEXT_CONTENT_CHANGE_REMOVE,
+                                       start_pos,
+                                       end_pos);
+
+  if (priv->change_count == 0)
+    gtk_text_history_begin_irreversible_action (priv->history);
   begin_change (self);
 
   gtk_entry_buffer_delete_text (get_buffer (self), start_pos, end_pos - start_pos);
 
   end_change (self);
+  if (priv->change_count == 0)
+    gtk_text_history_end_irreversible_action (priv->history);
+
   update_placeholder_visibility (self);
   if (priv->propagate_text_width)
     gtk_widget_queue_resize (GTK_WIDGET (self));
@@ -3431,6 +3645,9 @@ gtk_text_delete_selection (GtkText *self)
   int end_pos = MAX (priv->selection_bound, priv->current_pos);
 
   gtk_editable_delete_text (GTK_EDITABLE (self), start_pos, end_pos);
+  gtk_accessible_text_update_contents (GTK_ACCESSIBLE_TEXT (self),
+                                       GTK_ACCESSIBLE_TEXT_CONTENT_CHANGE_REMOVE,
+                                       start_pos, end_pos);
 }
 
 static void
@@ -3449,8 +3666,6 @@ gtk_text_set_selection_bounds (GtkText *self,
   gtk_text_reset_im_context (self);
 
   gtk_text_set_positions (self, MIN (end, length), MIN (start, length));
-
-  gtk_text_update_primary_selection (self);
 }
 
 static gboolean
@@ -3551,7 +3766,7 @@ gtk_text_password_hint_free (GtkTextPasswordHint *password_hint)
   if (password_hint->source_id)
     g_source_remove (password_hint->source_id);
 
-  g_slice_free (GtkTextPasswordHint, password_hint);
+  g_free (password_hint);
 }
 
 
@@ -3620,7 +3835,7 @@ buffer_inserted_text (GtkEntryBuffer *buffer,
                                                                     quark_password_hint);
           if (!password_hint)
             {
-              password_hint = g_slice_new0 (GtkTextPasswordHint);
+              password_hint = g_new0 (GtkTextPasswordHint, 1);
               g_object_set_qdata_full (G_OBJECT (self), quark_password_hint, password_hint,
                                        (GDestroyNotify)gtk_text_password_hint_free);
             }
@@ -3781,6 +3996,15 @@ get_better_cursor_x (GtkText *self,
 }
 
 static void
+selection_style_changed_cb (GtkCssNode        *node,
+                            GtkCssStyleChange *change,
+                            GtkText           *self)
+{
+  if (gtk_css_style_change_affects (change, GTK_CSS_AFFECTS_REDRAW))
+    gtk_widget_queue_draw (GTK_WIDGET (self));
+}
+
+static void
 gtk_text_move_cursor (GtkText         *self,
                       GtkMovementStep  step,
                       int              count,
@@ -3929,9 +4153,15 @@ gtk_text_insert_at_cursor (GtkText    *self,
 
   if (priv->editable)
     {
+      begin_change (self);
       gtk_text_reset_im_context (self);
       gtk_editable_insert_text (GTK_EDITABLE (self), str, -1, &pos);
+      gtk_accessible_text_update_contents (GTK_ACCESSIBLE_TEXT (self),
+                                           GTK_ACCESSIBLE_TEXT_CONTENT_CHANGE_INSERT,
+                                           pos,
+                                           pos + g_utf8_strlen (str, -1));
       gtk_text_set_selection_bounds (self, pos, pos);
+      end_change (self);
     }
 }
 
@@ -3951,12 +4181,14 @@ gtk_text_delete_from_cursor (GtkText       *self,
       return;
     }
 
+  begin_change (self);
+
   if (priv->selection_bound != priv->current_pos)
     {
       gtk_text_delete_selection (self);
       gtk_text_schedule_im_reset (self);
       gtk_text_reset_im_context (self);
-      return;
+      goto done;
     }
 
   switch (type)
@@ -4002,7 +4234,6 @@ gtk_text_delete_from_cursor (GtkText       *self,
         gtk_editable_delete_text (GTK_EDITABLE (self), 0, priv->current_pos);
       else
         gtk_editable_delete_text (GTK_EDITABLE (self), priv->current_pos, -1);
-
       break;
 
     case GTK_DELETE_DISPLAY_LINES:
@@ -4026,6 +4257,8 @@ gtk_text_delete_from_cursor (GtkText       *self,
       gtk_text_reset_im_context (self);
     }
 
+done:
+  end_change (self);
   gtk_text_pend_cursor_blink (self);
 }
 
@@ -4041,12 +4274,14 @@ gtk_text_backspace (GtkText *self)
       return;
     }
 
+  begin_change (self);
+
   if (priv->selection_bound != priv->current_pos)
     {
       gtk_text_delete_selection (self);
       gtk_text_schedule_im_reset (self);
       gtk_text_reset_im_context (self);
-      return;
+      goto done;
     }
 
   prev_pos = gtk_text_move_logically (self, priv->current_pos, -1);
@@ -4078,8 +4313,12 @@ gtk_text_backspace (GtkText *self)
               int pos = priv->current_pos;
 
               gtk_editable_insert_text (GTK_EDITABLE (self), normalized_text,
-                                    g_utf8_offset_to_pointer (normalized_text, len - 1) - normalized_text,
-                                    &pos);
+                                        g_utf8_offset_to_pointer (normalized_text, len - 1) - normalized_text,
+                                        &pos);
+              gtk_accessible_text_update_contents (GTK_ACCESSIBLE_TEXT (self),
+                                                   GTK_ACCESSIBLE_TEXT_CONTENT_CHANGE_INSERT,
+                                                   pos,
+                                                   pos + len);
               gtk_text_set_selection_bounds (self, pos, pos);
             }
 
@@ -4099,6 +4338,8 @@ gtk_text_backspace (GtkText *self)
       gtk_widget_error_bell (GTK_WIDGET (self));
     }
 
+done:
+  end_change (self);
   gtk_text_pend_cursor_blink (self);
 }
 
@@ -4143,7 +4384,11 @@ gtk_text_cut_clipboard (GtkText *self)
   if (priv->editable)
     {
       if (priv->selection_bound != priv->current_pos)
-        gtk_text_delete_selection (self);
+        {
+          begin_change (self);
+          gtk_text_delete_selection (self);
+          end_change (self);
+        }
     }
   else
     {
@@ -4161,9 +4406,15 @@ gtk_text_paste_clipboard (GtkText *self)
   GtkTextPrivate *priv = gtk_text_get_instance_private (self);
 
   if (priv->editable)
-    gtk_text_paste (self, gtk_widget_get_clipboard (GTK_WIDGET (self)));
+    {
+      begin_change (self);
+      gtk_text_paste (self, gtk_widget_get_clipboard (GTK_WIDGET (self)));
+      end_change (self);
+    }
   else
-    gtk_widget_error_bell (GTK_WIDGET (self));
+    {
+      gtk_widget_error_bell (GTK_WIDGET (self));
+    }
 
   gtk_text_update_handles (self);
 }
@@ -4213,10 +4464,11 @@ gtk_text_toggle_overwrite (GtkText *self)
   gtk_widget_queue_draw (GTK_WIDGET (self));
 }
 
-static void
+static gboolean
 gtk_text_select_all (GtkText *self)
 {
   gtk_text_select_line (self);
+  return TRUE;
 }
 
 static void
@@ -4226,14 +4478,6 @@ gtk_text_real_activate (GtkText *self)
 
   if (priv->activates_default)
     gtk_widget_activate_default (GTK_WIDGET (self));
-}
-
-static void
-direction_changed (GdkDevice  *device,
-                   GParamSpec *pspec,
-                   GtkText    *self)
-{
-  gtk_text_recompute (self);
 }
 
 /* IM Context Callbacks
@@ -4334,6 +4578,9 @@ gtk_text_enter_text (GtkText    *self,
   int tmp_pos;
   guint text_length;
 
+  gtk_text_history_begin_user_action (priv->history);
+  begin_change (self);
+
   priv->need_im_reset = FALSE;
 
   if (priv->selection_bound != priv->current_pos)
@@ -4350,7 +4597,13 @@ gtk_text_enter_text (GtkText    *self,
 
   tmp_pos = priv->current_pos;
   gtk_editable_insert_text (GTK_EDITABLE (self), str, strlen (str), &tmp_pos);
+  gtk_accessible_text_update_contents (GTK_ACCESSIBLE_TEXT (self),
+                                       GTK_ACCESSIBLE_TEXT_CONTENT_CHANGE_INSERT,
+                                       tmp_pos, tmp_pos + g_utf8_strlen (str, -1));
   gtk_text_set_selection_bounds (self, tmp_pos, tmp_pos);
+
+  end_change (self);
+  gtk_text_history_end_user_action (priv->history);
 }
 
 /* All changes to priv->current_pos and priv->selection_bound
@@ -4396,6 +4649,8 @@ gtk_text_set_positions (GtkText *self,
           gtk_css_node_set_name (priv->selection_node, g_quark_from_static_string ("selection"));
           gtk_css_node_set_parent (priv->selection_node, widget_node);
           gtk_css_node_set_state (priv->selection_node, gtk_css_node_get_state (widget_node));
+          g_signal_connect (priv->selection_node, "style-changed",
+                            G_CALLBACK (selection_style_changed_cb), self);
           g_object_unref (priv->selection_node);
         }
     }
@@ -4412,6 +4667,10 @@ gtk_text_set_positions (GtkText *self,
     {
       gtk_text_update_clipboard_actions (self);
       gtk_text_recompute (self);
+
+      gtk_text_update_primary_selection (self);
+      gtk_accessible_text_update_caret_position (GTK_ACCESSIBLE_TEXT (self));
+      gtk_accessible_text_update_selection_bound (GTK_ACCESSIBLE_TEXT (self));
     }
 }
 
@@ -4440,6 +4699,17 @@ gtk_text_recompute (GtkText *self)
   gtk_text_adjust_scroll (self);
   update_im_cursor_location (self);
   gtk_text_update_handles (self);
+}
+
+static void
+update_resolved_dir (GtkText *self)
+{
+  GtkTextPrivate *priv = gtk_text_get_instance_private (self);
+
+  if (gtk_widget_get_direction (GTK_WIDGET (self)) == GTK_TEXT_DIR_RTL)
+    priv->resolved_dir = PANGO_DIRECTION_RTL;
+  else
+    priv->resolved_dir = PANGO_DIRECTION_LTR;
 }
 
 static PangoLayout *
@@ -4488,49 +4758,10 @@ gtk_text_create_layout (GtkText  *self,
     }
   else
     {
-      PangoDirection pango_dir;
-
-      if (gtk_text_get_display_mode (self) == DISPLAY_NORMAL)
-        pango_dir = gdk_find_base_dir (display_text, n_bytes);
-      else
-        pango_dir = PANGO_DIRECTION_NEUTRAL;
-
-      if (pango_dir == PANGO_DIRECTION_NEUTRAL)
-        {
-          if (gtk_widget_has_focus (widget))
-            {
-              GdkDisplay *display;
-              GdkSeat *seat;
-              GdkDevice *keyboard = NULL;
-              PangoDirection direction = PANGO_DIRECTION_LTR;
-
-              display = gtk_widget_get_display (widget);
-              seat = gdk_display_get_default_seat (display);
-              if (seat)
-                keyboard = gdk_seat_get_keyboard (seat);
-              if (keyboard)
-                direction = gdk_device_get_direction (keyboard);
-
-              if (direction == PANGO_DIRECTION_RTL)
-                pango_dir = PANGO_DIRECTION_RTL;
-              else
-                pango_dir = PANGO_DIRECTION_LTR;
-            }
-          else
-            {
-              if (gtk_widget_get_direction (widget) == GTK_TEXT_DIR_RTL)
-                pango_dir = PANGO_DIRECTION_RTL;
-              else
-                pango_dir = PANGO_DIRECTION_LTR;
-            }
-        }
-
-      pango_context_set_base_dir (gtk_widget_get_pango_context (widget), pango_dir);
-
-      priv->resolved_dir = pango_dir;
-
       pango_layout_set_text (layout, display_text, n_bytes);
     }
+
+  update_resolved_dir (self);
 
   pango_layout_set_attributes (layout, tmp_attrs);
 
@@ -4616,20 +4847,21 @@ gtk_text_draw_text (GtkText     *self,
 {
   GtkTextPrivate *priv = gtk_text_get_instance_private (self);
   GtkWidget *widget = GTK_WIDGET (self);
-  GtkStyleContext *context;
+  GtkCssStyle *style;
   PangoLayout *layout;
   int x, y;
+  GtkCssBoxes boxes;
 
   /* Nothing to display at all */
   if (gtk_text_get_display_mode (self) == DISPLAY_BLANK)
     return;
 
-  context = gtk_widget_get_style_context (widget);
   layout = gtk_text_ensure_layout (self, TRUE);
 
   gtk_text_get_layout_offsets (self, &x, &y);
 
-  gtk_snapshot_render_layout (snapshot, context, x, y, layout);
+  gtk_css_boxes_init (&boxes, widget);
+  gtk_css_style_snapshot_layout (&boxes, snapshot, x, y, layout);
 
   if (priv->selection_bound != priv->current_pos)
     {
@@ -4647,19 +4879,18 @@ gtk_text_draw_text (GtkText     *self,
       range[0] = MIN (start_index, end_index);
       range[1] = MAX (start_index, end_index);
 
-      gtk_style_context_save_to_node (context, priv->selection_node);
+      style = gtk_css_node_get_style (priv->selection_node);
 
       clip = gdk_pango_layout_get_clip_region (layout, x, y, range, 1);
       cairo_region_get_extents (clip, &clip_extents);
 
+      gtk_css_boxes_init_border_box (&boxes, style, 0, 0, width, height);
       gtk_snapshot_push_clip (snapshot, &GRAPHENE_RECT_FROM_RECT (&clip_extents));
-      gtk_snapshot_render_background (snapshot, context, 0, 0, width, height);
-      gtk_snapshot_render_layout (snapshot, context, x, y, layout);
+      gtk_css_style_snapshot_background (&boxes, snapshot);
+      gtk_css_style_snapshot_layout (&boxes, snapshot, x, y, layout);
       gtk_snapshot_pop (snapshot);
 
       cairo_region_destroy (clip);
-
-      gtk_style_context_restore (context);
     }
 }
 
@@ -4670,7 +4901,7 @@ gtk_text_draw_cursor (GtkText     *self,
 {
   GtkTextPrivate *priv = gtk_text_get_instance_private (self);
   GtkWidget *widget = GTK_WIDGET (self);
-  GtkStyleContext *context;
+  GtkCssStyle *style;
   PangoRectangle cursor_rect;
   int cursor_index;
   gboolean block;
@@ -4678,8 +4909,10 @@ gtk_text_draw_cursor (GtkText     *self,
   PangoLayout *layout;
   const char *text;
   int x, y;
+  GtkCssBoxes boxes;
+  GdkDisplay *display;
 
-  context = gtk_widget_get_style_context (widget);
+  display = gtk_widget_get_display (widget);
 
   layout = g_object_ref (gtk_text_ensure_layout (self, TRUE));
   text = pango_layout_get_text (layout);
@@ -4695,11 +4928,13 @@ gtk_text_draw_cursor (GtkText     *self,
   else
     block = _gtk_text_util_get_block_cursor_location (layout,
                                                       cursor_index, &cursor_rect, &block_at_line_end);
+
   if (!block)
     {
-      gtk_snapshot_render_insertion_cursor (snapshot, context,
-                                            x, y,
-                                            layout, cursor_index, priv->resolved_dir);
+      gtk_css_boxes_init (&boxes, widget);
+      gtk_css_style_snapshot_caret (&boxes, display, snapshot,
+                                    x, y,
+                                    layout, cursor_index, priv->resolved_dir);
     }
   else /* overwrite_mode */
     {
@@ -4712,14 +4947,12 @@ gtk_text_draw_cursor (GtkText     *self,
       bounds.size.width = PANGO_PIXELS (cursor_rect.width);
       bounds.size.height = PANGO_PIXELS (cursor_rect.height);
 
-      gtk_style_context_save_to_node (context, priv->block_cursor_node);
-
+      style = gtk_css_node_get_style (priv->block_cursor_node);
+      gtk_css_boxes_init_border_box (&boxes, style, 0, 0, width, height);
       gtk_snapshot_push_clip (snapshot, &bounds);
-      gtk_snapshot_render_background (snapshot, context,  0, 0, width, height);
-      gtk_snapshot_render_layout (snapshot, context,  x, y, layout);
+      gtk_css_style_snapshot_background (&boxes, snapshot);
+      gtk_css_style_snapshot_layout (&boxes, snapshot, x, y, layout);
       gtk_snapshot_pop (snapshot);
-
-      gtk_style_context_restore (context);
     }
 
   g_object_unref (layout);
@@ -5301,6 +5534,8 @@ paste_received (GObject      *clipboard,
 
   if (priv->truncate_multiline)
     length = truncate_multiline (text);
+  else
+    length = strlen (text);
 
   begin_change (self);
   if (priv->selection_bound != priv->current_pos)
@@ -5308,6 +5543,9 @@ paste_received (GObject      *clipboard,
 
   pos = priv->current_pos;
   gtk_editable_insert_text (GTK_EDITABLE (self), text, length, &pos);
+  gtk_accessible_text_update_contents (GTK_ACCESSIBLE_TEXT (self),
+                                       GTK_ACCESSIBLE_TEXT_CONTENT_CHANGE_INSERT,
+                                       pos, pos + length);
   gtk_text_set_selection_bounds (self, pos, pos);
   end_change (self);
 
@@ -5331,6 +5569,9 @@ gtk_text_update_primary_selection (GtkText *self)
   if (!gtk_widget_get_realized (GTK_WIDGET (self)))
     return;
 
+  if (!gtk_widget_has_focus (GTK_WIDGET (self)))
+    return;
+
   clipboard = gtk_widget_get_primary_clipboard (GTK_WIDGET (self));
 
   if (priv->selection_bound != priv->current_pos)
@@ -5352,7 +5593,7 @@ gtk_text_update_primary_selection (GtkText *self)
  *
  * Creates a new `GtkText`.
  *
- * Returns: a new `GtkText`.
+ * Returns: the new `GtkText`
  */
 GtkWidget *
 gtk_text_new (void)
@@ -5362,9 +5603,9 @@ gtk_text_new (void)
 
 /**
  * gtk_text_new_with_buffer:
- * @buffer: The buffer to use for the new `GtkText`.
+ * @buffer: the buffer to use
  *
- * Creates a new `GtkText` with the specified text buffer.
+ * Creates a new `GtkText` with the specified buffer.
  *
  * Returns: a new `GtkText`
  */
@@ -5393,13 +5634,13 @@ get_buffer (GtkText *self)
 }
 
 /**
- * gtk_text_get_buffer: (attributes org.gtk.Method.get_property=buffer)
- * @self: a `GtkText`
+ * gtk_text_get_buffer:
+ * @self: a text widget
  *
- * Get the `GtkEntryBuffer` object which holds the text for
+ * Get the entry buffer object which holds the text for
  * this widget.
  *
- * Returns: (transfer none): A `GtkEntryBuffer` object.
+ * Returns: (transfer none): the entry buffer object
  */
 GtkEntryBuffer *
 gtk_text_get_buffer (GtkText *self)
@@ -5410,11 +5651,11 @@ gtk_text_get_buffer (GtkText *self)
 }
 
 /**
- * gtk_text_set_buffer: (attributes org.gtk.Method.set_property=buffer)
- * @self: a `GtkText`
- * @buffer: a `GtkEntryBuffer`
+ * gtk_text_set_buffer:
+ * @self: a text widget
+ * @buffer: an entry buffer object
  *
- * Set the `GtkEntryBuffer` object which holds the text for
+ * Set the entry buffer object which holds the text for
  * this widget.
  */
 void
@@ -5503,6 +5744,7 @@ gtk_text_set_editable (GtkText  *self,
       gtk_event_controller_key_set_im_context (GTK_EVENT_CONTROLLER_KEY (priv->key_controller),
                                                is_editable ? priv->im_context : NULL);
 
+      gtk_text_update_history (self);
       gtk_text_update_clipboard_actions (self);
       gtk_text_update_emoji_action (self);
 
@@ -5535,8 +5777,14 @@ gtk_text_set_text (GtkText     *self,
   begin_change (self);
   g_object_freeze_notify (G_OBJECT (self));
   gtk_editable_delete_text (GTK_EDITABLE (self), 0, -1);
+  gtk_accessible_text_update_contents (GTK_ACCESSIBLE_TEXT (self),
+                                       GTK_ACCESSIBLE_TEXT_CONTENT_CHANGE_REMOVE,
+                                       0, G_MAXUINT);
   tmp_pos = 0;
   gtk_editable_insert_text (GTK_EDITABLE (self), text, strlen (text), &tmp_pos);
+  gtk_accessible_text_update_contents (GTK_ACCESSIBLE_TEXT (self),
+                                       GTK_ACCESSIBLE_TEXT_CONTENT_CHANGE_INSERT,
+                                       tmp_pos, tmp_pos + g_utf8_strlen (text, -1));
   g_object_thaw_notify (G_OBJECT (self));
   end_change (self);
 
@@ -5544,15 +5792,15 @@ gtk_text_set_text (GtkText     *self,
 }
 
 /**
- * gtk_text_set_visibility: (attributes org.gtk.Method.set_property=visibility)
- * @self: a `GtkText`
- * @visible: %TRUE if the contents of the `GtkText` are displayed
- *   as plaintext
+ * gtk_text_set_visibility:
+ * @self: a text widget
+ * @visible: true if the contents of the text widget are displayed
+ *   as plain text
  *
- * Sets whether the contents of the `GtkText` are visible or not.
+ * Sets whether the contents of the text widget are visible or not.
  *
- * When visibility is set to %FALSE, characters are displayed
- * as the invisible char, and will also appear that way when
+ * When visibility is set to false, characters are displayed
+ * as the invisible char, and it will also appear that way when
  * the text in the widget is copied to the clipboard.
  *
  * By default, GTK picks the best invisible character available
@@ -5560,9 +5808,9 @@ gtk_text_set_text (GtkText     *self,
  * [method@Gtk.Text.set_invisible_char].
  *
  * Note that you probably want to set [property@Gtk.Text:input-purpose]
- * to %GTK_INPUT_PURPOSE_PASSWORD or %GTK_INPUT_PURPOSE_PIN to
- * inform input methods about the purpose of this self,
- * in addition to setting visibility to %FALSE.
+ * to [enum@Gtk.InputPurpose.password] or [enum@Gtk.InputPurpose.pin]
+ * to inform input methods about the purpose of this widget, in addition
+ * to setting visibility to false.
  */
 void
 gtk_text_set_visibility (GtkText  *self,
@@ -5583,19 +5831,19 @@ gtk_text_set_visibility (GtkText  *self,
       gtk_text_recompute (self);
 
       /* disable undo when invisible text is used */
-      gtk_text_history_set_enabled (priv->history, visible);
+      gtk_text_update_history (self);
 
       gtk_text_update_clipboard_actions (self);
     }
 }
 
 /**
- * gtk_text_get_visibility: (attributes org.gtk.Method.get_property=visibility)
- * @self: a `GtkText`
+ * gtk_text_get_visibility:
+ * @self: a text widget
  *
- * Retrieves whether the text in @self is visible.
+ * Retrieves whether the text is visible.
  *
- * Returns: %TRUE if the text is currently visible
+ * Returns: true if the text is visible
  */
 gboolean
 gtk_text_get_visibility (GtkText *self)
@@ -5608,8 +5856,8 @@ gtk_text_get_visibility (GtkText *self)
 }
 
 /**
- * gtk_text_set_invisible_char: (attributes org.gtk.Method.set_property=invisible-char)
- * @self: a `GtkText`
+ * gtk_text_set_invisible_char:
+ * @self: a text widget
  * @ch: a Unicode character
  *
  * Sets the character to use when in “password mode”.
@@ -5642,8 +5890,8 @@ gtk_text_set_invisible_char (GtkText  *self,
 }
 
 /**
- * gtk_text_get_invisible_char: (attributes org.gtk.Method.get_property=invisible-char)
- * @self: a `GtkText`
+ * gtk_text_get_invisible_char:
+ * @self: a text widget
  *
  * Retrieves the character displayed when visibility is set to false.
  *
@@ -5652,7 +5900,7 @@ gtk_text_set_invisible_char (GtkText  *self,
  * it has been explicitly set with [method@Gtk.Text.set_invisible_char].
  *
  * Returns: the current invisible char, or 0, if @text does not
- *   show invisible text at all.
+ *   show invisible text at all
  */
 gunichar
 gtk_text_get_invisible_char (GtkText *self)
@@ -5666,12 +5914,11 @@ gtk_text_get_invisible_char (GtkText *self)
 
 /**
  * gtk_text_unset_invisible_char:
- * @self: a `GtkText`
+ * @self: a text widget
  *
  * Unsets the invisible char.
  *
- * After calling this, the default invisible
- * char is used again.
+ * After calling this, the default invisible char is used again.
  */
 void
 gtk_text_unset_invisible_char (GtkText *self)
@@ -5698,12 +5945,11 @@ gtk_text_unset_invisible_char (GtkText *self)
 }
 
 /**
- * gtk_text_set_overwrite_mode: (attributes org.gtk.Method.set_property=overwrite-mode)
- * @self: a `GtkText`
+ * gtk_text_set_overwrite_mode:
+ * @self: a text widget
  * @overwrite: new value
  *
- * Sets whether the text is overwritten when typing
- * in the `GtkText`.
+ * Sets whether the text is overwritten when typing.
  */
 void
 gtk_text_set_overwrite_mode (GtkText  *self,
@@ -5722,14 +5968,14 @@ gtk_text_set_overwrite_mode (GtkText  *self,
 }
 
 /**
- * gtk_text_get_overwrite_mode: (attributes org.gtk.Method.get_property=overwrite-mode)
- * @self: a `GtkText`
+ * gtk_text_get_overwrite_mode:
+ * @self: a text widget
  *
- * Gets whether text is overwritten when typing in the `GtkText`.
+ * Gets whether text is overwritten when typing.
  *
  * See [method@Gtk.Text.set_overwrite_mode].
  *
- * Returns: whether the text is overwritten when typing
+ * Returns: whether text is overwritten when typing
  */
 gboolean
 gtk_text_get_overwrite_mode (GtkText *self)
@@ -5743,15 +5989,15 @@ gtk_text_get_overwrite_mode (GtkText *self)
 }
 
 /**
- * gtk_text_set_max_length: (attributes org.gtk.Method.set_property=max-length)
- * @self: a `GtkText`
- * @length: the maximum length of the `GtkText`, or 0 for no maximum.
+ * gtk_text_set_max_length:
+ * @self: a text widget
+ * @length: the maximum length of the text, or 0 for no maximum.
  *   (other than the maximum length of entries.) The value passed
- *   in will be clamped to the range 0-65536.
+ *   in will be clamped to the range 0-65536
  *
- * Sets the maximum allowed length of the contents of the widget.
+ * Sets the maximum allowed length of the contents.
  *
- * If the current contents are longer than the given length, then
+ * If the current contents are longer than the given length,
  * they will be truncated to fit.
  *
  * This is equivalent to getting @self's `GtkEntryBuffer` and
@@ -5766,18 +6012,18 @@ gtk_text_set_max_length (GtkText *self,
 }
 
 /**
- * gtk_text_get_max_length: (attributes org.gtk.Method.get_property=max-length)
- * @self: a `GtkText`
+ * gtk_text_get_max_length:
+ * @self: a text widget
  *
- * Retrieves the maximum allowed length of the text in @self.
+ * Retrieves the maximum allowed length of the contents.
  *
  * See [method@Gtk.Text.set_max_length].
  *
  * This is equivalent to getting @self's `GtkEntryBuffer` and
  * calling [method@Gtk.EntryBuffer.get_max_length] on it.
  *
- * Returns: the maximum allowed number of characters
- *   in `GtkText`, or 0 if there is no maximum.
+ * Returns: the maximum allowed number of characters, or 0 if
+ *   there is no limit
  */
 int
 gtk_text_get_max_length (GtkText *self)
@@ -5789,15 +6035,14 @@ gtk_text_get_max_length (GtkText *self)
 
 /**
  * gtk_text_get_text_length:
- * @self: a `GtkText`
+ * @self: a text widget
  *
- * Retrieves the current length of the text in @self.
+ * Retrieves the length of the contents.
  *
  * This is equivalent to getting @self's `GtkEntryBuffer`
  * and calling [method@Gtk.EntryBuffer.get_length] on it.
  *
- * Returns: the current number of characters
- *   in `GtkText`, or 0 if there are none.
+ * Returns: the length of the contents, in characters
  */
 guint16
 gtk_text_get_text_length (GtkText *self)
@@ -5808,15 +6053,16 @@ gtk_text_get_text_length (GtkText *self)
 }
 
 /**
- * gtk_text_set_activates_default: (attributes org.gtk.Method.set_property=activates-default)
- * @self: a `GtkText`
- * @activates: %TRUE to activate window’s default widget on Enter keypress
+ * gtk_text_set_activates_default:
+ * @self: a text widget
+ * @activates: true to activate window’s default widget on
+ *   <kbd>Enter</kbd> keypress
  *
- * If @activates is %TRUE, pressing Enter will activate
- * the default widget for the window containing @self.
+ * Sets whether pressing <kbd>Enter</kbd> will activate
+ * the default widget.
  *
- * This usually means that the dialog containing the `GtkText`
- * will be closed, since the default widget is usually one of
+ * This usually means that the dialog containing @self will
+ * be closed, since the default widget is usually one of
  * the dialog buttons.
  */
 void
@@ -5837,15 +6083,15 @@ gtk_text_set_activates_default (GtkText  *self,
 }
 
 /**
- * gtk_text_get_activates_default: (attributes org.gtk.Method.get_property=activates-default)
- * @self: a `GtkText`
+ * gtk_text_get_activates_default:
+ * @self: a text widget
  *
- * Returns whether pressing Enter will activate
- * the default widget for the window containing @self.
+ * Returns whether pressing <kbd>Enter</kbd> will activate
+ * the default widget for the window containing the widget.
  *
  * See [method@Gtk.Text.set_activates_default].
  *
- * Returns: %TRUE if the `GtkText` will activate the default widget
+ * Returns: true if @self will activate the default widget
  */
 gboolean
 gtk_text_get_activates_default (GtkText *self)
@@ -5935,7 +6181,7 @@ hide_selection_bubble (GtkText *self)
   GtkTextPrivate *priv = gtk_text_get_instance_private (self);
 
   if (priv->selection_bubble && gtk_widget_get_visible (priv->selection_bubble))
-    gtk_widget_hide (priv->selection_bubble);
+    gtk_widget_set_visible (priv->selection_bubble, FALSE);
 }
 
 static void
@@ -5984,7 +6230,7 @@ gtk_text_activate_selection_select_all (GtkWidget  *widget,
                                         GVariant   *parameter)
 {
   GtkText *self = GTK_TEXT (widget);
-  gtk_text_select_all (self);
+  gtk_text_select_line (self);
 }
 
 static void
@@ -5995,6 +6241,25 @@ gtk_text_activate_misc_insert_emoji (GtkWidget  *widget,
   GtkText *self = GTK_TEXT (widget);
   gtk_text_insert_emoji (self);
   hide_selection_bubble (self);
+}
+
+static void
+gtk_text_activate_misc_toggle_direction (GtkWidget  *widget,
+                                         const char *action_name,
+                                         GVariant   *parameter)
+{
+  GtkText *self = GTK_TEXT (widget);
+  GtkTextPrivate *priv = gtk_text_get_instance_private (self);
+
+  if (gtk_widget_get_direction (widget) == GTK_TEXT_DIR_RTL)
+    gtk_widget_set_direction (widget, GTK_TEXT_DIR_LTR);
+  else
+    gtk_widget_set_direction (widget, GTK_TEXT_DIR_RTL);
+
+  update_resolved_dir (self);
+
+  if (priv->cached_layout)
+    pango_layout_context_changed (priv->cached_layout);
 }
 
 static void
@@ -6073,6 +6338,11 @@ gtk_text_get_menu_model (GtkText *self)
 
   item = g_menu_item_new (_("Select _All"), "selection.select-all");
   g_menu_item_set_attribute (item, "touch-icon", "s", "edit-select-all-symbolic");
+  g_menu_append_item (section, item);
+  g_object_unref (item);
+
+  item = g_menu_item_new (_("Change di_rection"), "misc.toggle-direction");
+  g_menu_item_set_attribute (item, "hidden-when", "s", "action-disabled");
   g_menu_append_item (section, item);
   g_object_unref (item);
 
@@ -6168,11 +6438,9 @@ append_bubble_item (GtkText    *self,
   item = gtk_button_new ();
   gtk_widget_set_focus_on_click (item, FALSE);
   image = gtk_image_new_from_icon_name (icon_name);
-  gtk_widget_show (image);
   gtk_button_set_child (GTK_BUTTON (item), image);
   gtk_widget_add_css_class (item, "image-button");
   gtk_actionable_set_action_name (GTK_ACTIONABLE (item), action_name);
-  gtk_widget_show (GTK_WIDGET (item));
   gtk_box_append (GTK_BOX (toolbar), item);
 }
 
@@ -6184,7 +6452,7 @@ gtk_text_selection_bubble_popup_show (gpointer user_data)
   const int text_width = gtk_widget_get_width (GTK_WIDGET (self));
   const int text_height = gtk_widget_get_height (GTK_WIDGET (self));
   cairo_rectangle_int_t rect;
-  GtkAllocation allocation;
+  graphene_point_t p;
   gboolean has_selection;
   int start_x, end_x;
   GtkWidget *box;
@@ -6217,7 +6485,6 @@ gtk_text_selection_bubble_popup_show (gpointer user_data)
   gtk_widget_set_margin_end (box, 10);
   gtk_widget_set_margin_top (box, 10);
   gtk_widget_set_margin_bottom (box, 10);
-  gtk_widget_show (box);
   toolbar = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
   gtk_widget_add_css_class (toolbar, "linked");
   gtk_popover_set_child (GTK_POPOVER (priv->selection_bubble), box);
@@ -6230,13 +6497,15 @@ gtk_text_selection_bubble_popup_show (gpointer user_data)
 
   g_object_unref (model);
 
-  gtk_widget_get_allocation (GTK_WIDGET (self), &allocation);
+  if (!gtk_widget_compute_point (GTK_WIDGET (self), gtk_widget_get_parent (GTK_WIDGET (self)),
+                                 &GRAPHENE_POINT_INIT (0, 0), &p))
+    graphene_point_init (&p, 0, 0);
 
   gtk_text_get_cursor_locations (self, &start_x, NULL);
 
   start_x -= priv->scroll_offset;
   start_x = CLAMP (start_x, 0, text_width);
-  rect.y = - allocation.y;
+  rect.y = - p.y;
   rect.height = text_height;
 
   if (has_selection)
@@ -6244,12 +6513,12 @@ gtk_text_selection_bubble_popup_show (gpointer user_data)
       end_x = gtk_text_get_selection_bound_location (self) - priv->scroll_offset;
       end_x = CLAMP (end_x, 0, text_width);
 
-      rect.x = - allocation.x + MIN (start_x, end_x);
+      rect.x = - p.x + MIN (start_x, end_x);
       rect.width = ABS (end_x - start_x);
     }
   else
     {
-      rect.x = - allocation.x + start_x;
+      rect.x = - p.x + start_x;
       rect.width = 0;
     }
 
@@ -6272,7 +6541,7 @@ gtk_text_selection_bubble_popup_unset (GtkText *self)
   GtkTextPrivate *priv = gtk_text_get_instance_private (self);
 
   if (priv->selection_bubble)
-    gtk_widget_hide (priv->selection_bubble);
+    gtk_widget_set_visible (priv->selection_bubble, FALSE);
 
   if (priv->selection_bubble_timeout_id)
     {
@@ -6323,6 +6592,9 @@ gtk_text_drag_drop (GtkDropTarget *dest,
   drop_position = gtk_text_find_position (self, x + priv->scroll_offset);
 
   str = g_value_get_string (value);
+  if (str == NULL)
+    str = "";
+
   if (priv->truncate_multiline)
     length = truncate_multiline (str);
   else
@@ -6333,6 +6605,9 @@ gtk_text_drag_drop (GtkDropTarget *dest,
       drop_position > priv->current_pos)
     {
       gtk_editable_insert_text (GTK_EDITABLE (self), str, length, &drop_position);
+      gtk_accessible_text_update_contents (GTK_ACCESSIBLE_TEXT (self),
+                                           GTK_ACCESSIBLE_TEXT_CONTENT_CHANGE_INSERT,
+                                           drop_position, drop_position + g_utf8_strlen (str, length));
     }
   else
     {
@@ -6342,6 +6617,9 @@ gtk_text_drag_drop (GtkDropTarget *dest,
       gtk_text_delete_selection (self);
       pos = MIN (priv->selection_bound, priv->current_pos);
       gtk_editable_insert_text (GTK_EDITABLE (self), str, length, &pos);
+      gtk_accessible_text_update_contents (GTK_ACCESSIBLE_TEXT (self),
+                                           GTK_ACCESSIBLE_TEXT_CONTENT_CHANGE_INSERT,
+                                           pos, pos + g_utf8_strlen (str, length));
       end_change (self);
     }
 
@@ -6417,8 +6695,11 @@ static gboolean
 cursor_blinks (GtkText *self)
 {
   GtkTextPrivate *priv = gtk_text_get_instance_private (self);
+  GtkRoot *root = gtk_widget_get_root (GTK_WIDGET (self));
 
-  if (gtk_event_controller_focus_is_focus (GTK_EVENT_CONTROLLER_FOCUS (priv->focus_controller)) &&
+  if (gtk_widget_get_mapped (GTK_WIDGET (self)) &&
+      gtk_window_is_active (GTK_WINDOW (root)) &&
+      gtk_event_controller_focus_is_focus (GTK_EVENT_CONTROLLER_FOCUS (priv->focus_controller)) &&
       priv->editable &&
       priv->selection_bound == priv->current_pos)
     {
@@ -6637,15 +6918,16 @@ gtk_text_reset_blink_time (GtkText *self)
 }
 
 /**
- * gtk_text_set_placeholder_text: (attributes org.gtk.Method.set_property=placeholder-text)
- * @self: a `GtkText`
+ * gtk_text_set_placeholder_text:
+ * @self: a text widget
  * @text: (nullable): a string to be displayed when @self
  *   is empty and unfocused
  *
- * Sets text to be displayed in @self when it is empty.
+ * Sets the text to be displayed when the text widget is
+ * empty and unfocused.
  *
  * This can be used to give a visual hint of the expected
- * contents of the `GtkText`.
+ * contents of the text widget.
  */
 void
 gtk_text_set_placeholder_text (GtkText    *self,
@@ -6662,6 +6944,7 @@ gtk_text_set_placeholder_text (GtkText    *self,
                                         "css-name", "placeholder",
                                         "xalign", priv->xalign,
                                         "ellipsize", PANGO_ELLIPSIZE_END,
+                                        "max-width-chars", 3,
                                         NULL);
       gtk_label_set_attributes (GTK_LABEL (priv->placeholder), priv->attrs);
       gtk_widget_insert_after (priv->placeholder, GTK_WIDGET (self), NULL);
@@ -6677,13 +6960,13 @@ gtk_text_set_placeholder_text (GtkText    *self,
 }
 
 /**
- * gtk_text_get_placeholder_text: (attributes org.gtk.Method.get_property=placeholder-text)
- * @self: a `GtkText`
+ * gtk_text_get_placeholder_text:
+ * @self: a text widget
  *
- * Retrieves the text that will be displayed when
- * @self is empty and unfocused
+ * Retrieves the text that will be displayed when the text widget
+ * is empty and unfocused
  *
- * If no placeholder text has been set, %NULL will be returned.
+ * See [method@Gtk.Text.set_placeholder_text].
  *
  * Returns: (nullable) (transfer none): the placeholder text
  */
@@ -6701,14 +6984,14 @@ gtk_text_get_placeholder_text (GtkText *self)
 }
 
 /**
- * gtk_text_set_input_purpose: (attributes org.gtk.Method.set_property=input-purpose)
- * @self: a `GtkText`
- * @purpose: the purpose
+ * gtk_text_set_input_purpose:
+ * @self: a text widget
+ * @purpose: the input purpose
  *
- * Sets the input purpose of the `GtkText`.
+ * Sets the input purpose of the text widget.
  *
- * This can be used by on-screen keyboards and other
- * input methods to adjust their behaviour.
+ * The input purpose can be used by on-screen keyboards
+ * and other input methods to adjust their behaviour.
  */
 void
 gtk_text_set_input_purpose (GtkText         *self,
@@ -6729,10 +7012,12 @@ gtk_text_set_input_purpose (GtkText         *self,
 }
 
 /**
- * gtk_text_get_input_purpose: (attributes org.gtk.Method.get_property=input-purpose)
- * @self: a `GtkText`
+ * gtk_text_get_input_purpose:
+ * @self: a text widget
  *
- * Gets the input purpose of the `GtkText`.
+ * Gets the input purpose of the text widget.
+ *
+ * Returns: the input purpose
  */
 GtkInputPurpose
 gtk_text_get_input_purpose (GtkText *self)
@@ -6750,12 +7035,11 @@ gtk_text_get_input_purpose (GtkText *self)
 }
 
 /**
- * gtk_text_set_input_hints: (attributes org.gtk.Method.set_property=input-hints)
- * @self: a `GtkText`
- * @hints: the hints
+ * gtk_text_set_input_hints:
+ * @self: a text widget
+ * @hints: input hints
  *
- * Sets input hints that allow input methods
- * to fine-tune their behaviour.
+ * Sets hints that allow input methods to fine-tune their behaviour.
  */
 void
 gtk_text_set_input_hints (GtkText       *self,
@@ -6778,10 +7062,12 @@ gtk_text_set_input_hints (GtkText       *self,
 }
 
 /**
- * gtk_text_get_input_hints: (attributes org.gtk.Method.get_property=input-hints)
- * @self: a `GtkText`
+ * gtk_text_get_input_hints:
+ * @self: a text widget
  *
- * Gets the input hints of the `GtkText`.
+ * Gets the input hints of the text widget.
+ *
+ * Returns: the input hints
  */
 GtkInputHints
 gtk_text_get_input_hints (GtkText *self)
@@ -6799,11 +7085,11 @@ gtk_text_get_input_hints (GtkText *self)
 }
 
 /**
- * gtk_text_set_attributes: (attributes org.gtk.Method.set_property=attributes)
- * @self: a `GtkText`
- * @attrs: (nullable): a `PangoAttrList`
+ * gtk_text_set_attributes:
+ * @self: a text widget
+ * @attrs: (nullable): a list of style attributes
  *
- * Sets attributes that are applied to the text.
+ * Apply attributes to the contents of the text widget.
  */
 void
 gtk_text_set_attributes (GtkText       *self,
@@ -6830,10 +7116,10 @@ gtk_text_set_attributes (GtkText       *self,
 }
 
 /**
- * gtk_text_get_attributes: (attributes org.gtk.Method.get_property=attributes)
- * @self: a `GtkText`
+ * gtk_text_get_attributes:
+ * @self: a text widget
  *
- * Gets the attribute list that was set on the `GtkText`.
+ * Gets the attribute list that was set on the text widget.
  *
  * See [method@Gtk.Text.set_attributes].
  *
@@ -6850,11 +7136,11 @@ gtk_text_get_attributes (GtkText *self)
 }
 
 /**
- * gtk_text_set_tabs: (attributes org.gtk.Method.set_property=tabs)
- * @self: a `GtkText`
- * @tabs: (nullable): a `PangoTabArray`
+ * gtk_text_set_tabs:
+ * @self: a text widget
+ * @tabs: (nullable): tab stops
  *
- * Sets tabstops that are applied to the text.
+ * Sets tab stops for the text widget.
  */
 void
 gtk_text_set_tabs (GtkText       *self,
@@ -6879,14 +7165,14 @@ gtk_text_set_tabs (GtkText       *self,
 }
 
 /**
- * gtk_text_get_tabs: (attributes org.gtk.Method.get_property=tabs)
- * @self: a `GtkText`
+ * gtk_text_get_tabs:
+ * @self: a text widget
  *
- * Gets the tabstops that were set on the `GtkText`.
+ * Gets the tab stops for the text widget.
  *
  * See [method@Gtk.Text.set_tabs].
  *
- * Returns: (nullable) (transfer none): the tabstops
+ * Returns: (nullable) (transfer none): the tab stops
  */
 PangoTabArray *
 gtk_text_get_tabs (GtkText *self)
@@ -6913,6 +7199,9 @@ emoji_picked (GtkEmojiChooser *chooser,
 
   pos = priv->current_pos;
   gtk_editable_insert_text (GTK_EDITABLE (self), text, -1, &pos);
+  gtk_accessible_text_update_contents (GTK_ACCESSIBLE_TEXT (self),
+                                       GTK_ACCESSIBLE_TEXT_CONTENT_CHANGE_INSERT,
+                                       pos, pos + g_utf8_strlen (text, -1));
   gtk_text_set_selection_bounds (self, pos, pos);
   end_change (self);
 }
@@ -6933,7 +7222,6 @@ gtk_text_insert_emoji (GtkText *self)
 
       gtk_widget_set_parent (chooser, GTK_WIDGET (self));
       g_signal_connect (chooser, "emoji-picked", G_CALLBACK (emoji_picked), self);
-      g_signal_connect_swapped (chooser, "hide", G_CALLBACK (gtk_text_grab_focus_without_selecting), self);
     }
 
   gtk_popover_popup (GTK_POPOVER (chooser));
@@ -6954,12 +7242,11 @@ gtk_text_get_key_controller (GtkText *self)
 }
 
 /**
- * gtk_text_set_extra_menu: (attributes org.gtk.Method.set_property=extra-menu)
- * @self: a `GtkText`
- * @model: (nullable): a `GMenuModel`
+ * gtk_text_set_extra_menu:
+ * @self: a text widget
+ * @model: (nullable): a menu model
  *
- * Sets a menu model to add when constructing
- * the context menu for @self.
+ * Sets a menu model to add to the context menu of the text widget.
  */
 void
 gtk_text_set_extra_menu (GtkText    *self,
@@ -6978,10 +7265,10 @@ gtk_text_set_extra_menu (GtkText    *self,
 }
 
 /**
- * gtk_text_get_extra_menu: (attributes org.gtk.Method.get_property=extra-menu)
- * @self: a `GtkText`
+ * gtk_text_get_extra_menu:
+ * @self: a text widget
  *
- * Gets the menu model for extra items in the context menu.
+ * Gets the extra menu model of the text widget.
  *
  * See [method@Gtk.Text.set_extra_menu].
  *
@@ -6998,9 +7285,9 @@ gtk_text_get_extra_menu (GtkText *self)
 }
 
 /**
- * gtk_text_set_enable_emoji_completion: (attributes org.gtk.Method.set_property=enable-emoji-completion)
- * @self: a `GtkText`
- * @enable_emoji_completion: %TRUE to enable Emoji completion
+ * gtk_text_set_enable_emoji_completion:
+ * @self: a text widget
+ * @enable_emoji_completion: true to enable Emoji completion
  *
  * Sets whether Emoji completion is enabled.
  *
@@ -7030,13 +7317,12 @@ gtk_text_set_enable_emoji_completion (GtkText  *self,
 }
 
 /**
- * gtk_text_get_enable_emoji_completion: (attributes org.gtk.Method.get_property=enable-emoji-completion)
- * @self: a `GtkText`
+ * gtk_text_get_enable_emoji_completion:
+ * @self: a text widget
  *
- * Returns whether Emoji completion is enabled for this
- * `GtkText` widget.
+ * Returns whether Emoji completion is enabled.
  *
- * Returns: %TRUE if Emoji completion is enabled
+ * Returns: true if Emoji completion is enabled
  */
 gboolean
 gtk_text_get_enable_emoji_completion (GtkText *self)
@@ -7049,11 +7335,11 @@ gtk_text_get_enable_emoji_completion (GtkText *self)
 }
 
 /**
- * gtk_text_set_propagate_text_width: (attributes org.gtk.Method.set_property=propagate-text-width)
- * @self: a `GtkText`
- * @propagate_text_width: %TRUE to propagate the text width
+ * gtk_text_set_propagate_text_width:
+ * @self: a text widget
+ * @propagate_text_width: true to propagate the text width
  *
- * Sets whether the `GtkText` should grow and shrink with the content.
+ * Sets whether the text widget should grow and shrink with the content.
  */
 void
 gtk_text_set_propagate_text_width (GtkText  *self,
@@ -7074,13 +7360,13 @@ gtk_text_set_propagate_text_width (GtkText  *self,
 }
 
 /**
- * gtk_text_get_propagate_text_width: (attributes org.gtk.Method.get_property=propagate-text-width)
- * @self: a `GtkText`
+ * gtk_text_get_propagate_text_width:
+ * @self: a text widget
  *
- * Returns whether the `GtkText` will grow and shrink
+ * Returns whether the text widget will grow and shrink
  * with the content.
  *
- * Returns: %TRUE if @self will propagate the text width
+ * Returns: true if @self will propagate the text width
  */
 gboolean
 gtk_text_get_propagate_text_width (GtkText *self)
@@ -7093,12 +7379,11 @@ gtk_text_get_propagate_text_width (GtkText *self)
 }
 
 /**
- * gtk_text_set_truncate_multiline: (attributes org.gtk.Method.set_property=truncate-multiline)
- * @self: a `GtkText`
- * @truncate_multiline: %TRUE to truncate multi-line text
+ * gtk_text_set_truncate_multiline:
+ * @self: a text widget
+ * @truncate_multiline: true to truncate multi-line text
  *
- * Sets whether the `GtkText` should truncate multi-line text
- * that is pasted into the widget.
+ * Sets whether pasted text should be truncated to the first line.
  */
 void
 gtk_text_set_truncate_multiline (GtkText  *self,
@@ -7117,13 +7402,12 @@ gtk_text_set_truncate_multiline (GtkText  *self,
 }
 
 /**
- * gtk_text_get_truncate_multiline: (attributes org.gtk.Method.get_property=truncate-multiline)
- * @self: a `GtkText`
+ * gtk_text_get_truncate_multiline:
+ * @self: a text widget
  *
- * Returns whether the `GtkText` will truncate multi-line text
- * that is pasted into the widget
+ * Returns whether pasted text will be truncated to the first line.
  *
- * Returns: %TRUE if @self will truncate multi-line text
+ * Returns: true if @self will truncate pasted multi-line text
  */
 gboolean
 gtk_text_get_truncate_multiline (GtkText *self)
@@ -7137,13 +7421,13 @@ gtk_text_get_truncate_multiline (GtkText *self)
 
 /**
  * gtk_text_compute_cursor_extents:
- * @self: a `GtkText`
+ * @self: a text widget
  * @position: the character position
  * @strong: (out) (optional): location to store the strong cursor position
  * @weak: (out) (optional): location to store the weak cursor position
  *
- * Determine the positions of the strong and weak cursors if the
- * insertion point in the layout is at @position.
+ * Determines the positions of the strong and weak cursors for a
+ * given character position.
  *
  * The position of each cursor is stored as a zero-width rectangle.
  * The strong cursor location is the location where characters of
@@ -7240,6 +7524,9 @@ gtk_text_history_insert_cb (gpointer    funcs_data,
   int location = begin;
 
   gtk_editable_insert_text (GTK_EDITABLE (text), str, len, &location);
+  gtk_accessible_text_update_contents (GTK_ACCESSIBLE_TEXT (text),
+                                       GTK_ACCESSIBLE_TEXT_CONTENT_CHANGE_INSERT,
+                                       location, location + g_utf8_strlen (str, len));
 }
 
 static void
@@ -7265,3 +7552,209 @@ gtk_text_history_select_cb (gpointer funcs_data,
                               selection_insert,
                               selection_bound);
 }
+
+static void
+gtk_text_set_enable_undo (GtkText  *self,
+                          gboolean  enable_undo)
+{
+  GtkTextPrivate *priv = gtk_text_get_instance_private (self);
+
+  if (priv->enable_undo == enable_undo)
+    return;
+
+  priv->enable_undo = enable_undo;
+  gtk_text_update_history (self);
+  g_object_notify (G_OBJECT (self), "enable-undo");
+}
+
+static void
+gtk_text_update_history (GtkText *self)
+{
+  GtkTextPrivate *priv = gtk_text_get_instance_private (self);
+
+  gtk_text_history_set_enabled (priv->history,
+                                priv->enable_undo &&
+                                priv->visible &&
+                                priv->editable);
+}
+
+ /* {{{ GtkAccessibleText implementation */
+
+static GBytes *
+gtk_text_accessible_text_get_contents (GtkAccessibleText *self,
+                                       unsigned int       start,
+                                       unsigned int       end)
+{
+  char *text = gtk_text_get_display_text (GTK_TEXT (self), 0, -1);
+  int len = g_utf8_strlen (text, -1);
+  char *string;
+  gsize size;
+
+  start = CLAMP (start, 0, len);
+  end = CLAMP (end, 0, len);
+
+  if (end <= start)
+    {
+      string = g_strdup ("");
+      size = 1;
+    }
+  else
+    {
+      const char *p, *q;
+      p = g_utf8_offset_to_pointer (text, start);
+      q = g_utf8_offset_to_pointer (text, end);
+      size = q - p + 1;
+      string = g_strndup (p, q - p);
+    }
+
+  g_free (text);
+
+  return g_bytes_new_take (string, size);
+}
+
+static GBytes *
+gtk_text_accessible_text_get_contents_at (GtkAccessibleText            *self,
+                                          unsigned int                  offset,
+                                          GtkAccessibleTextGranularity  granularity,
+                                          unsigned int                 *start,
+                                          unsigned int                 *end)
+{
+  PangoLayout *layout = gtk_text_get_layout (GTK_TEXT (self));
+  char *string = gtk_pango_get_string_at (layout, offset, granularity, start, end);
+
+  return g_bytes_new_take (string, strlen (string));
+}
+
+static unsigned int
+gtk_text_accessible_text_get_caret_position (GtkAccessibleText *self)
+{
+  return gtk_editable_get_position (GTK_EDITABLE (self));
+}
+
+static gboolean
+gtk_text_accessible_text_get_selection (GtkAccessibleText       *self,
+                                        gsize                   *n_ranges,
+                                        GtkAccessibleTextRange **ranges)
+{
+  int start, end;
+
+  if (!gtk_editable_get_selection_bounds (GTK_EDITABLE (self), &start, &end))
+    return FALSE;
+
+  *n_ranges = 1;
+  *ranges = g_new (GtkAccessibleTextRange, 1);
+  (*ranges)[0].start = start;
+  (*ranges)[0].length = end - start;
+
+  return TRUE;
+}
+
+static gboolean
+gtk_text_accessible_text_get_attributes (GtkAccessibleText        *self,
+                                         unsigned int              offset,
+                                         gsize                    *n_ranges,
+                                         GtkAccessibleTextRange  **ranges,
+                                         char                   ***attribute_names,
+                                         char                   ***attribute_values)
+{
+  PangoLayout *layout = gtk_text_get_layout (GTK_TEXT (self));
+  unsigned int start, end;
+  char **names, **values;
+
+  gtk_pango_get_run_attributes (layout, offset, &names, &values, &start, &end);
+
+  *n_ranges = g_strv_length (names);
+  *ranges = g_new (GtkAccessibleTextRange, *n_ranges);
+
+  for (unsigned i = 0; i < *n_ranges; i++)
+    {
+      GtkAccessibleTextRange *range = &(*ranges)[i];
+
+      range->start = start;
+      range->length = end - start;
+    }
+
+  *attribute_names = names;
+  *attribute_values = values;
+
+  return TRUE;
+}
+
+static void
+gtk_text_accessible_text_get_default_attributes (GtkAccessibleText   *self,
+                                                 char              ***attribute_names,
+                                                 char              ***attribute_values)
+{
+  PangoLayout *layout = gtk_text_get_layout (GTK_TEXT (self));
+  char **names, **values;
+
+  gtk_pango_get_default_attributes (layout, &names, &values);
+
+  *attribute_names = names;
+  *attribute_values = values;
+}
+
+static gboolean
+gtk_text_accessible_text_get_extents (GtkAccessibleText *self,
+                                      unsigned int       start,
+                                      unsigned int       end,
+                                      graphene_rect_t   *extents)
+{
+  PangoLayout *layout = gtk_text_get_layout (GTK_TEXT (self));
+  const char *text;
+  int lx, ly;
+  int range[2];
+  cairo_region_t *range_clip;
+  cairo_rectangle_int_t clip_rect;
+
+  layout = gtk_text_get_layout (GTK_TEXT (self));
+  text = gtk_entry_buffer_get_text (get_buffer (GTK_TEXT (self)));
+  get_layout_position (GTK_TEXT (self), &lx, &ly);
+
+  range[0] = g_utf8_pointer_to_offset (text, text + start);
+  range[1] = g_utf8_pointer_to_offset (text, text + end);
+
+  range_clip = gdk_pango_layout_get_clip_region (layout, lx, ly, range, 1);
+  cairo_region_get_extents (range_clip, &clip_rect);
+  cairo_region_destroy (range_clip);
+
+  extents->origin.x = clip_rect.x;
+  extents->origin.y = clip_rect.y;
+  extents->size.width = clip_rect.width;
+  extents->size.height = clip_rect.height;
+
+  return TRUE;
+}
+
+static gboolean
+gtk_text_accessible_text_get_offset (GtkAccessibleText      *self,
+                                     const graphene_point_t *point,
+                                     unsigned int           *offset)
+{
+  int lx;
+  int index;
+  const char *text;
+
+  gtk_text_get_layout_offsets (GTK_TEXT (self), &lx, NULL);
+  index = gtk_text_find_position (GTK_TEXT (self), point->x - lx);
+  text = gtk_entry_buffer_get_text (get_buffer (GTK_TEXT (self)));
+
+  *offset = (unsigned int) g_utf8_pointer_to_offset (text, text + index);
+
+  return TRUE;
+}
+
+static void
+gtk_text_accessible_text_init (GtkAccessibleTextInterface *iface)
+{
+  iface->get_contents = gtk_text_accessible_text_get_contents;
+  iface->get_contents_at = gtk_text_accessible_text_get_contents_at;
+  iface->get_caret_position = gtk_text_accessible_text_get_caret_position;
+  iface->get_selection = gtk_text_accessible_text_get_selection;
+  iface->get_attributes = gtk_text_accessible_text_get_attributes;
+  iface->get_default_attributes = gtk_text_accessible_text_get_default_attributes;
+  iface->get_extents = gtk_text_accessible_text_get_extents;
+  iface->get_offset = gtk_text_accessible_text_get_offset;
+}
+
+/* vim:set foldmethod=marker: */

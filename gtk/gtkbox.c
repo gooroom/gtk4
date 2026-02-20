@@ -25,15 +25,18 @@
 /**
  * GtkBox:
  *
- * The `GtkBox` widget arranges child widgets into a single row or column.
+ * Arranges child widgets into a single row or column.
  *
- * ![An example GtkBox](box.png)
+ * <picture>
+ *   <source srcset="box-dark.png" media="(prefers-color-scheme: dark)">
+ *   <img alt="An example GtkBox" src="box.png">
+ * </picture>
  *
  * Whether it is a row or column depends on the value of its
  * [property@Gtk.Orientable:orientation] property. Within the other
- * dimension, all children are allocated the same size. Of course, the
- * [property@Gtk.Widget:halign] and [property@Gtk.Widget:valign] properties
- * can be used on the children to influence their allocation.
+ * dimension, all children are allocated the same size. The
+ * [property@Gtk.Widget:halign] and [property@Gtk.Widget:valign]
+ * properties can be used on the children to influence their allocation.
  *
  * Use repeated calls to [method@Gtk.Box.append] to pack widgets into a
  * `GtkBox` from start to end. Use [method@Gtk.Box.remove] to remove widgets
@@ -56,7 +59,9 @@
  *
  * # Accessibility
  *
- * `GtkBox` uses the %GTK_ACCESSIBLE_ROLE_GROUP role.
+ * Until GTK 4.10, `GtkBox` used the [enum@Gtk.AccessibleRole.group] role.
+ *
+ * Starting from GTK 4.12, `GtkBox` uses the [enum@Gtk.AccessibleRole.generic] role.
  */
 
 #include "config.h"
@@ -67,7 +72,6 @@
 #include "gtkorientable.h"
 #include "gtkprivate.h"
 #include "gtktypebuiltins.h"
-#include "gtksizerequest.h"
 #include "gtkwidgetprivate.h"
 
 
@@ -75,6 +79,7 @@ enum {
   PROP_0,
   PROP_SPACING,
   PROP_HOMOGENEOUS,
+  PROP_BASELINE_CHILD,
   PROP_BASELINE_POSITION,
 
   /* orientable */
@@ -126,6 +131,9 @@ gtk_box_set_property (GObject      *object,
     case PROP_SPACING:
       gtk_box_set_spacing (box, g_value_get_int (value));
       break;
+    case PROP_BASELINE_CHILD:
+      gtk_box_set_baseline_child (box, g_value_get_int (value));
+      break;
     case PROP_BASELINE_POSITION:
       gtk_box_set_baseline_position (box, g_value_get_enum (value));
       break;
@@ -154,6 +162,9 @@ gtk_box_get_property (GObject    *object,
       break;
     case PROP_SPACING:
       g_value_set_int (value, gtk_box_layout_get_spacing (box_layout));
+      break;
+    case PROP_BASELINE_CHILD:
+      g_value_set_int (value, gtk_box_layout_get_baseline_child (box_layout));
       break;
     case PROP_BASELINE_POSITION:
       g_value_set_enum (value, gtk_box_layout_get_baseline_position (box_layout));
@@ -252,7 +263,7 @@ gtk_box_class_init (GtkBoxClass *class)
                                     "orientation");
 
   /**
-   * GtkBox:spacing: (attributes org.gtk.Property.get=gtk_box_get_spacing org.gtk.Property.set=gtk_box_set_spacing)
+   * GtkBox:spacing:
    *
    * The amount of space between children.
    */
@@ -262,7 +273,7 @@ gtk_box_class_init (GtkBoxClass *class)
                       GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkBox:homogeneous: (attributes org.gtk.Property.get=gtk_box_get_homogeneous org.gtk.Property.set=gtk_box_set_homogeneous)
+   * GtkBox:homogeneous:
    *
    * Whether the children should all be the same size.
    */
@@ -272,9 +283,23 @@ gtk_box_class_init (GtkBoxClass *class)
                           GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkBox:baseline-position: (attributes org.gtk.Property.get=gtk_box_get_baseline_position org.gtk.Property.set=gtk_box_set_baseline_position)
+   * GtkBox:baseline-child:
    *
-   * The position of the baseline aligned widgets if extra space is available.
+   * The position of the child that determines the baseline.
+   *
+   * This is only relevant if the box is in vertical orientation.
+   *
+   * Since: 4.12
+   */
+  props[PROP_BASELINE_CHILD] =
+    g_param_spec_int ("baseline-child", NULL, NULL,
+                      -1, G_MAXINT, -1,
+                      GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
+
+  /**
+   * GtkBox:baseline-position:
+   *
+   * How to position baseline-aligned widgets if extra space is available.
    */
   props[PROP_BASELINE_POSITION] =
     g_param_spec_enum ("baseline-position", NULL, NULL,
@@ -286,8 +311,9 @@ gtk_box_class_init (GtkBoxClass *class)
 
   gtk_widget_class_set_layout_manager_type (widget_class, GTK_TYPE_BOX_LAYOUT);
   gtk_widget_class_set_css_name (widget_class, I_("box"));
-  gtk_widget_class_set_accessible_role (widget_class, GTK_ACCESSIBLE_ROLE_GROUP);
+  gtk_widget_class_set_accessible_role (widget_class, GTK_ACCESSIBLE_ROLE_GENERIC);
 }
+
 static void
 gtk_box_init (GtkBox *box)
 {
@@ -319,9 +345,9 @@ gtk_box_buildable_iface_init (GtkBuildableIface *iface)
 /**
  * gtk_box_new:
  * @orientation: the box’s orientation
- * @spacing: the number of pixels to place by default between children
+ * @spacing: the number of pixels to place between children
  *
- * Creates a new `GtkBox`.
+ * Creates a new box.
  *
  * Returns: a new `GtkBox`.
  */
@@ -336,12 +362,12 @@ gtk_box_new (GtkOrientation orientation,
 }
 
 /**
- * gtk_box_set_homogeneous: (attributes org.gtk.Method.set_property=homogeneous)
- * @box: a `GtkBox`
- * @homogeneous: a boolean value, %TRUE to create equal allotments,
- *   %FALSE for variable allotments
+ * gtk_box_set_homogeneous:
+ * @box: a box
+ * @homogeneous: true to create equal allotments,
+ *   false for variable allotments
  *
- * Sets whether or not all children of @box are given equal space
+ * Sets whether or not all children are given equal space
  * in the box.
  */
 void
@@ -363,13 +389,14 @@ gtk_box_set_homogeneous (GtkBox  *box,
 }
 
 /**
- * gtk_box_get_homogeneous: (attributes org.gtk.Method.get_property=homogeneous)
- * @box: a `GtkBox`
+ * gtk_box_get_homogeneous:
+ * @box: a box
  *
- * Returns whether the box is homogeneous (all children are the
- * same size).
+ * Returns whether the box is homogeneous.
  *
- * Returns: %TRUE if the box is homogeneous.
+ * In a homogeneous box all children are the same size.
+ *
+ * Returns: true if the box is homogeneous
  */
 gboolean
 gtk_box_get_homogeneous (GtkBox *box)
@@ -384,11 +411,11 @@ gtk_box_get_homogeneous (GtkBox *box)
 }
 
 /**
- * gtk_box_set_spacing: (attributes org.gtk.Method.set_property=spacing)
- * @box: a `GtkBox`
+ * gtk_box_set_spacing:
+ * @box: a box
  * @spacing: the number of pixels to put between children
  *
- * Sets the number of pixels to place between children of @box.
+ * Sets the number of pixels to place between children.
  */
 void
 gtk_box_set_spacing (GtkBox *box,
@@ -407,10 +434,10 @@ gtk_box_set_spacing (GtkBox *box,
 }
 
 /**
- * gtk_box_get_spacing: (attributes org.gtk.Method.get_property=spacing)
- * @box: a `GtkBox`
+ * gtk_box_get_spacing:
+ * @box: a box
  *
- * Gets the value set by gtk_box_set_spacing().
+ * Gets the value set by [method@Gtk.Box.set_spacing].
  *
  * Returns: spacing between children
  */
@@ -427,9 +454,60 @@ gtk_box_get_spacing (GtkBox *box)
 }
 
 /**
- * gtk_box_set_baseline_position: (attributes org.gtk.Method.set_property=baseline-position)
- * @box: a `GtkBox`
- * @position: a `GtkBaselinePosition`
+ * gtk_box_set_baseline_child:
+ * @box: a box
+ * @child: a child position, or -1
+ *
+ * Sets the baseline child of a box.
+ *
+ * This affects only vertical boxes.
+ *
+ * Since: 4.12
+ */
+void
+gtk_box_set_baseline_child (GtkBox *box,
+                            int     child)
+{
+  GtkBoxLayout *box_layout;
+
+  g_return_if_fail (GTK_IS_BOX (box));
+  g_return_if_fail (child >= -1);
+
+  box_layout = GTK_BOX_LAYOUT (gtk_widget_get_layout_manager (GTK_WIDGET (box)));
+  if (child == gtk_box_layout_get_baseline_child (box_layout))
+    return;
+
+  gtk_box_layout_set_baseline_child  (box_layout, child);
+  g_object_notify_by_pspec (G_OBJECT (box), props[PROP_BASELINE_CHILD]);
+  gtk_widget_queue_resize (GTK_WIDGET (box));
+}
+
+/**
+ * gtk_box_get_baseline_child:
+ * @box: a box
+ *
+ * Gets the value set by [method@Gtk.Box.set_baseline_child].
+ *
+ * Returns: the baseline child
+ *
+ * Since: 4.12
+ */
+int
+gtk_box_get_baseline_child (GtkBox *box)
+{
+  GtkLayoutManager *box_layout;
+
+  g_return_val_if_fail (GTK_IS_BOX (box), -1);
+
+  box_layout = gtk_widget_get_layout_manager (GTK_WIDGET (box));
+
+  return gtk_box_layout_get_baseline_child (GTK_BOX_LAYOUT (box_layout));
+}
+
+/**
+ * gtk_box_set_baseline_position:
+ * @box: a box
+ * @position: the baseline position
  *
  * Sets the baseline position of a box.
  *
@@ -456,10 +534,10 @@ gtk_box_set_baseline_position (GtkBox             *box,
 }
 
 /**
- * gtk_box_get_baseline_position: (attributes org.gtk.Method.get_property=baseline-position)
- * @box: a `GtkBox`
+ * gtk_box_get_baseline_position:
+ * @box: a box
  *
- * Gets the value set by gtk_box_set_baseline_position().
+ * Gets the value set by [method@Gtk.Box.set_baseline_position].
  *
  * Returns: the baseline position
  */
@@ -477,14 +555,15 @@ gtk_box_get_baseline_position (GtkBox *box)
 
 /**
  * gtk_box_insert_child_after:
- * @box: a `GtkBox`
- * @child: the `GtkWidget` to insert
+ * @box: a box
+ * @child: the widget to insert
  * @sibling: (nullable): the sibling after which to insert @child
  *
- * Inserts @child in the position after @sibling in the list
- * of @box children.
+ * Inserts a child at a specific position.
  *
- * If @sibling is %NULL, insert @child at the first position.
+ * The child is added after @sibling in the list of @box children.
+ *
+ * If @sibling is `NULL`, the @child is placed at the beginning.
  */
 void
 gtk_box_insert_child_after (GtkBox    *box,
@@ -513,14 +592,16 @@ gtk_box_insert_child_after (GtkBox    *box,
 
 /**
  * gtk_box_reorder_child_after:
- * @box: a `GtkBox`
- * @child: the `GtkWidget` to move, must be a child of @box
+ * @box: a box
+ * @child: the widget to move, must be a child of @box
  * @sibling: (nullable): the sibling to move @child after
  *
- * Moves @child to the position after @sibling in the list
+ * Moves a child to a different position.
+ *
+ * The child is moved to the position after @sibling in the list
  * of @box children.
  *
- * If @sibling is %NULL, move @child to the first position.
+ * If @sibling is `NULL`, the child is placed at the beginning.
  */
 void
 gtk_box_reorder_child_after (GtkBox    *box,
@@ -549,10 +630,10 @@ gtk_box_reorder_child_after (GtkBox    *box,
 
 /**
  * gtk_box_append:
- * @box: a `GtkBox`
- * @child: the `GtkWidget` to append
+ * @box: a box
+ * @child: the widget to append
  *
- * Adds @child as the last child to @box.
+ * Adds a child at the end.
  */
 void
 gtk_box_append (GtkBox    *box,
@@ -567,10 +648,10 @@ gtk_box_append (GtkBox    *box,
 
 /**
  * gtk_box_prepend:
- * @box: a `GtkBox`
- * @child: the `GtkWidget` to prepend
+ * @box: a box
+ * @child: the widget to prepend
  *
- * Adds @child as the first child to @box.
+ * Adds a child at the beginning.
  */
 void
 gtk_box_prepend (GtkBox    *box,
@@ -585,10 +666,10 @@ gtk_box_prepend (GtkBox    *box,
 
 /**
  * gtk_box_remove:
- * @box: a `GtkBox`
+ * @box: a box
  * @child: the child to remove
  *
- * Removes a child widget from @box.
+ * Removes a child widget from the box.
  *
  * The child must have been added before with
  * [method@Gtk.Box.append], [method@Gtk.Box.prepend], or

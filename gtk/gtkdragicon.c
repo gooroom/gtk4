@@ -28,25 +28,26 @@
 #include "gtkcssnumbervalueprivate.h"
 
 #include "gdk/gdksurfaceprivate.h"
+#include "gdk/gdkdragsurfacesize.h"
 
 /* for the drag icons */
 #include "gtkcolorswatchprivate.h"
 #include "gtkimage.h"
 #include "gtklabel.h"
 #include "gtkrendernodepaintableprivate.h"
-#include "gtktextutil.h"
+#include "gtktextutilprivate.h"
 
 
 /**
  * GtkDragIcon:
  *
- * `GtkDragIcon` is a `GtkRoot` implementation for drag icons.
+ * A `GtkRoot` implementation for drag icons.
  *
  * A drag icon moves with the pointer during a Drag-and-Drop operation
  * and is destroyed when the drag ends.
  *
  * To set up a drag icon and associate it with an ongoing drag operation,
- * use [func@Gtk.DragIcon.get_for_drag] to get the icon for a drag. You can
+ * use [ctor@Gtk.DragIcon.get_for_drag] to get the icon for a drag. You can
  * then use it like any other widget and use [method@Gtk.DragIcon.set_child]
  * to set whatever widget should be used for the drag icon.
  *
@@ -184,6 +185,16 @@ surface_render (GdkSurface     *surface,
 }
 
 static void
+surface_compute_size (GdkDragSurface     *surface,
+                      GdkDragSurfaceSize *size,
+                      GtkWidget          *widget)
+{
+  GtkRequisition nat_size;
+  gtk_widget_get_preferred_size (widget, NULL, &nat_size);
+  gdk_drag_surface_size_set_size (size, nat_size.width, nat_size.height);
+}
+
+static void
 gtk_drag_icon_realize (GtkWidget *widget)
 {
   GtkDragIcon *icon = GTK_DRAG_ICON (widget);
@@ -193,6 +204,7 @@ gtk_drag_icon_realize (GtkWidget *widget)
   gdk_surface_set_widget (icon->surface, widget);
 
   g_signal_connect (icon->surface, "render", G_CALLBACK (surface_render), widget);
+  g_signal_connect (icon->surface, "compute-size", G_CALLBACK (surface_compute_size), widget);
 
   GTK_WIDGET_CLASS (gtk_drag_icon_parent_class)->realize (widget);
 
@@ -216,6 +228,7 @@ gtk_drag_icon_unrealize (GtkWidget *widget)
   if (icon->surface)
     {
       g_signal_handlers_disconnect_by_func (icon->surface, surface_render, widget);
+      g_signal_handlers_disconnect_by_func (icon->surface, surface_compute_size, widget);
       gdk_surface_set_widget (icon->surface, NULL);
     }
 }
@@ -366,7 +379,7 @@ gtk_drag_icon_class_init (GtkDragIconClass *klass)
   widget_class->hide = gtk_drag_icon_hide;
 
   /**
-   * GtkDragIcon:child: (attributes org.gtk.Property.get=gtk_drag_icon_get_child org.gtk.Property.set=gtk_drag_icon_set_child)
+   * GtkDragIcon:child:
    *
    * The widget to display as drag icon.
    */
@@ -387,7 +400,7 @@ gtk_drag_icon_init (GtkDragIcon *self)
 }
 
 /**
- * gtk_drag_icon_get_for_drag:
+ * gtk_drag_icon_get_for_drag: (constructor)
  * @drag: a `GdkDrag`
  *
  * Gets the `GtkDragIcon` in use with @drag.
@@ -418,7 +431,7 @@ gtk_drag_icon_get_for_drag (GdkDrag *drag)
       g_object_set_qdata_full (G_OBJECT (drag), drag_icon_quark, g_object_ref_sink (self), g_object_unref);
 
       if (GTK_DRAG_ICON (self)->child != NULL)
-        gtk_widget_show (self);
+        gtk_widget_set_visible (self, TRUE);
     }
 
   return self;
@@ -456,7 +469,7 @@ gtk_drag_icon_set_from_paintable (GdkDrag      *drag,
 }
 
 /**
- * gtk_drag_icon_set_child: (attributes org.gtk.Method.set_property=child)
+ * gtk_drag_icon_set_child:
  * @self: a `GtkDragIcon`
  * @child: (nullable): a `GtkWidget`
  *
@@ -467,7 +480,7 @@ gtk_drag_icon_set_child (GtkDragIcon *self,
                          GtkWidget   *child)
 {
   g_return_if_fail (GTK_IS_DRAG_ICON (self));
-  g_return_if_fail (child == NULL || GTK_IS_WIDGET (child));
+  g_return_if_fail (child == NULL || gtk_widget_get_parent (child) == NULL);
 
   if (self->child == child)
     return;
@@ -480,14 +493,14 @@ gtk_drag_icon_set_child (GtkDragIcon *self,
   if (self->child)
     {
       gtk_widget_set_parent (self->child, GTK_WIDGET (self));
-      gtk_widget_show (GTK_WIDGET (self));
+      gtk_widget_set_visible (GTK_WIDGET (self), TRUE);
     }
 
   g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_CHILD]);
 }
 
 /**
- * gtk_drag_icon_get_child: (attributes org.gtk.Method.get_property=child)
+ * gtk_drag_icon_get_child:
  * @self: a `GtkDragIcon`
  *
  * Gets the widget currently used as drag icon.
@@ -555,6 +568,9 @@ gtk_drag_icon_create_widget_for_value (const GValue *value)
       GtkWidget *image;
 
       info = g_file_query_info (G_FILE (g_value_get_object (value)), "standard::icon", 0, NULL, NULL);
+      if (!info)
+        return NULL;
+
       image = gtk_image_new_from_gicon (g_file_info_get_icon (info));
       gtk_widget_add_css_class (image, "large-icons");
       g_object_unref (info);

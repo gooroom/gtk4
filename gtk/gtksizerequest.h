@@ -19,8 +19,7 @@
  * License along with this library. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef __GTK_SIZE_REQUEST_H__
-#define __GTK_SIZE_REQUEST_H__
+#pragma once
 
 #include <gtk/gtkwidget.h>
 
@@ -34,9 +33,10 @@ typedef struct _GtkRequestedSize         GtkRequestedSize;
  * @minimum_size: The minimum size needed for allocation in a given orientation
  * @natural_size: The natural size for allocation in a given orientation
  *
- * Represents a request of a screen object in a given orientation. These
- * are primarily used in container implementations when allocating a natural
- * size for children calling. See [func@distribute_natural_allocation].
+ * Represents a request of a screen object in a given orientation.
+ *
+ * These are primarily used in container implementations when allocating
+ * a natural size for children. See [func@distribute_natural_allocation].
  */
 struct _GtkRequestedSize
 {
@@ -55,4 +55,3 @@ int                 gtk_distribute_natural_allocation               (int        
 
 G_END_DECLS
 
-#endif /* __GTK_SIZE_REQUEST_H__ */

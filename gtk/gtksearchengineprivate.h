@@ -19,11 +19,10 @@
  * Based on nautilus-search-engine.h
  */
 
-#ifndef __GTK_SEARCH_ENGINE_H__
-#define __GTK_SEARCH_ENGINE_H__
+#pragma once
 
 #include "gtkquery.h"
-#include "gtkfilesystemmodel.h"
+#include "gtkfilesystemmodelprivate.h"
 #include <gio/gio.h>
 
 G_BEGIN_DECLS
@@ -97,4 +96,3 @@ void             _gtk_search_engine_set_model       (GtkSearchEngine    *engine,
 
 G_END_DECLS
 
-#endif /* __GTK_SEARCH_ENGINE_H__ */

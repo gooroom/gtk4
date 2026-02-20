@@ -17,8 +17,7 @@
  * Authors: Matthias Clasen <mclasen@redhat.com>
  */
 
-#ifndef __GTK_STRING_LIST_H__
-#define __GTK_STRING_LIST_H__
+#pragma once
 
 
 #if !defined (__GTK_H_INSIDE__) && !defined (GTK_COMPILATION)
@@ -71,6 +70,9 @@ GDK_AVAILABLE_IN_ALL
 const char *    gtk_string_list_get_string      (GtkStringList         *self,
                                                  guint                  position);
 
+GDK_AVAILABLE_IN_4_18
+guint           gtk_string_list_find            (GtkStringList         *self,
+                                                 const char            *string);
+
 G_END_DECLS
 
-#endif /* __GTK_STRING_LIST_H__ */

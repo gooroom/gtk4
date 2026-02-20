@@ -19,20 +19,28 @@
  * Modified by the GTK+ Team and others 1997-2001.  See the AUTHORS
  * file for a list of people on the GTK+ Team.  See the ChangeLog
  * files for a list of changes.  These files are distributed with
- * GTK+ at ftp://ftp.gtk.org/pub/gtk/. 
+ * GTK+ at ftp://ftp.gtk.org/pub/gtk/.
  */
 
 /**
  * GtkButton:
  *
- * The `GtkButton` widget is generally used to trigger a callback function that is
- * called when the button is pressed.
+ * Calls a callback function when the button is clicked.
  *
- * ![An example GtkButton](button.png)
+ * <picture>
+ *   <source srcset="button-dark.png" media="(prefers-color-scheme: dark)">
+ *   <img alt="An example GtkButton" src="button.png">
+ * </picture>
  *
  * The `GtkButton` widget can hold any valid child widget. That is, it can hold
  * almost any other standard `GtkWidget`. The most commonly used child is the
  * `GtkLabel`.
+ *
+ * # Shortcuts and Gestures
+ *
+ * The following signals have default keybindings:
+ *
+ * - [signal@Gtk.Button::activate]
  *
  * # CSS nodes
  *
@@ -54,7 +62,7 @@
  *
  * # Accessibility
  *
- * `GtkButton` uses the %GTK_ACCESSIBLE_ROLE_BUTTON role.
+ * `GtkButton` uses the [enum@Gtk.AccessibleRole.button] role.
  */
 
 #include "config.h"
@@ -63,18 +71,17 @@
 
 #include "gtkactionhelperprivate.h"
 #include "gtkbuildable.h"
-#include "gtkcheckbutton.h"
 #include "gtkgestureclick.h"
 #include "gtkeventcontrollerkey.h"
 #include "gtkbinlayout.h"
 #include "gtkimage.h"
 #include "gtklabel.h"
-#include "gtkmain.h"
 #include "gtkmarshalers.h"
 #include "gtkprivate.h"
 #include "gtktypebuiltins.h"
 #include "gtkwidgetprivate.h"
 #include "gtkshortcuttrigger.h"
+#include "gtkbuilderprivate.h"
 
 #include <string.h>
 
@@ -96,6 +103,7 @@ struct _GtkButtonPrivate
   guint          button_down           : 1;
   guint          use_underline         : 1;
   guint          child_type            : 2;
+  guint          can_shrink            : 1;
 };
 
 enum {
@@ -111,6 +119,7 @@ enum {
   PROP_USE_UNDERLINE,
   PROP_ICON_NAME,
   PROP_CHILD,
+  PROP_CAN_SHRINK,
 
   /* actionable properties */
   PROP_ACTION_NAME,
@@ -212,7 +221,7 @@ gtk_button_class_init (GtkButtonClass *klass)
   klass->activate = gtk_real_button_activate;
 
   /**
-   * GtkButton:label: (attributes org.gtk.Property.get=gtk_button_get_label org.gtk.Property.set=gtk_button_set_label)
+   * GtkButton:label:
    *
    * Text of the label inside the button, if the button contains a label widget.
    */
@@ -222,7 +231,7 @@ gtk_button_class_init (GtkButtonClass *klass)
                          GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkButton:use-underline: (attributes org.gtk.Property.get=gtk_button_get_use_underline org.gtk.Property.set=gtk_button_set_use_underline)
+   * GtkButton:use-underline:
    *
    * If set, an underline in the text indicates that the following character is
    * to be used as mnemonic.
@@ -233,7 +242,7 @@ gtk_button_class_init (GtkButtonClass *klass)
                           GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkButton:has-frame: (attributes org.gtk.Property.get=gtk_button_get_has_frame org.gtk.Property.set=gtk_button_set_has_frame)
+   * GtkButton:has-frame:
    *
    * Whether the button has a frame.
    */
@@ -243,7 +252,7 @@ gtk_button_class_init (GtkButtonClass *klass)
                           GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkButton:icon-name: (attributes org.gtk.Property.get=gtk_button_get_icon_name org.gtk.Property.set=gtk_button_set_icon_name)
+   * GtkButton:icon-name:
    *
    * The name of the icon used to automatically populate the button.
    */
@@ -253,7 +262,7 @@ gtk_button_class_init (GtkButtonClass *klass)
                          GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkButton:child: (attributes org.gtk.Property.get=gtk_button_get_child org.gtk.Property.set=gtk_button_set_child)
+   * GtkButton:child:
    *
    * The child widget.
    */
@@ -261,6 +270,24 @@ gtk_button_class_init (GtkButtonClass *klass)
     g_param_spec_object ("child", NULL, NULL,
                          GTK_TYPE_WIDGET,
                          GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
+
+  /**
+   * GtkButton:can-shrink:
+   *
+   * Whether the size of the button can be made smaller than the natural
+   * size of its contents.
+   *
+   * For text buttons, setting this property will allow ellipsizing the label.
+   *
+   * If the contents of a button are an icon or a custom widget, setting this
+   * property has no effect.
+   *
+   * Since: 4.12
+   */
+  props[PROP_CAN_SHRINK] =
+    g_param_spec_boolean ("can-shrink", NULL, NULL,
+                          FALSE,
+                          GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   g_object_class_install_properties (gobject_class, LAST_PROP, props);
 
@@ -290,6 +317,9 @@ gtk_button_class_init (GtkButtonClass *klass)
    *
    * This is an action signal. Applications should never connect
    * to this signal, but use the [signal@Gtk.Button::clicked] signal.
+   *
+   * The default bindings for this signal are all forms of the
+   * <kbd>␣</kbd> and <kbd>Enter</kbd> keys.
    */
   button_signals[ACTIVATE] =
     g_signal_new (I_("activate"),
@@ -509,6 +539,9 @@ gtk_button_set_property (GObject         *object,
     case PROP_CHILD:
       gtk_button_set_child (button, g_value_get_object (value));
       break;
+    case PROP_CAN_SHRINK:
+      gtk_button_set_can_shrink (button, g_value_get_boolean (value));
+      break;
     case PROP_ACTION_NAME:
       gtk_button_set_action_name (GTK_ACTIONABLE (button), g_value_get_string (value));
       break;
@@ -546,6 +579,9 @@ gtk_button_get_property (GObject         *object,
       break;
     case PROP_CHILD:
       g_value_set_object (value, priv->child);
+      break;
+    case PROP_CAN_SHRINK:
+      g_value_set_boolean (value, priv->can_shrink);
       break;
     case PROP_ACTION_NAME:
       g_value_set_string (value, gtk_action_helper_get_action_name (priv->action_helper));
@@ -595,9 +631,14 @@ gtk_button_buildable_add_child (GtkBuildable *buildable,
                                 const char   *type)
 {
   if (GTK_IS_WIDGET (child))
-    gtk_button_set_child (GTK_BUTTON (buildable), GTK_WIDGET (child));
+    {
+      gtk_buildable_child_deprecation_warning (buildable, builder, NULL, "child");
+      gtk_button_set_child (GTK_BUTTON (buildable), GTK_WIDGET (child));
+    }
   else
-    parent_buildable_iface->add_child (buildable, builder, child, type);
+    {
+      parent_buildable_iface->add_child (buildable, builder, child, type);
+    }
 }
 
 static void
@@ -639,7 +680,7 @@ gtk_button_new_with_label (const char *label)
 
 /**
  * gtk_button_new_from_icon_name:
- * @icon_name: (nullable): an icon name
+ * @icon_name: an icon name
  *
  * Creates a new button containing an icon from the current icon theme.
  *
@@ -671,7 +712,8 @@ gtk_button_new_from_icon_name (const char *icon_name)
  * If characters in @label are preceded by an underscore, they are underlined.
  * If you need a literal underscore character in a label, use “__” (two
  * underscores). The first underlined character represents a keyboard
- * accelerator called a mnemonic. Pressing Alt and that key activates the button.
+ * accelerator called a mnemonic. Pressing <kbd>Alt</kbd> and that key
+ * activates the button.
  *
  * Returns: a new `GtkButton`
  */
@@ -682,13 +724,13 @@ gtk_button_new_with_mnemonic (const char *label)
 }
 
 /**
- * gtk_button_set_has_frame: (attributes org.gtk.Method.set_property=has-frame)
+ * gtk_button_set_has_frame:
  * @button: a `GtkButton`
  * @has_frame: whether the button should have a visible frame
  *
  * Sets the style of the button.
  *
- * Buttons can has a flat appearance or have a frame drawn around them.
+ * Buttons can have a flat appearance or have a frame drawn around them.
  */
 void
 gtk_button_set_has_frame (GtkButton *button,
@@ -709,7 +751,7 @@ gtk_button_set_has_frame (GtkButton *button,
 }
 
 /**
- * gtk_button_get_has_frame: (attributes org.gtk.Method.get_property=has-frame)
+ * gtk_button_get_has_frame:
  * @button: a `GtkButton`
  *
  * Returns whether the button has a frame.
@@ -805,7 +847,7 @@ gtk_button_finish_activate (GtkButton *button,
 }
 
 /**
- * gtk_button_set_label: (attributes org.gtk.Method.set_property=label)
+ * gtk_button_set_label:
  * @button: a `GtkButton`
  * @label: a string
  *
@@ -814,7 +856,7 @@ gtk_button_finish_activate (GtkButton *button,
  * This will also clear any previously set labels.
  */
 void
-gtk_button_set_label (GtkButton   *button,
+gtk_button_set_label (GtkButton  *button,
                       const char *label)
 {
   GtkButtonPrivate *priv = gtk_button_get_instance_private (button);
@@ -825,29 +867,32 @@ gtk_button_set_label (GtkButton   *button,
   if (priv->child_type != LABEL_CHILD || priv->child == NULL)
     {
       child = gtk_label_new (NULL);
+      gtk_button_set_child (button,  child);
       if (priv->use_underline)
         {
           gtk_label_set_use_underline (GTK_LABEL (child), priv->use_underline);
           gtk_label_set_mnemonic_widget (GTK_LABEL (child), GTK_WIDGET (button));
         }
-      if (GTK_IS_CHECK_BUTTON (button))
-        gtk_label_set_xalign (GTK_LABEL (child), 0.0);
-
-      gtk_button_set_child (button,  child);
+      else
+        {
+          gtk_accessible_update_relation (GTK_ACCESSIBLE (button),
+                                          GTK_ACCESSIBLE_RELATION_LABELLED_BY, child, NULL,
+                                          -1);
+        }
     }
 
   gtk_label_set_label (GTK_LABEL (priv->child), label);
-  gtk_button_set_child_type (button, LABEL_CHILD);
+  gtk_label_set_ellipsize (GTK_LABEL (priv->child),
+                           priv->can_shrink ? PANGO_ELLIPSIZE_END
+                                            : PANGO_ELLIPSIZE_NONE);
 
-  gtk_accessible_update_property (GTK_ACCESSIBLE (button),
-                                  GTK_ACCESSIBLE_PROPERTY_LABEL, label,
-                                  -1);
+  gtk_button_set_child_type (button, LABEL_CHILD);
 
   g_object_notify_by_pspec (G_OBJECT (button), props[PROP_LABEL]);
 }
 
 /**
- * gtk_button_get_label: (attributes org.gtk.Method.get_property=label)
+ * gtk_button_get_label:
  * @button: a `GtkButton`
  *
  * Fetches the text from the label of the button.
@@ -873,7 +918,7 @@ gtk_button_get_label (GtkButton *button)
 }
 
 /**
- * gtk_button_set_use_underline: (attributes org.gtk.Method.set_property=use-underline)
+ * gtk_button_set_use_underline:
  * @button: a `GtkButton`
  * @use_underline: %TRUE if underlines in the text indicate mnemonics
  *
@@ -906,7 +951,7 @@ gtk_button_set_use_underline (GtkButton *button,
 }
 
 /**
- * gtk_button_get_use_underline: (attributes org.gtk.Method.get_property=use-underline)
+ * gtk_button_get_use_underline:
  * @button: a `GtkButton`
  *
  * gets whether underlines are interpreted as mnemonics.
@@ -937,7 +982,7 @@ gtk_button_state_flags_changed (GtkWidget     *widget,
 }
 
 /**
- * gtk_button_set_icon_name: (attributes org.gtk.Method.set_property=icon-name)
+ * gtk_button_set_icon_name:
  * @button: A `GtkButton`
  * @icon_name: An icon name
  *
@@ -969,16 +1014,12 @@ gtk_button_set_icon_name (GtkButton  *button,
       gtk_image_set_from_icon_name (GTK_IMAGE (priv->child), icon_name);
     }
 
-  gtk_accessible_update_relation (GTK_ACCESSIBLE (button),
-                                  GTK_ACCESSIBLE_RELATION_LABELLED_BY, priv->child, NULL,
-                                  -1);
-
   gtk_button_set_child_type (button, ICON_CHILD);
   g_object_notify_by_pspec (G_OBJECT (button), props[PROP_ICON_NAME]);
 }
 
 /**
- * gtk_button_get_icon_name: (attributes org.gtk.Method.get_property=icon-name)
+ * gtk_button_get_icon_name:
  * @button: A `GtkButton`
  *
  * Returns the icon name of the button.
@@ -1019,7 +1060,7 @@ gtk_button_get_action_helper (GtkButton *button)
 }
 
 /**
- * gtk_button_set_child: (attributes org.gtk.Method.set_property=child)
+ * gtk_button_set_child:
  * @button: a `GtkButton`
  * @child: (nullable): the child widget
  *
@@ -1038,7 +1079,10 @@ gtk_button_set_child (GtkButton *button,
   GtkButtonPrivate *priv = gtk_button_get_instance_private (button);
 
   g_return_if_fail (GTK_IS_BUTTON (button));
-  g_return_if_fail (child == NULL || GTK_IS_WIDGET (child));
+  g_return_if_fail (child == NULL || priv->child == child || gtk_widget_get_parent (child) == NULL);
+
+  if (priv->child == child)
+    return;
 
   g_clear_pointer (&priv->child, gtk_widget_unparent);
 
@@ -1052,7 +1096,7 @@ gtk_button_set_child (GtkButton *button,
 }
 
 /**
- * gtk_button_get_child: (attributes org.gtk.Method.get_property=child)
+ * gtk_button_get_child:
  * @button: a `GtkButton`
  *
  * Gets the child widget of @button.
@@ -1067,4 +1111,74 @@ gtk_button_get_child (GtkButton *button)
   g_return_val_if_fail (GTK_IS_BUTTON (button), NULL);
 
   return priv->child;
+}
+
+/**
+ * gtk_button_set_can_shrink:
+ * @button: a button
+ * @can_shrink: whether the button can shrink
+ *
+ * Sets whether the button size can be smaller than the natural size of
+ * its contents.
+ *
+ * For text buttons, setting @can_shrink to true will ellipsize the label.
+ *
+ * For icons and custom children, this function has no effect.
+ *
+ * Since: 4.12
+ */
+void
+gtk_button_set_can_shrink (GtkButton *button,
+                           gboolean   can_shrink)
+{
+  GtkButtonPrivate *priv = gtk_button_get_instance_private (button);
+
+  g_return_if_fail (GTK_IS_BUTTON (button));
+
+  can_shrink = !!can_shrink;
+
+  if (priv->can_shrink != can_shrink)
+    {
+      priv->can_shrink = can_shrink;
+
+      switch (priv->child_type)
+        {
+        case LABEL_CHILD:
+          gtk_label_set_ellipsize (GTK_LABEL (priv->child),
+                                   priv->can_shrink ? PANGO_ELLIPSIZE_END
+                                                    : PANGO_ELLIPSIZE_NONE);
+          break;
+
+        case ICON_CHILD:
+        case WIDGET_CHILD:
+          break;
+
+        default:
+          g_assert_not_reached ();
+          break;
+        }
+
+      g_object_notify_by_pspec (G_OBJECT (button), props[PROP_CAN_SHRINK]);
+    }
+}
+
+/**
+ * gtk_button_get_can_shrink:
+ * @button: a button
+ *
+ * Retrieves whether the button can be smaller than the natural
+ * size of its contents.
+ *
+ * Returns: true if the button can shrink, and false otherwise
+ *
+ * Since: 4.12
+ */
+gboolean
+gtk_button_get_can_shrink (GtkButton *button)
+{
+  GtkButtonPrivate *priv = gtk_button_get_instance_private (button);
+
+  g_return_val_if_fail (GTK_IS_BUTTON (button), FALSE);
+
+  return priv->can_shrink;
 }

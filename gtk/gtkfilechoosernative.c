@@ -23,9 +23,8 @@
 #include "gtknativedialogprivate.h"
 
 #include "gtkprivate.h"
-#include "gtkfilechooserdialog.h"
 #include "gtkfilechooserprivate.h"
-#include "gtkfilechooserwidget.h"
+#include "deprecated/gtkfilechooserdialog.h"
 #include "gtkfilechooserwidgetprivate.h"
 #include "gtkfilechooserutils.h"
 #include "gtksizerequest.h"
@@ -36,6 +35,8 @@
 #include "gtkheaderbar.h"
 #include "gtklabel.h"
 #include "gtkfilefilterprivate.h"
+
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
 
 /**
  * GtkFileChooserNative:
@@ -186,12 +187,15 @@
  * are not supported:
  *
  * * Shortcut folders.
+ *
+ * Deprecated: 4.10: Use [class@Gtk.FileDialog] instead
  */
 
 enum {
   MODE_FALLBACK,
   MODE_WIN32,
   MODE_QUARTZ,
+  MODE_ANDROID,
   MODE_PORTAL,
 };
 
@@ -212,12 +216,14 @@ G_DEFINE_TYPE_WITH_CODE (GtkFileChooserNative, gtk_file_chooser_native, GTK_TYPE
 
 
 /**
- * gtk_file_chooser_native_get_accept_label: (attributes org.gtk.Method.get_property=accept-label)
+ * gtk_file_chooser_native_get_accept_label:
  * @self: a `GtkFileChooserNative`
  *
  * Retrieves the custom label text for the accept button.
  *
  * Returns: (nullable): The custom label
+ *
+ * Deprecated: 4.10: Use [class@Gtk.FileDialog] instead
  */
 const char *
 gtk_file_chooser_native_get_accept_label (GtkFileChooserNative *self)
@@ -228,7 +234,7 @@ gtk_file_chooser_native_get_accept_label (GtkFileChooserNative *self)
 }
 
 /**
- * gtk_file_chooser_native_set_accept_label: (attributes org.gtk.Method.set_property=accept-label)
+ * gtk_file_chooser_native_set_accept_label:
  * @self: a `GtkFileChooserNative`
  * @accept_label: (nullable): custom label
  *
@@ -240,6 +246,8 @@ gtk_file_chooser_native_get_accept_label (GtkFileChooserNative *self)
  * a keyboard accelerator called a mnemonic.
  *
  * Pressing Alt and that key should activate the button.
+ *
+ * Deprecated: 4.10: Use [class@Gtk.FileDialog] instead
  */
 void
 gtk_file_chooser_native_set_accept_label (GtkFileChooserNative *self,
@@ -254,12 +262,14 @@ gtk_file_chooser_native_set_accept_label (GtkFileChooserNative *self,
 }
 
 /**
- * gtk_file_chooser_native_get_cancel_label: (attributes org.gtk.Method.get_property=cancel-label)
+ * gtk_file_chooser_native_get_cancel_label:
  * @self: a `GtkFileChooserNative`
  *
  * Retrieves the custom label text for the cancel button.
  *
  * Returns: (nullable): The custom label
+ *
+ * Deprecated: 4.10: Use [class@Gtk.FileDialog] instead
  */
 const char *
 gtk_file_chooser_native_get_cancel_label (GtkFileChooserNative *self)
@@ -270,7 +280,7 @@ gtk_file_chooser_native_get_cancel_label (GtkFileChooserNative *self)
 }
 
 /**
- * gtk_file_chooser_native_set_cancel_label: (attributes org.gtk.Method.set_property=cancel-label)
+ * gtk_file_chooser_native_set_cancel_label:
  * @self: a `GtkFileChooserNative`
  * @cancel_label: (nullable): custom label
  *
@@ -282,6 +292,8 @@ gtk_file_chooser_native_get_cancel_label (GtkFileChooserNative *self)
  * a keyboard accelerator called a mnemonic.
  *
  * Pressing Alt and that key should activate the button.
+ *
+ * Deprecated: 4.10: Use [class@Gtk.FileDialog] instead
  */
 void
 gtk_file_chooser_native_set_cancel_label (GtkFileChooserNative *self,
@@ -527,6 +539,8 @@ gtk_file_chooser_native_init (GtkFileChooserNative *self)
  * Creates a new `GtkFileChooserNative`.
  *
  * Returns: a new `GtkFileChooserNative`
+ *
+ * Deprecated: 4.10: Use [class@Gtk.FileDialog] instead
  */
 GtkFileChooserNative *
 gtk_file_chooser_native_new (const char           *title,
@@ -556,7 +570,7 @@ dialog_response_cb (GtkDialog *dialog,
   GtkFileChooserNative *self = data;
 
   g_signal_handlers_disconnect_by_func (self->dialog, dialog_response_cb, self);
-  gtk_widget_hide (self->dialog);
+  gtk_widget_set_visible (self->dialog, FALSE);
 
   _gtk_native_dialog_emit_response (GTK_NATIVE_DIALOG (self), response_id);
 }
@@ -602,7 +616,7 @@ static void
 hide_dialog (GtkFileChooserNative *self)
 {
   g_signal_handlers_disconnect_by_func (self->dialog, dialog_response_cb, self);
-  gtk_widget_hide (self->dialog);
+  gtk_widget_set_visible (self->dialog, FALSE);
 }
 
 static gboolean
@@ -673,6 +687,7 @@ gtk_file_chooser_native_get_files (GtkFileChooser *chooser)
     case MODE_PORTAL:
     case MODE_WIN32:
     case MODE_QUARTZ:
+    case MODE_ANDROID:
       {
         GListStore *store;
         GSList *l;
@@ -688,13 +703,6 @@ gtk_file_chooser_native_get_files (GtkFileChooser *chooser)
     default:
       return gtk_file_chooser_get_files (GTK_FILE_CHOOSER (self->dialog));
     }
-}
-
-static void
-portal_error_handler (GtkFileChooserNative *self)
-{
-  self->mode = MODE_FALLBACK;
-  show_dialog (self);
 }
 
 static void
@@ -714,8 +722,13 @@ gtk_file_chooser_native_show (GtkNativeDialog *native)
     self->mode = MODE_QUARTZ;
 #endif
 
+#ifdef GDK_WINDOWING_ANDROID
+  if (gtk_file_chooser_native_android_show (self))
+    self->mode = MODE_ANDROID;
+#endif
+
   if (self->mode == MODE_FALLBACK &&
-      gtk_file_chooser_native_portal_show (self, portal_error_handler))
+      gtk_file_chooser_native_portal_show (self))
     self->mode = MODE_PORTAL;
 
   if (self->mode == MODE_FALLBACK)
@@ -742,6 +755,11 @@ gtk_file_chooser_native_hide (GtkNativeDialog *native)
       gtk_file_chooser_native_quartz_hide (self);
 #endif
       break;
+    case MODE_ANDROID:
+#ifdef GDK_WINDOWING_ANDROID
+      gtk_file_chooser_native_android_hide (self);
+#endif
+      break;
     case MODE_PORTAL:
       gtk_file_chooser_native_portal_hide (self);
       break;
@@ -766,7 +784,7 @@ gtk_file_chooser_native_class_init (GtkFileChooserNativeClass *class)
   _gtk_file_chooser_install_properties (gobject_class);
 
   /**
-   * GtkFileChooserNative:accept-label: (attributes org.gtk.Property.get=gtk_file_chooser_native_get_accept_label org.gtk.Property.set=gtk_file_chooser_native_set_accept_label)
+   * GtkFileChooserNative:accept-label:
    *
    * The text used for the label on the accept button in the dialog, or
    * %NULL to use the default text.
@@ -777,7 +795,7 @@ gtk_file_chooser_native_class_init (GtkFileChooserNativeClass *class)
                            GTK_PARAM_READWRITE);
 
   /**
-   * GtkFileChooserNative:cancel-label: (attributes org.gtk.Property.get=gtk_file_chooser_native_get_cancel_label org.gtk.Property.set=gtk_file_chooser_native_set_cancel_label)
+   * GtkFileChooserNative:cancel-label:
    *
    * The text used for the label on the cancel button in the dialog, or
    * %NULL to use the default text.

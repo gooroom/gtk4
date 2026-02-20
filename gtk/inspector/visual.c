@@ -21,10 +21,12 @@
 #include "visual.h"
 
 #include "fpsoverlay.h"
+#include "a11yoverlay.h"
 #include "updatesoverlay.h"
 #include "layoutoverlay.h"
 #include "focusoverlay.h"
 #include "baselineoverlay.h"
+#include "subsurfaceoverlay.h"
 #include "window.h"
 
 #include "gtkadjustment.h"
@@ -70,6 +72,7 @@ struct _GtkInspectorVisual
 
   GtkWidget *swin;
   GtkWidget *box;
+
   GtkWidget *visual_box;
   GtkWidget *theme_combo;
   GtkWidget *dark_switch;
@@ -78,11 +81,10 @@ struct _GtkInspectorVisual
   GtkWidget *cursor_size_spin;
   GtkWidget *direction_combo;
   GtkWidget *font_button;
-  GtkWidget *hidpi_spin;
+  GtkWidget *font_rendering_combo;
   GtkWidget *animation_switch;
   GtkWidget *font_scale_entry;
   GtkAdjustment *font_scale_adjustment;
-  GtkAdjustment *scale_adjustment;
   GtkAdjustment *slowdown_adjustment;
   GtkWidget *slowdown_entry;
   GtkAdjustment *cursor_size_adjustment;
@@ -90,21 +92,23 @@ struct _GtkInspectorVisual
   GtkWidget *debug_box;
   GtkWidget *fps_switch;
   GtkWidget *updates_switch;
-  GtkWidget *fallback_switch;
+  GtkWidget *cairo_switch;
   GtkWidget *baselines_switch;
   GtkWidget *layout_switch;
   GtkWidget *focus_switch;
-
-  GtkWidget *misc_box;
-  GtkWidget *touchscreen_switch;
+  GtkWidget *a11y_switch;
+  GtkWidget *subsurface_switch;
 
   GtkInspectorOverlay *fps_overlay;
   GtkInspectorOverlay *updates_overlay;
   GtkInspectorOverlay *layout_overlay;
   GtkInspectorOverlay *focus_overlay;
   GtkInspectorOverlay *baseline_overlay;
+  GtkInspectorOverlay *a11y_overlay;
+  GtkInspectorOverlay *subsurface_overlay;
 
   GdkDisplay *display;
+  GtkSettings *settings;
 };
 
 typedef struct _GtkInspectorVisualClass
@@ -192,27 +196,22 @@ get_dpi_ratio (GtkInspectorVisual *vis)
 static double
 get_font_scale (GtkInspectorVisual *vis)
 {
-  double ratio = get_dpi_ratio (vis);
   int dpi_int;
 
-  g_object_get (gtk_settings_get_for_display (vis->display),
-                "gtk-xft-dpi", &dpi_int,
-                NULL);
+  g_object_get (vis->settings, "gtk-xft-dpi", &dpi_int, NULL);
 
-  return dpi_int / ratio;
+  return dpi_int / get_dpi_ratio (vis);
 }
 
 static void
 update_font_scale (GtkInspectorVisual *vis,
                    double              factor,
                    gboolean            update_adjustment,
-                   gboolean            update_entry)
+                   gboolean            update_entry,
+                   gboolean            write_back)
 {
-  double ratio = get_dpi_ratio (vis);
-
-  g_object_set (gtk_settings_get_for_display (vis->display),
-                "gtk-xft-dpi", (int)(factor * ratio),
-                NULL);
+  if (write_back)
+    g_object_set (vis->settings, "gtk-xft-dpi", (int)(factor * get_dpi_ratio (vis)), NULL);
 
   if (update_adjustment)
     gtk_adjustment_set_value (vis->font_scale_adjustment, factor);
@@ -233,7 +232,27 @@ font_scale_adjustment_changed (GtkAdjustment      *adjustment,
   double factor;
 
   factor = gtk_adjustment_get_value (adjustment);
-  update_font_scale (vis, factor, FALSE, TRUE);
+  update_font_scale (vis, factor, FALSE, TRUE, TRUE);
+}
+
+static GtkFontRendering
+get_font_rendering (GtkInspectorVisual *vis)
+{
+  GtkFontRendering font_rendering;
+
+  g_object_get (vis->settings, "gtk-font-rendering", &font_rendering, NULL);
+
+  return font_rendering;
+}
+
+static void
+update_font_rendering (GtkInspectorVisual *vis,
+                       GtkFontRendering    font_rendering)
+{
+  if (get_font_rendering (vis) == font_rendering)
+    return;
+
+  g_object_set (vis->settings, "gtk-font-rendering", font_rendering, NULL);
 }
 
 static void
@@ -245,7 +264,7 @@ font_scale_entry_activated (GtkEntry           *entry,
 
   factor = g_strtod (gtk_editable_get_text (GTK_EDITABLE (entry)), &err);
   if (err != NULL)
-    update_font_scale (vis, factor, TRUE, FALSE);
+    update_font_scale (vis, factor, TRUE, FALSE, TRUE);
 }
 
 static void
@@ -276,6 +295,74 @@ fps_activate (GtkSwitch          *sw,
         {
           gtk_inspector_window_remove_overlay (iw, vis->fps_overlay);
           vis->fps_overlay = NULL;
+        }
+    }
+
+  redraw_everything ();
+}
+
+static void
+a11y_activate (GtkSwitch          *sw,
+               GParamSpec         *pspec,
+               GtkInspectorVisual *vis)
+{
+  GtkInspectorWindow *iw;
+  gboolean a11y;
+
+  a11y = gtk_switch_get_active (sw);
+  iw = GTK_INSPECTOR_WINDOW (gtk_widget_get_root (GTK_WIDGET (vis)));
+  if (iw == NULL)
+    return;
+
+  if (a11y)
+    {
+      if (vis->a11y_overlay == NULL)
+        {
+          vis->a11y_overlay = gtk_a11y_overlay_new ();
+          gtk_inspector_window_add_overlay (iw, vis->a11y_overlay);
+          g_object_unref (vis->a11y_overlay);
+        }
+    }
+  else
+    {
+      if (vis->a11y_overlay != NULL)
+        {
+          gtk_inspector_window_remove_overlay (iw, vis->a11y_overlay);
+          vis->a11y_overlay = NULL;
+        }
+    }
+
+  redraw_everything ();
+}
+
+static void
+subsurface_activate (GtkSwitch          *sw,
+                     GParamSpec         *pspec,
+                     GtkInspectorVisual *vis)
+{
+  GtkInspectorWindow *iw;
+  gboolean subsurface;
+
+  subsurface = gtk_switch_get_active (sw);
+  iw = GTK_INSPECTOR_WINDOW (gtk_widget_get_root (GTK_WIDGET (vis)));
+  if (iw == NULL)
+    return;
+
+  if (subsurface)
+    {
+      if (vis->subsurface_overlay == NULL)
+        {
+          vis->subsurface_overlay = gtk_subsurface_overlay_new ();
+          gtk_inspector_window_add_overlay (iw, vis->subsurface_overlay);
+          g_object_unref (vis->subsurface_overlay);
+        }
+    }
+  else
+    {
+      if (vis->subsurface_overlay != NULL)
+        {
+          gtk_inspector_window_remove_overlay (iw, vis->subsurface_overlay);
+          vis->subsurface_overlay = NULL;
         }
     }
 
@@ -317,25 +404,25 @@ updates_activate (GtkSwitch          *sw,
 }
 
 static void
-fallback_activate (GtkSwitch          *sw,
-                   GParamSpec         *pspec,
-                   GtkInspectorVisual *vis)
+cairo_activate (GtkSwitch          *sw,
+                GParamSpec         *pspec,
+                GtkInspectorVisual *vis)
 {
   GtkInspectorWindow *iw;
-  gboolean fallback;
+  gboolean active;
   guint flags;
   GList *toplevels, *l;
 
-  fallback = gtk_switch_get_active (sw);
+  active = gtk_switch_get_active (sw);
   iw = GTK_INSPECTOR_WINDOW (gtk_widget_get_root (GTK_WIDGET (vis)));
   if (iw == NULL)
     return;
 
   flags = gsk_get_debug_flags ();
-  if (fallback)
-    flags = flags | GSK_DEBUG_FALLBACK;
+  if (active)
+    flags = flags | GSK_DEBUG_CAIRO;
   else
-    flags = flags & ~GSK_DEBUG_FALLBACK;
+    flags = flags & ~GSK_DEBUG_CAIRO;
   gsk_set_debug_flags (flags);
 
   toplevels = gtk_window_list_toplevels ();
@@ -588,7 +675,7 @@ init_theme (GtkInspectorVisual *vis)
 
   gtk_drop_down_set_model (GTK_DROP_DOWN (vis->theme_combo), G_LIST_MODEL (names));
 
-  g_object_bind_property_full (gtk_settings_get_for_display (vis->display), "gtk-theme-name",
+  g_object_bind_property_full (vis->settings, "gtk-theme-name",
                                vis->theme_combo, "selected",
                                G_BINDING_BIDIRECTIONAL | G_BINDING_SYNC_CREATE,
                                theme_to_pos, pos_to_theme, names, (GDestroyNotify)g_object_unref);
@@ -607,8 +694,7 @@ init_theme (GtkInspectorVisual *vis)
 static void
 init_dark (GtkInspectorVisual *vis)
 {
-  g_object_bind_property (gtk_settings_get_for_display (vis->display),
-                          "gtk-application-prefer-dark-theme",
+  g_object_bind_property (vis->settings, "gtk-application-prefer-dark-theme",
                           vis->dark_switch, "active",
                           G_BINDING_BIDIRECTIONAL | G_BINDING_SYNC_CREATE);
 
@@ -658,6 +744,7 @@ init_icons (GtkInspectorVisual *vis)
   GList *list, *l;
   int i;
   GtkStringList *names;
+  const char * const *dirs;
 
   t = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
 
@@ -668,6 +755,14 @@ init_icons (GtkInspectorVisual *vis)
   path = g_build_filename (g_get_user_data_dir (), "icons", NULL);
   fill_icons (path, t);
   g_free (path);
+
+  dirs = g_get_system_data_dirs ();
+  for (i = 0; dirs[i]; i++)
+    {
+      path = g_build_filename (dirs[i], "icons", NULL);
+      fill_icons (path, t);
+      g_free (path);
+    }
 
   list = NULL;
   g_hash_table_iter_init (&iter, t);
@@ -683,7 +778,7 @@ init_icons (GtkInspectorVisual *vis)
 
   gtk_drop_down_set_model (GTK_DROP_DOWN (vis->icon_combo), G_LIST_MODEL (names));
 
-  g_object_bind_property_full (gtk_settings_get_for_display (vis->display), "gtk-icon-theme-name",
+  g_object_bind_property_full (vis->settings, "gtk-icon-theme-name",
                                vis->icon_combo, "selected",
                                G_BINDING_BIDIRECTIONAL | G_BINDING_SYNC_CREATE,
                                theme_to_pos, pos_to_theme, names, (GDestroyNotify)g_object_unref);
@@ -723,6 +818,7 @@ init_cursors (GtkInspectorVisual *vis)
   GList *list, *l;
   GtkStringList *names;
   int i;
+  const char * const *dirs;
 
   t = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
 
@@ -733,6 +829,14 @@ init_cursors (GtkInspectorVisual *vis)
   path = g_build_filename (g_get_user_data_dir (), "icons", NULL);
   fill_cursors (path, t);
   g_free (path);
+
+  dirs = g_get_system_data_dirs ();
+  for (i = 0; dirs[i]; i++)
+    {
+      path = g_build_filename (dirs[i], "icons", NULL);
+      fill_cursors (path, t);
+      g_free (path);
+    }
 
   list = NULL;
   g_hash_table_iter_init (&iter, t);
@@ -748,7 +852,7 @@ init_cursors (GtkInspectorVisual *vis)
 
   gtk_drop_down_set_model (GTK_DROP_DOWN (vis->cursor_combo), G_LIST_MODEL (names));
 
-  g_object_bind_property_full (gtk_settings_get_for_display (vis->display), "gtk-cursor-theme-name",
+  g_object_bind_property_full (vis->settings, "gtk-cursor-theme-name",
                                vis->cursor_combo, "selected",
                                G_BINDING_BIDIRECTIONAL | G_BINDING_SYNC_CREATE,
                                theme_to_pos, pos_to_theme, names, (GDestroyNotify)g_object_unref);
@@ -760,7 +864,7 @@ cursor_size_changed (GtkAdjustment *adjustment, GtkInspectorVisual *vis)
   int size;
 
   size = gtk_adjustment_get_value (adjustment);
-  g_object_set (gtk_settings_get_for_display (vis->display), "gtk-cursor-theme-size", size, NULL);
+  g_object_set (vis->settings, "gtk-cursor-theme-size", size, NULL);
 }
 
 static void
@@ -768,22 +872,58 @@ init_cursor_size (GtkInspectorVisual *vis)
 {
   int size;
 
-  g_object_get (gtk_settings_get_for_display (vis->display), "gtk-cursor-theme-size", &size, NULL);
+  g_object_get (vis->settings, "gtk-cursor-theme-size", &size, NULL);
   if (size == 0)
     size = 32;
 
-  gtk_adjustment_set_value (vis->scale_adjustment, (double)size);
+  gtk_adjustment_set_value (vis->cursor_size_adjustment, (double)size);
   g_signal_connect (vis->cursor_size_adjustment, "value-changed",
                     G_CALLBACK (cursor_size_changed), vis);
+}
+
+static gboolean
+name_to_desc (GBinding     *binding,
+              const GValue *from_value,
+              GValue       *to_value,
+              gpointer      user_data)
+{
+  const char *name;
+  PangoFontDescription *desc;
+
+  name = g_value_get_string (from_value);
+  desc = pango_font_description_from_string (name);
+
+  g_value_take_boxed (to_value, desc);
+
+  return TRUE;
+}
+
+static gboolean
+name_from_desc (GBinding     *binding,
+                const GValue *from_value,
+                GValue       *to_value,
+                gpointer      user_data)
+{
+  const char *name;
+  PangoFontDescription *desc;
+
+  desc = g_value_get_boxed (from_value);
+  name = pango_font_description_get_family (desc);
+
+  g_value_set_string (to_value, name);
+
+  return TRUE;
 }
 
 static void
 init_font (GtkInspectorVisual *vis)
 {
-  g_object_bind_property (gtk_settings_get_for_display (vis->display),
-                          "gtk-font-name",
-                          vis->font_button, "font",
-                          G_BINDING_BIDIRECTIONAL|G_BINDING_SYNC_CREATE);
+  g_object_bind_property_full (vis->settings, "gtk-font-name",
+                               vis->font_button, "font-desc",
+                               G_BINDING_BIDIRECTIONAL|G_BINDING_SYNC_CREATE,
+                               name_to_desc,
+                               name_from_desc,
+                               NULL, NULL);
 }
 
 static void
@@ -792,72 +932,31 @@ init_font_scale (GtkInspectorVisual *vis)
   double scale;
 
   scale = get_font_scale (vis);
-  update_font_scale (vis, scale, TRUE, TRUE);
+  update_font_scale (vis, scale, TRUE, TRUE, FALSE);
   g_signal_connect (vis->font_scale_adjustment, "value-changed",
                     G_CALLBACK (font_scale_adjustment_changed), vis);
   g_signal_connect (vis->font_scale_entry, "activate",
                     G_CALLBACK (font_scale_entry_activated), vis);
 }
 
-#if defined (GDK_WINDOWING_X11) || defined (GDK_WINDOWING_BROADWAY)
 static void
-scale_changed (GtkAdjustment *adjustment, GtkInspectorVisual *vis)
+font_rendering_changed (GtkDropDown        *combo,
+                        GParamSpec         *pspec,
+                        GtkInspectorVisual *vis)
 {
-  int scale;
-
-  scale = gtk_adjustment_get_value (adjustment);
-#if defined (GDK_WINDOWING_X11)
-  if (GDK_IS_X11_DISPLAY (vis->display))
-    gdk_x11_display_set_surface_scale (vis->display, scale);
-#endif
-#if defined (GDK_WINDOWING_BROADWAY)
-  if (GDK_IS_BROADWAY_DISPLAY (vis->display))
-    gdk_broadway_display_set_surface_scale (vis->display, scale);
-#endif
+  update_font_rendering (vis, gtk_drop_down_get_selected (combo));
 }
-#endif
 
 static void
-init_scale (GtkInspectorVisual *vis)
+init_font_rendering (GtkInspectorVisual *vis)
 {
-#if defined (GDK_WINDOWING_X11)
-  if (GDK_IS_X11_DISPLAY (vis->display))
-    {
-      double scale;
-
-      scale = gdk_monitor_get_scale_factor (gdk_x11_display_get_primary_monitor (vis->display));
-      gtk_adjustment_set_value (vis->scale_adjustment, scale);
-      g_signal_connect (vis->scale_adjustment, "value-changed",
-                        G_CALLBACK (scale_changed), vis);
-    }
-  else
-#endif
-#if defined (GDK_WINDOWING_BROADWAY)
-  if (GDK_IS_BROADWAY_DISPLAY (vis->display))
-    {
-      int scale;
-
-      scale = gdk_broadway_display_get_surface_scale (vis->display);
-      gtk_adjustment_set_value (vis->scale_adjustment, scale);
-      g_signal_connect (vis->scale_adjustment, "value-changed",
-                        G_CALLBACK (scale_changed), vis);
-    }
-  else
-#endif
-    {
-      GtkWidget *row;
-
-      gtk_adjustment_set_value (vis->scale_adjustment, 1);
-      gtk_widget_set_sensitive (vis->hidpi_spin, FALSE);
-      row = gtk_widget_get_ancestor (vis->hidpi_spin, GTK_TYPE_LIST_BOX_ROW);
-      gtk_widget_set_tooltip_text (row, _("Backend does not support window scaling"));
-    }
+  gtk_drop_down_set_selected (GTK_DROP_DOWN (vis->font_rendering_combo), get_font_rendering (vis));
 }
 
 static void
 init_animation (GtkInspectorVisual *vis)
 {
-  g_object_bind_property (gtk_settings_get_for_display (vis->display), "gtk-enable-animations",
+  g_object_bind_property (vis->settings, "gtk-enable-animations",
                           vis->animation_switch, "active",
                           G_BINDING_BIDIRECTIONAL|G_BINDING_SYNC_CREATE);
 }
@@ -918,29 +1017,6 @@ init_slowdown (GtkInspectorVisual *vis)
                     G_CALLBACK (slowdown_entry_activated), vis);
 }
 
-static void
-update_touchscreen (GtkSwitch *sw)
-{
-  GtkDebugFlags flags;
-
-  flags = gtk_get_debug_flags ();
-
-  if (gtk_switch_get_active (sw))
-    flags |= GTK_DEBUG_TOUCHSCREEN;
-  else
-    flags &= ~GTK_DEBUG_TOUCHSCREEN;
-
-  gtk_set_debug_flags (flags);
-}
-
-static void
-init_touchscreen (GtkInspectorVisual *vis)
-{
-  gtk_switch_set_active (GTK_SWITCH (vis->touchscreen_switch), (gtk_get_debug_flags () & GTK_DEBUG_TOUCHSCREEN) != 0);
-  g_signal_connect (vis->touchscreen_switch, "notify::active",
-                    G_CALLBACK (update_touchscreen), NULL);
-}
-
 static gboolean
 keynav_failed (GtkWidget *widget, GtkDirectionType direction, GtkInspectorVisual *vis)
 {
@@ -949,15 +1025,9 @@ keynav_failed (GtkWidget *widget, GtkDirectionType direction, GtkInspectorVisual
   if (direction == GTK_DIR_DOWN &&
       widget == vis->visual_box)
     next = vis->debug_box;
-  else if (direction == GTK_DIR_DOWN &&
-      widget == vis->debug_box)
-    next = vis->misc_box;
   else if (direction == GTK_DIR_UP &&
            widget == vis->debug_box)
     next = vis->visual_box;
-  else if (direction == GTK_DIR_UP &&
-           widget == vis->misc_box)
-    next = vis->debug_box;
   else
     next = NULL;
 
@@ -995,9 +1065,9 @@ row_activated (GtkListBox         *box,
       GtkSwitch *sw = GTK_SWITCH (vis->updates_switch);
       gtk_switch_set_active (sw, !gtk_switch_get_active (sw));
     }
-  else if (gtk_widget_is_ancestor (vis->fallback_switch, GTK_WIDGET (row)))
+  else if (gtk_widget_is_ancestor (vis->cairo_switch, GTK_WIDGET (row)))
     {
-      GtkSwitch *sw = GTK_SWITCH (vis->fallback_switch);
+      GtkSwitch *sw = GTK_SWITCH (vis->cairo_switch);
       gtk_switch_set_active (sw, !gtk_switch_get_active (sw));
     }
   else if (gtk_widget_is_ancestor (vis->baselines_switch, GTK_WIDGET (row)))
@@ -1015,9 +1085,14 @@ row_activated (GtkListBox         *box,
       GtkSwitch *sw = GTK_SWITCH (vis->focus_switch);
       gtk_switch_set_active (sw, !gtk_switch_get_active (sw));
     }
-  else if (gtk_widget_is_ancestor (vis->touchscreen_switch, GTK_WIDGET (row)))
+  else if (gtk_widget_is_ancestor (vis->a11y_switch, GTK_WIDGET (row)))
     {
-      GtkSwitch *sw = GTK_SWITCH (vis->touchscreen_switch);
+      GtkSwitch *sw = GTK_SWITCH (vis->a11y_switch);
+      gtk_switch_set_active (sw, !gtk_switch_get_active (sw));
+    }
+  else if (gtk_widget_is_ancestor (vis->subsurface_switch, GTK_WIDGET (row)))
+    {
+      GtkSwitch *sw = GTK_SWITCH (vis->subsurface_switch);
       gtk_switch_set_active (sw, !gtk_switch_get_active (sw));
     }
 }
@@ -1052,10 +1127,8 @@ gtk_inspector_visual_constructed (GObject *object)
 
   g_signal_connect (vis->visual_box, "keynav-failed", G_CALLBACK (keynav_failed), vis);
   g_signal_connect (vis->debug_box, "keynav-failed", G_CALLBACK (keynav_failed), vis);
-  g_signal_connect (vis->misc_box, "keynav-failed", G_CALLBACK (keynav_failed), vis);
   g_signal_connect (vis->visual_box, "row-activated", G_CALLBACK (row_activated), vis);
   g_signal_connect (vis->debug_box, "row-activated", G_CALLBACK (row_activated), vis);
-  g_signal_connect (vis->misc_box, "row-activated", G_CALLBACK (row_activated), vis);
 }
 
 static void
@@ -1083,6 +1156,11 @@ gtk_inspector_visual_unroot (GtkWidget *widget)
     {
       gtk_inspector_window_remove_overlay (iw, vis->focus_overlay);
       vis->focus_overlay = NULL;
+    }
+  if (vis->a11y_overlay)
+    {
+      gtk_inspector_window_remove_overlay (iw, vis->a11y_overlay);
+      vis->a11y_overlay = NULL;
     }
 
   GTK_WIDGET_CLASS (gtk_inspector_visual_parent_class)->unroot (widget);
@@ -1119,42 +1197,45 @@ gtk_inspector_visual_class_init (GtkInspectorVisualClass *klass)
   gtk_widget_class_bind_template_child (widget_class, GtkInspectorVisual, cursor_size_spin);
   gtk_widget_class_bind_template_child (widget_class, GtkInspectorVisual, cursor_size_adjustment);
   gtk_widget_class_bind_template_child (widget_class, GtkInspectorVisual, icon_combo);
-  gtk_widget_class_bind_template_child (widget_class, GtkInspectorVisual, hidpi_spin);
-  gtk_widget_class_bind_template_child (widget_class, GtkInspectorVisual, scale_adjustment);
   gtk_widget_class_bind_template_child (widget_class, GtkInspectorVisual, animation_switch);
   gtk_widget_class_bind_template_child (widget_class, GtkInspectorVisual, slowdown_adjustment);
   gtk_widget_class_bind_template_child (widget_class, GtkInspectorVisual, slowdown_entry);
-  gtk_widget_class_bind_template_child (widget_class, GtkInspectorVisual, touchscreen_switch);
   gtk_widget_class_bind_template_child (widget_class, GtkInspectorVisual, visual_box);
+  gtk_widget_class_bind_template_child (widget_class, GtkInspectorVisual, font_rendering_combo);
   gtk_widget_class_bind_template_child (widget_class, GtkInspectorVisual, debug_box);
   gtk_widget_class_bind_template_child (widget_class, GtkInspectorVisual, font_button);
-  gtk_widget_class_bind_template_child (widget_class, GtkInspectorVisual, misc_box);
   gtk_widget_class_bind_template_child (widget_class, GtkInspectorVisual, font_scale_entry);
   gtk_widget_class_bind_template_child (widget_class, GtkInspectorVisual, font_scale_adjustment);
   gtk_widget_class_bind_template_child (widget_class, GtkInspectorVisual, fps_switch);
   gtk_widget_class_bind_template_child (widget_class, GtkInspectorVisual, updates_switch);
-  gtk_widget_class_bind_template_child (widget_class, GtkInspectorVisual, fallback_switch);
+  gtk_widget_class_bind_template_child (widget_class, GtkInspectorVisual, cairo_switch);
   gtk_widget_class_bind_template_child (widget_class, GtkInspectorVisual, baselines_switch);
   gtk_widget_class_bind_template_child (widget_class, GtkInspectorVisual, layout_switch);
   gtk_widget_class_bind_template_child (widget_class, GtkInspectorVisual, focus_switch);
+  gtk_widget_class_bind_template_child (widget_class, GtkInspectorVisual, a11y_switch);
+  gtk_widget_class_bind_template_child (widget_class, GtkInspectorVisual, subsurface_switch);
 
   gtk_widget_class_bind_template_callback (widget_class, fps_activate);
   gtk_widget_class_bind_template_callback (widget_class, updates_activate);
-  gtk_widget_class_bind_template_callback (widget_class, fallback_activate);
+  gtk_widget_class_bind_template_callback (widget_class, cairo_activate);
   gtk_widget_class_bind_template_callback (widget_class, direction_changed);
+  gtk_widget_class_bind_template_callback (widget_class, font_rendering_changed);
   gtk_widget_class_bind_template_callback (widget_class, baselines_activate);
   gtk_widget_class_bind_template_callback (widget_class, layout_activate);
   gtk_widget_class_bind_template_callback (widget_class, focus_activate);
+  gtk_widget_class_bind_template_callback (widget_class, a11y_activate);
+  gtk_widget_class_bind_template_callback (widget_class, subsurface_activate);
   gtk_widget_class_bind_template_callback (widget_class, inspect_inspector);
 
   gtk_widget_class_set_layout_manager_type (widget_class, GTK_TYPE_BIN_LAYOUT);
 }
 
 void
-gtk_inspector_visual_set_display  (GtkInspectorVisual *vis,
-                                   GdkDisplay *display)
+gtk_inspector_visual_set_display (GtkInspectorVisual *vis,
+                                  GdkDisplay         *display)
 {
   vis->display = display;
+  vis->settings = gtk_settings_get_for_display (display);
 
   init_direction (vis);
   init_theme (vis);
@@ -1164,10 +1245,9 @@ gtk_inspector_visual_set_display  (GtkInspectorVisual *vis,
   init_cursor_size (vis);
   init_font (vis);
   init_font_scale (vis);
-  init_scale (vis);
+  init_font_rendering (vis);
   init_animation (vis);
   init_slowdown (vis);
-  init_touchscreen (vis);
   init_gl (vis);
 }
 

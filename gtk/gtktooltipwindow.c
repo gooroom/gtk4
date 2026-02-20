@@ -26,6 +26,7 @@
 
 #include "gtktooltipwindowprivate.h"
 
+#include "gtkbinlayout.h"
 #include "gtkbox.h"
 #include "gtkimage.h"
 #include "gtklabel.h"
@@ -181,7 +182,7 @@ mapped_changed (GdkSurface *surface,
                 GtkWidget  *widget)
 {
   if (!gdk_surface_get_mapped (surface))
-    gtk_widget_hide (widget);
+    gtk_widget_set_visible (widget, FALSE);
 }
 
 static gboolean
@@ -198,8 +199,7 @@ surface_event (GdkSurface *surface,
                GdkEvent   *event,
                GtkWidget  *widget)
 {
-  gtk_main_do_event (event);
-  return TRUE;
+  return gtk_main_do_event (event);
 }
 
 static void
@@ -240,8 +240,7 @@ gtk_tooltip_window_unrealize (GtkWidget *widget)
   g_signal_handlers_disconnect_by_func (window->surface, surface_render, widget);
   g_signal_handlers_disconnect_by_func (window->surface, surface_event, widget);
   gdk_surface_set_widget (window->surface, NULL);
-  gdk_surface_destroy (window->surface);
-  g_clear_object (&window->surface);
+  g_clear_pointer (&window->surface, gdk_surface_destroy);
 }
 
 
@@ -258,7 +257,7 @@ surface_transform_changed_cb (GtkWidget               *widget,
                               const graphene_matrix_t *transform,
                               gpointer                 user_data)
 {
-  GtkTooltipWindow *window = GTK_TOOLTIP_WINDOW (widget);
+  GtkTooltipWindow *window = GTK_TOOLTIP_WINDOW (user_data);
 
   gtk_tooltip_window_relayout (window);
 
@@ -307,36 +306,6 @@ gtk_tooltip_window_unmap (GtkWidget *widget)
 }
 
 static void
-gtk_tooltip_window_measure (GtkWidget      *widget,
-                            GtkOrientation  orientation,
-                            int             for_size,
-                            int            *minimum,
-                            int            *natural,
-                            int            *minimum_baseline,
-                            int            *natural_baseline)
-{
-  GtkTooltipWindow *window = GTK_TOOLTIP_WINDOW (widget);
-
-  if (window->box)
-    gtk_widget_measure (window->box,
-                        orientation, for_size,
-                        minimum, natural,
-                        minimum_baseline, natural_baseline);
-}
-
-static void
-gtk_tooltip_window_size_allocate (GtkWidget *widget,
-                                  int        width,
-                                  int        height,
-                                  int        baseline)
-{
-  GtkTooltipWindow *window = GTK_TOOLTIP_WINDOW (widget);
-
-  if (window->box)
-    gtk_widget_allocate (window->box, width, height, baseline, NULL);
-}
-
-static void
 gtk_tooltip_window_show (GtkWidget *widget)
 {
   _gtk_widget_set_visible_flag (widget, TRUE);
@@ -376,12 +345,11 @@ gtk_tooltip_window_class_init (GtkTooltipWindowClass *klass)
   widget_class->unrealize = gtk_tooltip_window_unrealize;
   widget_class->map = gtk_tooltip_window_map;
   widget_class->unmap = gtk_tooltip_window_unmap;
-  widget_class->measure = gtk_tooltip_window_measure;
-  widget_class->size_allocate = gtk_tooltip_window_size_allocate;
   widget_class->show = gtk_tooltip_window_show;
   widget_class->hide = gtk_tooltip_window_hide;
 
   gtk_widget_class_set_css_name (widget_class, I_("tooltip"));
+  gtk_widget_class_set_layout_manager_type (widget_class, GTK_TYPE_BIN_LAYOUT);
   gtk_widget_class_set_template_from_resource (widget_class, "/org/gtk/libgtk/ui/gtktooltipwindow.ui");
 
   gtk_widget_class_bind_template_child (widget_class, GtkTooltipWindow, box);
@@ -401,41 +369,14 @@ gtk_tooltip_window_new (void)
   return g_object_new (GTK_TYPE_TOOLTIP_WINDOW, NULL);
 }
 
-static void
-update_label_width (GtkLabel *label)
-{
-  const char *text;
-
-  text = gtk_label_get_text (label);
-  if (strchr (text, '\n'))
-    {
-      gtk_label_set_wrap (label, FALSE);
-    }
-  else
-    {
-      int len;
-
-      len = g_utf8_strlen (text, -1);
-
-      gtk_label_set_max_width_chars (label, MIN (len, 50));
-      gtk_label_set_wrap (label, TRUE);
-    }
-}
-
 void
 gtk_tooltip_window_set_label_markup (GtkTooltipWindow *window,
                                      const char       *markup)
 {
   if (markup != NULL)
-    {
-      gtk_label_set_markup (GTK_LABEL (window->label), markup);
-      update_label_width (GTK_LABEL (window->label));
-      gtk_widget_show (window->label);
-    }
-  else
-    {
-      gtk_widget_hide (window->label);
-    }
+    gtk_label_set_markup (GTK_LABEL (window->label), markup);
+
+  gtk_widget_set_visible (window->label, markup != NULL);
 }
 
 void
@@ -443,15 +384,9 @@ gtk_tooltip_window_set_label_text (GtkTooltipWindow *window,
                                    const char       *text)
 {
   if (text != NULL)
-    {
-      gtk_label_set_text (GTK_LABEL (window->label), text);
-      update_label_width (GTK_LABEL (window->label));
-      gtk_widget_show (window->label);
-    }
-  else
-    {
-      gtk_widget_hide (window->label);
-    }
+    gtk_label_set_text (GTK_LABEL (window->label), text);
+
+  gtk_widget_set_visible (window->label, text != NULL);
 }
 
 void
@@ -459,44 +394,27 @@ gtk_tooltip_window_set_image_icon (GtkTooltipWindow *window,
                                    GdkPaintable     *paintable)
 {
   if (paintable != NULL)
-    {
-      gtk_image_set_from_paintable (GTK_IMAGE (window->image), paintable);
-      gtk_widget_show (window->image);
-    }
-  else
-    {
-      gtk_widget_hide (window->image);
-    }
+    gtk_image_set_from_paintable (GTK_IMAGE (window->image), paintable);
+
+  gtk_widget_set_visible (window->image, paintable != NULL);
 }
 
 void
 gtk_tooltip_window_set_image_icon_from_name (GtkTooltipWindow *window,
                                              const char       *icon_name)
 {
+  gtk_widget_set_visible (window->image, icon_name != NULL);
   if (icon_name)
-    {
-      gtk_image_set_from_icon_name (GTK_IMAGE (window->image), icon_name);
-      gtk_widget_show (window->image);
-    }
-  else
-    {
-      gtk_widget_hide (window->image);
-    }
+    gtk_image_set_from_icon_name (GTK_IMAGE (window->image), icon_name);
 }
 
 void
 gtk_tooltip_window_set_image_icon_from_gicon (GtkTooltipWindow *window,
                                               GIcon            *gicon)
 {
+  gtk_widget_set_visible (window->image, gicon != NULL);
   if (gicon != NULL)
-    {
-      gtk_image_set_from_gicon (GTK_IMAGE (window->image), gicon);
-      gtk_widget_show (window->image);
-    }
-  else
-    {
-      gtk_widget_hide (window->image);
-    }
+    gtk_image_set_from_gicon (GTK_IMAGE (window->image), gicon);
 }
 
 void
@@ -525,9 +443,9 @@ gtk_tooltip_window_set_custom_widget (GtkTooltipWindow *window,
       window->custom_widget = g_object_ref (custom_widget);
 
       gtk_box_append (GTK_BOX (window->box), custom_widget);
-      gtk_widget_show (custom_widget);
-      gtk_widget_hide (window->image);
-      gtk_widget_hide (window->label);
+      gtk_widget_set_visible (custom_widget, TRUE);
+      gtk_widget_set_visible (window->image, FALSE);
+      gtk_widget_set_visible (window->label, FALSE);
     }
 }
 

@@ -22,8 +22,7 @@
  * GTK+ at ftp://ftp.gtk.org/pub/gtk/.
  */
 
-#ifndef __GTK_SNAPSHOT_H__
-#define __GTK_SNAPSHOT_H__
+#pragma once
 
 
 #if !defined (__GTK_H_INSIDE__) && !defined (GTK_COMPILATION)
@@ -88,6 +87,14 @@ void            gtk_snapshot_push_clip                  (GtkSnapshot            
 GDK_AVAILABLE_IN_ALL
 void            gtk_snapshot_push_rounded_clip          (GtkSnapshot            *snapshot,
                                                          const GskRoundedRect   *bounds);
+GDK_AVAILABLE_IN_4_14
+void            gtk_snapshot_push_fill                  (GtkSnapshot            *snapshot,
+                                                         GskPath                *path,
+                                                         GskFillRule             fill_rule);
+GDK_AVAILABLE_IN_4_14
+void            gtk_snapshot_push_stroke                (GtkSnapshot            *snapshot,
+                                                         GskPath                *path,
+                                                         const GskStroke        *stroke);
 GDK_AVAILABLE_IN_ALL
 void            gtk_snapshot_push_shadow                (GtkSnapshot            *snapshot,
                                                          const GskShadow        *shadow,
@@ -95,16 +102,22 @@ void            gtk_snapshot_push_shadow                (GtkSnapshot            
 GDK_AVAILABLE_IN_ALL
 void            gtk_snapshot_push_blend                 (GtkSnapshot            *snapshot,
                                                          GskBlendMode            blend_mode);
+GDK_AVAILABLE_IN_4_10
+void            gtk_snapshot_push_mask                  (GtkSnapshot            *snapshot,
+                                                         GskMaskMode             mask_mode);
+
 GDK_AVAILABLE_IN_ALL
 void            gtk_snapshot_push_cross_fade            (GtkSnapshot            *snapshot,
                                                          double                  progress);
-GDK_AVAILABLE_IN_ALL
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+GDK_DEPRECATED_IN_4_16_FOR(GtkGLArea)
 void            gtk_snapshot_push_gl_shader             (GtkSnapshot            *snapshot,
                                                          GskGLShader            *shader,
                                                          const graphene_rect_t  *bounds,
                                                          GBytes                 *take_args);
-GDK_AVAILABLE_IN_ALL
+GDK_DEPRECATED_IN_4_16_FOR(GtkGLArea)
 void           gtk_snapshot_gl_shader_pop_texture       (GtkSnapshot            *snapshot);
+G_GNUC_END_IGNORE_DEPRECATIONS
 GDK_AVAILABLE_IN_ALL
 void            gtk_snapshot_pop                        (GtkSnapshot            *snapshot);
 GDK_AVAILABLE_IN_ALL
@@ -151,6 +164,11 @@ cairo_t *       gtk_snapshot_append_cairo               (GtkSnapshot            
 GDK_AVAILABLE_IN_ALL
 void            gtk_snapshot_append_texture             (GtkSnapshot            *snapshot,
                                                          GdkTexture             *texture,
+                                                         const graphene_rect_t  *bounds);
+GDK_AVAILABLE_IN_4_10
+void            gtk_snapshot_append_scaled_texture      (GtkSnapshot            *snapshot,
+                                                         GdkTexture             *texture,
+                                                         GskScalingFilter        filter,
                                                          const graphene_rect_t  *bounds);
 GDK_AVAILABLE_IN_ALL
 void            gtk_snapshot_append_color               (GtkSnapshot            *snapshot,
@@ -224,44 +242,16 @@ void            gtk_snapshot_append_layout              (GtkSnapshot            
                                                          PangoLayout            *layout,
                                                          const GdkRGBA          *color);
 
-
-GDK_AVAILABLE_IN_ALL
-void            gtk_snapshot_render_background          (GtkSnapshot            *snapshot,
-                                                         GtkStyleContext        *context,
-                                                         double                  x,
-                                                         double                  y,
-                                                         double                  width,
-                                                         double                  height);
-GDK_AVAILABLE_IN_ALL
-void            gtk_snapshot_render_frame               (GtkSnapshot            *snapshot,
-                                                         GtkStyleContext        *context,
-                                                         double                  x,
-                                                         double                  y,
-                                                         double                  width,
-                                                         double                  height);
-GDK_AVAILABLE_IN_ALL
-void            gtk_snapshot_render_focus               (GtkSnapshot            *snapshot,
-                                                         GtkStyleContext        *context,
-                                                         double                  x,
-                                                         double                  y,
-                                                         double                  width,
-                                                         double                  height);
-GDK_AVAILABLE_IN_ALL
-void            gtk_snapshot_render_layout              (GtkSnapshot            *snapshot,
-                                                         GtkStyleContext        *context,
-                                                         double                  x,
-                                                         double                  y,
-                                                         PangoLayout            *layout);
-GDK_AVAILABLE_IN_ALL /* in gtkstylecontext.c */
-void            gtk_snapshot_render_insertion_cursor    (GtkSnapshot            *snapshot,
-                                                         GtkStyleContext        *context,
-                                                         double                  x,
-                                                         double                  y,
-                                                         PangoLayout            *layout,
-                                                         int                     index,
-                                                         PangoDirection          direction);
-
+GDK_AVAILABLE_IN_4_14
+void            gtk_snapshot_append_fill                (GtkSnapshot            *snapshot,
+                                                         GskPath                *path,
+                                                         GskFillRule             fill_rule,
+                                                         const GdkRGBA          *color);
+GDK_AVAILABLE_IN_4_14
+void            gtk_snapshot_append_stroke              (GtkSnapshot            *snapshot,
+                                                         GskPath                *path,
+                                                         const GskStroke        *stroke,
+                                                         const GdkRGBA          *color);
 
 G_END_DECLS
 
-#endif /* __GTK_SNAPSHOT_H__ */

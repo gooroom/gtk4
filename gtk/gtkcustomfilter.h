@@ -17,8 +17,7 @@
  * Authors: Benjamin Otte <otte@gnome.org>
  */
 
-#ifndef __GTK_CUSTOM_FILTER_H__
-#define __GTK_CUSTOM_FILTER_H__
+#pragma once
 
 #if !defined (__GTK_H_INSIDE__) && !defined (GTK_COMPILATION)
 #error "Only <gtk/gtk.h> can be included directly."
@@ -30,15 +29,15 @@ G_BEGIN_DECLS
 
 /**
  * GtkCustomFilterFunc:
- * @item: (type GObject): The item to be matched
+ * @item: (type GObject): the item to be matched
  * @user_data: user data
  *
  * User function that is called to determine if the @item should be matched.
  *
- * If the filter matches the item, this function must return %TRUE. If the
- * item should be filtered out, %FALSE must be returned.
+ * If the filter matches the item, this function must return true.
+ * If the item should be filtered out, false must be returned.
  *
- * Returns: %TRUE to keep the item around
+ * Returns: true to keep the item around
  */
 typedef gboolean (* GtkCustomFilterFunc) (gpointer item, gpointer user_data);
 
@@ -58,4 +57,3 @@ void                    gtk_custom_filter_set_filter_func       (GtkCustomFilter
 
 G_END_DECLS
 
-#endif /* __GTK_CUSTOM_FILTER_H__ */

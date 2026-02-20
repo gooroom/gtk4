@@ -18,17 +18,13 @@
  * License along with this library. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef __GDK_CAIRO_CONTEXT__
-#define __GDK_CAIRO_CONTEXT__
+#pragma once
 
 #if !defined (__GDK_H_INSIDE__) && !defined (GTK_COMPILATION)
 #error "Only <gdk/gdk.h> can be included directly."
 #endif
 
-#include <gdk/gdkversionmacros.h>
 #include <gdk/gdktypes.h>
-
-#include <cairo.h>
 
 G_BEGIN_DECLS
 
@@ -41,9 +37,8 @@ G_BEGIN_DECLS
 GDK_AVAILABLE_IN_ALL
 GType                   gdk_cairo_context_get_type                      (void) G_GNUC_CONST;
 
-GDK_AVAILABLE_IN_ALL
+GDK_DEPRECATED_IN_4_18_FOR(gsk_cairo_node_get_draw_context)
 cairo_t *               gdk_cairo_context_cairo_create                  (GdkCairoContext        *self);
 
 G_END_DECLS
 
-#endif /* __GDK_CAIRO_CONTEXT__ */

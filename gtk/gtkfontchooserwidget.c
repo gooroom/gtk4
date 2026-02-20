@@ -21,8 +21,9 @@
 #include <glib/gprintf.h>
 #include <string.h>
 
-#include "gtkfontchooserwidget.h"
+#include "deprecated/gtkfontchooserwidget.h"
 #include "gtkfontchooserwidgetprivate.h"
+#include "gtkfontfilterprivate.h"
 
 #include "gtkadjustment.h"
 #include "gtkbuildable.h"
@@ -34,7 +35,7 @@
 #include "gtkfilter.h"
 #include "gtkframe.h"
 #include "gtkgrid.h"
-#include "gtkfontchooser.h"
+#include "deprecated/gtkfontchooser.h"
 #include "gtkfontchooserutils.h"
 #include <glib/gi18n-lib.h>
 #include "gtklabel.h"
@@ -48,7 +49,7 @@
 #include "gtktextview.h"
 #include "gtkwidgetprivate.h"
 #include "gtksettings.h"
-#include "gtkdialog.h"
+#include "deprecated/gtkdialog.h"
 #include "gtkgestureclick.h"
 #include "gtkeventcontrollerscroll.h"
 #include "gtkroot.h"
@@ -63,11 +64,14 @@
 #include "gtksortlistmodel.h"
 #include "gtkstringsorter.h"
 #include "gtkdropdown.h"
+#include "gtkmultifilter.h"
 
 #include <hb-ot.h>
 
 #include "language-names.h"
 #include "open-type-layout.h"
+
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
 
 /**
  * GtkFontChooserWidget:
@@ -89,6 +93,8 @@
  * # CSS nodes
  *
  * `GtkFontChooserWidget` has a single CSS node with name fontchooser.
+ *
+ * Deprecated: 4.10: Direct use of `GtkFontChooserWidget` is deprecated.
  */
 
 typedef struct _GtkFontChooserWidgetClass         GtkFontChooserWidgetClass;
@@ -103,9 +109,10 @@ struct _GtkFontChooserWidget
   GtkWidget    *family_face_list;
   GtkWidget    *list_stack;
   GtkSingleSelection *selection;
-  GtkCustomFilter      *custom_filter;
-  GtkCustomFilter      *user_filter;
-  GtkFilterListModel   *filter_model;
+  GtkCustomFilter    *custom_filter;
+  GtkFontFilter      *user_filter;
+  GtkCustomFilter    *multi_filter;
+  GtkFilterListModel *filter_model;
 
   GtkWidget       *preview;
   GtkWidget       *preview2;
@@ -124,15 +131,11 @@ struct _GtkFontChooserWidget
   GtkWidget       *axis_grid;
   GtkWidget       *feature_box;
 
-  GtkFrame          *language_button;
+  GtkCheckButton    *language_button;
   GtkFrame          *language_frame;
   GtkWidget         *language_list;
   GtkStringList     *languages;
   GHashTable        *language_table;
-
-  PangoLanguage     *filter_language;
-  gboolean           filter_by_language;
-  gboolean           filter_by_monospace;
 
   PangoFontMap         *font_map;
 
@@ -143,6 +146,8 @@ struct _GtkFontChooserWidget
   GtkFontFilterFunc filter_func;
   gpointer          filter_data;
   GDestroyNotify    filter_data_destroy;
+
+  GtkFilter *filter;
 
   guint last_fontconfig_timestamp;
 
@@ -340,77 +345,29 @@ output_cb (GtkSpinButton *spin,
   return TRUE;
 }
 
-static gboolean
-user_filter_cb (gpointer item,
-                gpointer data)
+static void
+update_filter_language (GtkFontChooserWidget *self)
 {
-  GtkFontChooserWidget *self = GTK_FONT_CHOOSER_WIDGET (data);
-  PangoFontFamily *family;
-  PangoFontFace *face;
+  gboolean should_filter_language;
 
-  if (PANGO_IS_FONT_FAMILY (item))
+  should_filter_language = gtk_check_button_get_active (self->language_button);
+  if (!should_filter_language)
     {
-      family = item;
-      face = pango_font_family_get_face (family, NULL);
+      _gtk_font_filter_set_language (self->user_filter, NULL);
     }
   else
     {
-      face = PANGO_FONT_FACE (item);
-      family = pango_font_face_get_family (face);
+      GtkSelectionModel *model;
+      gpointer obj;
+      PangoLanguage *language = NULL;
+
+      model = gtk_list_view_get_model (GTK_LIST_VIEW (self->language_list));
+      obj = gtk_single_selection_get_selected_item (GTK_SINGLE_SELECTION (model));
+      if (obj)
+        language = pango_language_from_string (gtk_string_object_get_string (obj));
+
+      _gtk_font_filter_set_language (self->user_filter, language);
     }
-
-  if (self->filter_by_monospace &&
-      !pango_font_family_is_monospace (family))
-    return FALSE;
-
-  if (self->filter_by_language &&
-      self->filter_language)
-    {
-      PangoFontDescription *desc;
-      PangoContext *context;
-      PangoFont *font;
-      gboolean ret;
-      PangoLanguage **langs;
-
-      desc = pango_font_face_describe (face);
-      pango_font_description_set_size (desc, 20);
-
-      context = gtk_widget_get_pango_context (GTK_WIDGET (self));
-      font = pango_context_load_font (context, desc);
-
-      ret = FALSE;
-
-      langs = pango_font_get_languages (font);
-      if (langs)
-        {
-          for (int i = 0; langs[i]; i++)
-            {
-              if (langs[i] == self->filter_language)
-                {
-                  ret = TRUE;
-                  break;
-                }
-            }
-        }
-
-      g_object_unref (font);
-      pango_font_description_free (desc);
-
-      return ret;
-    }
-
-  return TRUE;
-}
-
-static void
-monospace_check_changed (GtkCheckButton       *check,
-                         GParamSpec           *pspec,
-                         GtkFontChooserWidget *self)
-{
-  self->filter_by_monospace = gtk_check_button_get_active (check);
-  gtk_filter_changed (GTK_FILTER (self->user_filter),
-                      self->filter_by_monospace ? GTK_FILTER_CHANGE_MORE_STRICT
-                                                : GTK_FILTER_CHANGE_LESS_STRICT);
 }
 
 static void
@@ -418,10 +375,7 @@ language_check_changed (GtkCheckButton       *check,
                         GParamSpec           *pspec,
                         GtkFontChooserWidget *self)
 {
-  self->filter_by_language = gtk_check_button_get_active (check);
-  gtk_filter_changed (GTK_FILTER (self->user_filter),
-                      self->filter_by_language ? GTK_FILTER_CHANGE_MORE_STRICT
-                                               : GTK_FILTER_CHANGE_LESS_STRICT);
+  update_filter_language (self);
 }
 
 static void
@@ -543,6 +497,7 @@ maybe_update_preview_text (GtkFontChooserWidget *self,
 {
   PangoContext *context;
   PangoFont *font;
+  PangoLanguage *filter_lang;
   const char *sample;
   PangoLanguage **languages;
   GHashTable *langs = NULL;
@@ -556,9 +511,10 @@ maybe_update_preview_text (GtkFontChooserWidget *self,
   if (self->preview_text_set)
     return;
 
-  if (self->filter_by_language && self->filter_language)
+  filter_lang = _gtk_font_filter_get_language (self->user_filter);
+  if (filter_lang != NULL)
     {
-      sample = pango_language_get_sample_string (self->filter_language);
+      sample = pango_language_get_sample_string (filter_lang);
       gtk_font_chooser_widget_set_preview_text (self, sample);
       return;
     }
@@ -832,15 +788,23 @@ gtk_font_chooser_widget_unmap (GtkWidget *widget)
 static void
 gtk_font_chooser_widget_root (GtkWidget *widget)
 {
+  GtkFontChooserWidget *self = GTK_FONT_CHOOSER_WIDGET (widget);
+
   GTK_WIDGET_CLASS (gtk_font_chooser_widget_parent_class)->root (widget);
 
   g_signal_connect_swapped (gtk_widget_get_root (widget), "notify::focus-widget",
                             G_CALLBACK (update_key_capture), widget);
+  _gtk_font_filter_set_pango_context (self->user_filter,
+                                      gtk_widget_get_pango_context (widget));
 }
 
 static void
 gtk_font_chooser_widget_unroot (GtkWidget *widget)
 {
+  GtkFontChooserWidget *self = GTK_FONT_CHOOSER_WIDGET (widget);
+
+  _gtk_font_filter_set_pango_context (self->user_filter,
+                                      gtk_widget_get_pango_context (widget));
   g_signal_handlers_disconnect_by_func (gtk_widget_get_root (widget),
                                         update_key_capture, widget);
 
@@ -872,6 +836,7 @@ gtk_font_chooser_widget_class_init (GtkFontChooserWidgetClass *klass)
   GParamSpec *pspec;
 
   g_type_ensure (G_TYPE_THEMED_ICON);
+  g_type_ensure (GTK_TYPE_FONT_FILTER);
 
   widget_class->root = gtk_font_chooser_widget_root;
   widget_class->unroot = gtk_font_chooser_widget_unroot;
@@ -911,6 +876,7 @@ gtk_font_chooser_widget_class_init (GtkFontChooserWidgetClass *klass)
   gtk_widget_class_bind_template_child (widget_class, GtkFontChooserWidget, selection);
   gtk_widget_class_bind_template_child (widget_class, GtkFontChooserWidget, custom_filter);
   gtk_widget_class_bind_template_child (widget_class, GtkFontChooserWidget, user_filter);
+  gtk_widget_class_bind_template_child (widget_class, GtkFontChooserWidget, multi_filter);
   gtk_widget_class_bind_template_child (widget_class, GtkFontChooserWidget, preview);
   gtk_widget_class_bind_template_child (widget_class, GtkFontChooserWidget, preview2);
   gtk_widget_class_bind_template_child (widget_class, GtkFontChooserWidget, size_label);
@@ -936,7 +902,6 @@ gtk_font_chooser_widget_class_init (GtkFontChooserWidgetClass *klass)
   gtk_widget_class_bind_template_callback (widget_class, output_cb);
   gtk_widget_class_bind_template_callback (widget_class, selection_changed_cb);
   gtk_widget_class_bind_template_callback (widget_class, resize_by_scroll_cb);
-  gtk_widget_class_bind_template_callback (widget_class, monospace_check_changed);
   gtk_widget_class_bind_template_callback (widget_class, language_check_changed);
 
   gtk_widget_class_set_layout_manager_type (widget_class, GTK_TYPE_BIN_LAYOUT);
@@ -1085,7 +1050,7 @@ add_languages_from_font (GtkFontChooserWidget *self,
   pango_font_description_free (desc);
 }
 
-static gboolean
+static void
 gtk_font_chooser_widget_ensure_matching_selection (GtkFontChooserWidget *self);
 
 /* We incrementally populate our fontlist to prevent blocking
@@ -1126,13 +1091,15 @@ add_to_fontlist (GtkWidget     *widget,
 
   gtk_slice_list_model_set_size (model, n);
 
-  if (gtk_single_selection_get_selected (GTK_SINGLE_SELECTION (self->selection)) == GTK_INVALID_LIST_POSITION)
-    gtk_font_chooser_widget_ensure_matching_selection (self);
-
   if (n == G_MAXUINT)
-    return G_SOURCE_REMOVE;
-  else
-    return G_SOURCE_CONTINUE;
+    {
+      if (gtk_single_selection_get_selected (GTK_SINGLE_SELECTION (self->selection)) == GTK_INVALID_LIST_POSITION)
+        gtk_font_chooser_widget_ensure_matching_selection (self);
+
+      return G_SOURCE_REMOVE;
+    }
+
+  return G_SOURCE_CONTINUE;
 }
 
 static void
@@ -1203,17 +1170,7 @@ language_selection_changed (GtkSelectionModel    *model,
                             guint                 n_items,
                             GtkFontChooserWidget *self)
 {
-  gpointer obj;
-
-  obj = gtk_single_selection_get_selected_item (GTK_SINGLE_SELECTION (model));
-
-  if (obj)
-    self->filter_language = pango_language_from_string (gtk_string_object_get_string (obj));
-  else
-    self->filter_language = NULL;
-
-  if (self->filter_by_language)
-    gtk_filter_changed (GTK_FILTER (self->user_filter), GTK_FILTER_CHANGE_DIFFERENT);
+  update_filter_language (self);
 }
 
 static gboolean
@@ -1284,8 +1241,6 @@ gtk_font_chooser_widget_init (GtkFontChooserWidget *self)
 
   gtk_font_chooser_widget_take_font_desc (self, NULL);
 
-  gtk_custom_filter_set_filter_func (self->user_filter, user_filter_cb, self, NULL);
-
   setup_language_list (self);
 }
 
@@ -1295,6 +1250,8 @@ gtk_font_chooser_widget_init (GtkFontChooserWidget *self)
  * Creates a new `GtkFontChooserWidget`.
  *
  * Returns: a new `GtkFontChooserWidget`
+ *
+ * Deprecated: 4.10: Direct use of `GtkFontChooserWidget` is deprecated.
  */
 GtkWidget *
 gtk_font_chooser_widget_new (void)
@@ -1325,6 +1282,8 @@ gtk_font_chooser_widget_finalize (GObject *object)
 
   g_free (fontchooser->font_features);
 
+  g_clear_object (&fontchooser->filter);
+
   G_OBJECT_CLASS (gtk_font_chooser_widget_parent_class)->finalize (object);
 }
 
@@ -1335,7 +1294,7 @@ my_pango_font_family_equal (const char *familya,
   return g_ascii_strcasecmp (familya, familyb) == 0;
 }
 
-static gboolean
+static void
 gtk_font_chooser_widget_ensure_matching_selection (GtkFontChooserWidget *self)
 {
   const char *desc_family;
@@ -1345,7 +1304,7 @@ gtk_font_chooser_widget_ensure_matching_selection (GtkFontChooserWidget *self)
   if (desc_family == NULL)
     {
       gtk_single_selection_set_selected (self->selection, GTK_INVALID_LIST_POSITION);
-      return TRUE;
+      return;
     }
 
   n = g_list_model_get_n_items (G_LIST_MODEL (self->selection));
@@ -1386,11 +1345,9 @@ gtk_font_chooser_widget_ensure_matching_selection (GtkFontChooserWidget *self)
 
   if (i < n)
     {
-      gtk_single_selection_set_selected (self->selection, i);
-      return TRUE;
+      gtk_list_view_scroll_to (GTK_LIST_VIEW (self->family_face_list), i,
+                               GTK_LIST_SCROLL_SELECT | GTK_LIST_SCROLL_FOCUS, NULL);
     }
-
-  return FALSE;
 }
 
 static PangoFontFace *
@@ -1574,22 +1531,28 @@ add_axis (GtkFontChooserWidget  *fontchooser,
   axis->label = gtk_label_new (name);
 
   gtk_widget_set_halign (axis->label, GTK_ALIGN_START);
-  gtk_widget_set_valign (axis->label, GTK_ALIGN_BASELINE);
+  gtk_widget_set_valign (axis->label, GTK_ALIGN_BASELINE_FILL);
   gtk_grid_attach (GTK_GRID (fontchooser->axis_grid), axis->label, 0, row, 1, 1);
   axis->adjustment = gtk_adjustment_new ((double)value,
                                          (double)ax->min_value,
                                          (double)ax->max_value,
                                          1.0, 10.0, 0.0);
   axis->scale = gtk_scale_new (GTK_ORIENTATION_HORIZONTAL, axis->adjustment);
+  gtk_accessible_update_relation (GTK_ACCESSIBLE (axis->scale),
+                                  GTK_ACCESSIBLE_RELATION_LABELLED_BY, axis->label, NULL,
+                                  -1);
   gtk_scale_add_mark (GTK_SCALE (axis->scale), (double)ax->default_value, GTK_POS_TOP, NULL);
-  gtk_widget_set_valign (axis->scale, GTK_ALIGN_BASELINE);
+  gtk_widget_set_valign (axis->scale, GTK_ALIGN_BASELINE_FILL);
   gtk_widget_set_hexpand (axis->scale, TRUE);
   gtk_widget_set_size_request (axis->scale, 100, -1);
   gtk_scale_set_draw_value (GTK_SCALE (axis->scale), FALSE);
   gtk_grid_attach (GTK_GRID (fontchooser->axis_grid), axis->scale, 1, row, 1, 1);
   axis->spin = gtk_spin_button_new (axis->adjustment, 0, 0);
+  gtk_accessible_update_relation (GTK_ACCESSIBLE (axis->spin),
+                                  GTK_ACCESSIBLE_RELATION_LABELLED_BY, axis->label, NULL,
+                                  -1);
   g_signal_connect (axis->spin, "output", G_CALLBACK (output_cb), fontchooser);
-  gtk_widget_set_valign (axis->spin, GTK_ALIGN_BASELINE);
+  gtk_widget_set_valign (axis->spin, GTK_ALIGN_BASELINE_FILL);
   gtk_grid_attach (GTK_GRID (fontchooser->axis_grid), axis->spin, 2, row, 1, 1);
 
   g_hash_table_add (fontchooser->axes, axis);
@@ -1598,9 +1561,9 @@ add_axis (GtkFontChooserWidget  *fontchooser,
   g_signal_connect (axis->adjustment, "value-changed", G_CALLBACK (adjustment_changed), axis);
   if (is_named_instance (hb_font) || !should_show_axis (ax))
     {
-      gtk_widget_hide (axis->label);
-      gtk_widget_hide (axis->scale);
-      gtk_widget_hide (axis->spin);
+      gtk_widget_set_visible (axis->label, FALSE);
+      gtk_widget_set_visible (axis->scale, FALSE);
+      gtk_widget_set_visible (axis->spin, FALSE);
 
       return FALSE;
     }
@@ -1870,9 +1833,7 @@ find_affected_text (GtkFontChooserWidget *fontchooser,
 
   hb_ot_layout_table_find_script (hb_face, HB_OT_TAG_GSUB, script_tag, &script_index);
 
-  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
-  hb_ot_layout_script_find_language (hb_face, HB_OT_TAG_GSUB, script_index, lang_tag, &lang_index);
-  G_GNUC_END_IGNORE_DEPRECATIONS
+  hb_ot_layout_script_select_language (hb_face, HB_OT_TAG_GSUB, script_index, 1, &lang_tag, &lang_index);
 
   if (hb_ot_layout_language_find_feature (hb_face,
                                           HB_OT_TAG_GSUB,
@@ -2013,9 +1974,7 @@ update_feature_label (GtkFontChooserWidget *fontchooser,
 
   hb_ot_layout_table_find_script (hb_face, HB_OT_TAG_GSUB, script_tag, &script_index);
 
-  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
-  hb_ot_layout_script_find_language (hb_face, HB_OT_TAG_GSUB, script_index, lang_tag, &lang_index);
-  G_GNUC_END_IGNORE_DEPRECATIONS
+  hb_ot_layout_script_select_language (hb_face, HB_OT_TAG_GSUB, script_index, 1, &lang_tag, &lang_index);
 
   if (hb_ot_layout_language_find_feature (hb_face, HB_OT_TAG_GSUB, script_index, lang_index, item->tag, &feature_index))
     {
@@ -2135,7 +2094,7 @@ update_feature_example (GtkFontChooserWidget *fontchooser,
   const char *number_spacing[] = { "xxns", "pnum", "tnum", NULL };
   const char *fraction[] = { "xxnf", "frac", "afrc", NULL };
   const char *char_variants[] = {
-    "zero", "nalt",
+    "zero", "sinf", "nalt",
     "swsh", "cswh", "calt", "falt", "hist", "salt", "jalt", "titl", "rand",
     "ss01", "ss02", "ss03", "ss04", "ss05", "ss06", "ss07", "ss08", "ss09", "ss10",
     "ss11", "ss12", "ss13", "ss14", "ss15", "ss16", "ss17", "ss18", "ss19", "ss20",
@@ -2190,6 +2149,8 @@ update_feature_example (GtkFontChooserWidget *fontchooser,
         input = g_strdup ("AaBbCc…");
       else if (strcmp (item->name, "zero") == 0)
         input = g_strdup ("0");
+      else if (strcmp (item->name, "sinf") == 0)
+        input = g_strdup ("H2O");
       else
         input = find_affected_text (fontchooser, item->tag, hb_font, script_tag, lang_tag, 10);
 
@@ -2217,6 +2178,7 @@ update_feature_example (GtkFontChooserWidget *fontchooser,
           attr->start_index = 0;
           attr->end_index = strlen (input);
           pango_attr_list_insert (attrs, attr);
+          g_free (str);
           str = g_strconcat (item->name, " 1", NULL);
           attr = pango_attr_font_features_new (str);
           attr->start_index = strlen (input) + strlen (" → ");
@@ -2226,9 +2188,11 @@ update_feature_example (GtkFontChooserWidget *fontchooser,
           attr->start_index = strlen (input) + strlen (" → ");
           attr->end_index = attr->start_index + strlen (input);
           pango_attr_list_insert (attrs, attr);
+          g_free (str);
 
           gtk_label_set_text (GTK_LABEL (item->example), text);
           gtk_label_set_attributes (GTK_LABEL (item->example), attrs);
+          gtk_label_set_ellipsize (GTK_LABEL (item->example), PANGO_ELLIPSIZE_END);
 
           g_free (text);
           pango_attr_list_unref (attrs);
@@ -2336,7 +2300,7 @@ add_enum_group (GtkFontChooserWidget  *fontchooser,
                 const char           **tags,
                 unsigned int           n_tags)
 {
-  GtkWidget *label;
+  GtkWidget *label = NULL;
   GtkWidget *group;
   PangoAttrList *attrs;
   int i;
@@ -2424,6 +2388,9 @@ add_radio_group (GtkFontChooserWidget  *fontchooser,
   gtk_label_set_attributes (GTK_LABEL (label), attrs);
   pango_attr_list_unref (attrs);
   gtk_box_append (GTK_BOX (group), label);
+  gtk_accessible_update_relation (GTK_ACCESSIBLE (group),
+                                  GTK_ACCESSIBLE_RELATION_LABELLED_BY, label, NULL,
+                                  -1);
 
   for (i = 0; i < n_tags; i++)
     {
@@ -2477,8 +2444,9 @@ gtk_font_chooser_widget_populate_features (GtkFontChooserWidget *fontchooser)
   const char *number_case[] = { "xxnc", "lnum", "onum" };
   const char *number_spacing[] = { "xxns", "pnum", "tnum" };
   const char *fractions[] = { "xxnf", "frac", "afrc" };
+  const char *numeric_extras[] = { "zero", "sinf" };
   const char *style_variants[] = {
-    "zero", "cswh", "calt", "falt", "hist", "jalt", "titl", "rand",
+    "cswh", "calt", "falt", "hist", "jalt", "titl", "rand",
     "ss01", "ss02", "ss03", "ss04", "ss05", "ss06", "ss07", "ss08", "ss09", "ss10",
     "ss11", "ss12", "ss13", "ss14", "ss15", "ss16", "ss17", "ss18", "ss19", "ss20",
   };
@@ -2502,6 +2470,7 @@ gtk_font_chooser_widget_populate_features (GtkFontChooserWidget *fontchooser)
   add_check_group (fontchooser, _("Letter Case"), letter_case, G_N_ELEMENTS (letter_case));
   add_radio_group (fontchooser, _("Number Case"), number_case, G_N_ELEMENTS (number_case));
   add_radio_group (fontchooser, _("Number Spacing"), number_spacing, G_N_ELEMENTS (number_spacing));
+  add_check_group (fontchooser, _("Numeric Extras"), numeric_extras, G_N_ELEMENTS (numeric_extras));
   add_radio_group (fontchooser, _("Fractions"), fractions, G_N_ELEMENTS (fractions));
   add_check_group (fontchooser, _("Style Variations"), style_variants, G_N_ELEMENTS (style_variants));
   add_enum_group (fontchooser, NULL, style_variants2, G_N_ELEMENTS (style_variants2));
@@ -2528,15 +2497,15 @@ gtk_font_chooser_widget_update_font_features (GtkFontChooserWidget *fontchooser)
       FeatureItem *item = l->data;
       if (item->top)
         {
-          gtk_widget_hide (item->top);
-          gtk_widget_hide (gtk_widget_get_parent (item->top));
+          gtk_widget_set_visible (item->top, FALSE);
+          gtk_widget_set_visible (gtk_widget_get_parent (item->top), FALSE);
         }
       else
         {
-          gtk_widget_hide (gtk_widget_get_parent (item->feat));
-          gtk_widget_hide (item->feat);
-          gtk_widget_hide (gtk_widget_get_prev_sibling (item->feat));
-          gtk_widget_hide (item->example);
+          gtk_widget_set_visible (gtk_widget_get_parent (item->feat), FALSE);
+          gtk_widget_set_visible (item->feat, FALSE);
+          gtk_widget_set_visible (gtk_widget_get_prev_sibling (item->feat), FALSE);
+          gtk_widget_set_visible (item->example, FALSE);
         }
     }
 
@@ -2565,9 +2534,7 @@ gtk_font_chooser_widget_update_font_features (GtkFontChooserWidget *fontchooser)
         {
           hb_ot_layout_table_find_script (hb_face, table[i], script_tag, &script_index);
 
-          G_GNUC_BEGIN_IGNORE_DEPRECATIONS
-          hb_ot_layout_script_find_language (hb_face, table[i], script_index, lang_tag, &lang_index);
-          G_GNUC_END_IGNORE_DEPRECATIONS
+          hb_ot_layout_script_select_language (hb_face, table[i], script_index, 1, &lang_tag, &lang_index);
 
           feat = features + n_features;
           count = G_N_ELEMENTS (features) - n_features;
@@ -2599,15 +2566,15 @@ gtk_font_chooser_widget_update_font_features (GtkFontChooserWidget *fontchooser)
               has_feature = TRUE;
               if (item->top)
                 {
-                  gtk_widget_show (item->top);
-                  gtk_widget_show (gtk_widget_get_parent (item->top));
+                  gtk_widget_set_visible (item->top, TRUE);
+                  gtk_widget_set_visible (gtk_widget_get_parent (item->top), TRUE);
                 }
               else
                 {
-                  gtk_widget_show (gtk_widget_get_parent (item->feat));
-                  gtk_widget_show (item->feat);
-                  gtk_widget_show (gtk_widget_get_prev_sibling (item->feat));
-                  gtk_widget_show (item->example);
+                  gtk_widget_set_visible (gtk_widget_get_parent (item->feat), TRUE);
+                  gtk_widget_set_visible (item->feat, TRUE);
+                  gtk_widget_set_visible (gtk_widget_get_prev_sibling (item->feat), TRUE);
+                  gtk_widget_set_visible (item->example, TRUE);
                 }
 
               update_feature_label (fontchooser, item, hb_font, script_tag, lang_tag);
@@ -2618,8 +2585,8 @@ gtk_font_chooser_widget_update_font_features (GtkFontChooserWidget *fontchooser)
                   GtkWidget *def = GTK_WIDGET (g_object_get_data (G_OBJECT (item->feat), "default"));
                   if (def)
                     {
-                      gtk_widget_show (def);
-                      gtk_widget_show (gtk_widget_get_parent (def));
+                      gtk_widget_set_visible (def, TRUE);
+                      gtk_widget_set_visible (gtk_widget_get_parent (def), TRUE);
                       gtk_check_button_set_active (GTK_CHECK_BUTTON (def), TRUE);
                     }
                   else
@@ -2819,10 +2786,7 @@ gtk_font_chooser_widget_set_show_preview_entry (GtkFontChooserWidget *fontchoose
     {
       fontchooser->show_preview_entry = show_preview_entry;
 
-      if (show_preview_entry)
-        gtk_widget_show (fontchooser->preview);
-      else
-        gtk_widget_hide (fontchooser->preview);
+      gtk_widget_set_visible (fontchooser->preview, show_preview_entry);
 
       g_object_notify (G_OBJECT (fontchooser), "show-preview-entry");
     }
@@ -2913,29 +2877,21 @@ static void
 gtk_font_chooser_widget_set_level (GtkFontChooserWidget *fontchooser,
                                    GtkFontChooserLevel   level)
 {
+  gboolean show_size;
+
   if (fontchooser->level == level)
     return;
 
   fontchooser->level = level;
 
-  if ((level & GTK_FONT_CHOOSER_LEVEL_SIZE) != 0)
-    {
-      gtk_widget_show (fontchooser->size_label);
-      gtk_widget_show (fontchooser->size_slider);
-      gtk_widget_show (fontchooser->size_spin);
-      gtk_widget_show (fontchooser->size_label2);
-      gtk_widget_show (fontchooser->size_slider2);
-      gtk_widget_show (fontchooser->size_spin2);
-    }
-  else
-   {
-      gtk_widget_hide (fontchooser->size_label);
-      gtk_widget_hide (fontchooser->size_slider);
-      gtk_widget_hide (fontchooser->size_spin);
-      gtk_widget_hide (fontchooser->size_label2);
-      gtk_widget_hide (fontchooser->size_slider2);
-      gtk_widget_hide (fontchooser->size_spin2);
-   }
+  show_size = (level & GTK_FONT_CHOOSER_LEVEL_SIZE) != 0;
+
+  gtk_widget_set_visible (fontchooser->size_label, show_size);
+  gtk_widget_set_visible (fontchooser->size_slider, show_size);
+  gtk_widget_set_visible (fontchooser->size_spin, show_size);
+  gtk_widget_set_visible (fontchooser->size_label2, show_size);
+  gtk_widget_set_visible (fontchooser->size_slider2, show_size);
+  gtk_widget_set_visible (fontchooser->size_spin2, show_size);
 
   update_fontlist (fontchooser);
 
@@ -2981,4 +2937,15 @@ gtk_font_chooser_widget_get_tweak_action (GtkWidget *widget)
   GtkFontChooserWidget *fontchooser = GTK_FONT_CHOOSER_WIDGET (widget);
 
   return fontchooser->tweak_action;
+}
+
+void
+gtk_font_chooser_widget_set_filter (GtkFontChooserWidget *widget,
+                                    GtkFilter            *filter)
+{
+  if (widget->filter)
+    gtk_multi_filter_remove (GTK_MULTI_FILTER (widget->multi_filter), 3);
+  g_set_object (&widget->filter, filter);
+  if (widget->filter)
+    gtk_multi_filter_append (GTK_MULTI_FILTER (widget->multi_filter), g_object_ref (filter));
 }

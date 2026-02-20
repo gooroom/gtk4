@@ -21,8 +21,7 @@
 /**
  * GtkBuilder:
  *
- * A `GtkBuilder` reads XML descriptions of a user interface and
- * instantiates the described objects.
+ * Reads XML descriptions of a user interface and instantiates the described objects.
  *
  * To create a `GtkBuilder` from a user interface description, call
  * [ctor@Gtk.Builder.new_from_file], [ctor@Gtk.Builder.new_from_resource]
@@ -54,36 +53,61 @@
  * to make use of them. Non-widget objects need to be reffed with
  * g_object_ref() to keep them beyond the lifespan of the builder.
  *
- * # GtkBuilder UI Definitions
+ * ## GtkBuilder UI Definitions
  *
  * `GtkBuilder` parses textual descriptions of user interfaces which are
  * specified in XML format. We refer to these descriptions as “GtkBuilder
  * UI definitions” or just “UI definitions” if the context is clear.
  *
+ * ### Structure of UI definitions
+ *
+ * UI definition files are always encoded in UTF-8.
+ *
  * The toplevel element is `<interface>`. It optionally takes a “domain”
  * attribute, which will make the builder look for translated strings
  * using `dgettext()` in the domain specified. This can also be done by
  * calling [method@Gtk.Builder.set_translation_domain] on the builder.
+ * For example:
  *
- * Objects are described by `<object>` elements, which can contain
- * `<property>` elements to set properties, `<signal>` elements which
- * connect signals to handlers, and `<child>` elements, which describe
- * child objects (most often widgets inside a container, but also e.g.
- * actions in an action group, or columns in a tree model). A `<child>`
- * element contains an `<object>` element which describes the child object.
+ * ```xml
+ * <?xml version="1.0" encoding="UTF-8"?>
+ * <interface domain="your-app">
+ *   ...
+ * </interface>
+ * ```
+ *
+ * ### Requirements
  *
  * The target toolkit version(s) are described by `<requires>` elements,
  * the “lib” attribute specifies the widget library in question (currently
  * the only supported value is “gtk”) and the “version” attribute specifies
  * the target version in the form “`<major>`.`<minor>`”. `GtkBuilder` will
- * error out if the version requirements are not met.
+ * error out if the version requirements are not met. For example:
+ *
+ * ```xml
+ * <?xml version="1.0" encoding="UTF-8"?>
+ * <interface domain="your-app">
+ *   <requires lib="gtk" version="4.0" />
+ * </interface>
+ * ```
+ *
+ * ### Objects
+ *
+ * Objects are defined as children of the `<interface>` element.
+ *
+ * Objects are described by `<object>` elements, which can contain
+ * `<property>` elements to set properties, `<signal>` elements which
+ * connect signals to handlers, and `<child>` elements, which describe
+ * child objects.
  *
  * Typically, the specific kind of object represented by an `<object>`
  * element is specified by the “class” attribute. If the type has not
  * been loaded yet, GTK tries to find the `get_type()` function from the
  * class name by applying heuristics. This works in most cases, but if
  * necessary, it is possible to specify the name of the `get_type()`
- * function explicitly with the "type-func" attribute.
+ * function explicitly with the "type-func" attribute. If your UI definition
+ * is referencing internal types, you should make sure to call
+ * `g_type_ensure()` for each object type before parsing the UI definition.
  *
  * Objects may be given a name with the “id” attribute, which allows the
  * application to retrieve them from the builder with
@@ -92,45 +116,159 @@
  * reserves ids starting and ending with `___` (three consecutive
  * underscores) for its own purposes.
  *
+ * ### Properties
+ *
  * Setting properties of objects is pretty straightforward with the
  * `<property>` element: the “name” attribute specifies the name of the
- * property, and the content of the element specifies the value.
+ * property, and the content of the element specifies the value:
+ *
+ * ```xml
+ * <object class="GtkButton">
+ *   <property name="label">Hello, world</property>
+ * </object>
+ * ```
+ *
  * If the “translatable” attribute is set to a true value, GTK uses
  * `gettext()` (or `dgettext()` if the builder has a translation domain set)
  * to find a translation for the value. This happens before the value
  * is parsed, so it can be used for properties of any type, but it is
  * probably most useful for string properties. It is also possible to
  * specify a context to disambiguate short strings, and comments which
- * may help the translators.
+ * may help the translators:
+ *
+ * ```xml
+ * <object class="GtkButton">
+ *   <property name="label"
+ *             translatable="yes"
+ *             context="button"
+ *             comments="A classic">Hello, world</property>
+ * </object>
+ * ```
+ *
+ * The xgettext tool that is part of gettext can extract these strings,
+ * but note that it only looks for translatable="yes".
  *
  * `GtkBuilder` can parse textual representations for the most common
- * property types: characters, strings, integers, floating-point numbers,
- * booleans (strings like “TRUE”, “t”, “yes”, “y”, “1” are interpreted
- * as %TRUE, strings like “FALSE”, “f”, “no”, “n”, “0” are interpreted
- * as %FALSE), enumerations (can be specified by their name, nick or
- * integer value), flags (can be specified by their name, nick, integer
- * value, optionally combined with “|”, e.g.
- * “GTK_INPUT_HINT_EMOJI|GTK_INPUT_HINT_LOWERCASE”)
- * and colors (in a format understood by [method@Gdk.RGBA.parse]).
+ * property types:
  *
- * `GVariant`s can be specified in the format understood by
- * g_variant_parse(), and pixbufs can be specified as a filename of an
- * image file to load.
+ * - characters
+ * - strings
+ * - integers
+ * - floating-point numbers
+ * - booleans (strings like “TRUE”, “t”, “yes”, “y”, “1” are interpreted
+ *   as true values, strings like “FALSE”, “f”, “no”, “n”, “0” are interpreted
+ *   as false values)
+ * - string lists (separated by newlines)
+ * - enumeration types (can be specified by their full C identifier their short
+ *   name used when registering the enumeration type, or their integer value)
+ * - flag types (can be specified by their C identifier or short name,
+ *   optionally combined with “|” for bitwise OR, or a single integer value
+ *   e.g., “GTK_INPUT_HINT_EMOJI|GTK_INPUT_HINT_LOWERCASE”, or “emoji|lowercase” or 520).
+ * - colors (in the format understood by [method@Gdk.RGBA.parse])
+ * - transforms (in the format understood by [func@Gsk.Transform.parse])
+ * - Pango attribute lists (in the format understood by [method@Pango.AttrList.to_string])
+ * - Pango tab arrays (in the format understood by [method@Pango.TabArray.to_string])
+ * - Pango font descriptions (in the format understood by [func@Pango.FontDescription.from_string])
+ * - `GVariant` (in the format understood by [func@GLib.Variant.parse])
+ * - textures (can be specified as an object id, a resource path or a filename of an image file to load relative to the Builder file or the CWD if [method@Gtk.Builder.add_from_string] was used)
+ * - GFile (like textures, can be specified as an object id, a URI or a filename of a file to load relative to the Builder file or the CWD if [method@Gtk.Builder.add_from_string] was used)
  *
  * Objects can be referred to by their name and by default refer to
  * objects declared in the local XML fragment and objects exposed via
  * [method@Gtk.Builder.expose_object]. In general, `GtkBuilder` allows
- * forward references to objects — declared in the local XML; an object
+ * forward references to objects declared in the local XML; an object
  * doesn’t have to be constructed before it can be referred to. The
  * exception to this rule is that an object has to be constructed before
  * it can be used as the value of a construct-only property.
+ *
+ * ### Child objects
+ *
+ * Many widgets have properties for child widgets, such as
+ * [property@Gtk.Expander:child]. In this case, the preferred way to
+ * specify the child widget in a ui file is to simply set the property:
+ *
+ * ```xml
+ * <object class="GtkExpander">
+ *   <property name="child">
+ *     <object class="GtkLabel">
+ *     ...
+ *     </object>
+ *   </property>
+ * </object>
+ * ```
+ *
+ * Generic containers that can contain an arbitrary number of children,
+ * such as [class@Gtk.Box] instead use the `<child>` element. A `<child>`
+ * element contains an `<object>` element which describes the child object.
+ * Most often, child objects are widgets inside a container, but they can
+ * also be, e.g., actions in an action group, or columns in a tree model.
+ *
+ * Any object type that implements the [iface@Gtk.Buildable] interface can
+ * specify how children may be added to it. Since many objects and widgets that
+ * are included with GTK already implement the `GtkBuildable` interface,
+ * typically child objects can be added using the `<child>` element without
+ * having to be concerned about the underlying implementation.
+ *
+ * See the [`GtkWidget` documentation](class.Widget.html#gtkwidget-as-gtkbuildable)
+ * for many examples of using `GtkBuilder` with widgets, including setting
+ * child objects using the `<child>` element.
+ *
+ * A noteworthy special case to the general rule that only objects implementing
+ * `GtkBuildable` may specify how to handle the `<child>` element is that
+ * `GtkBuilder` provides special support for adding objects to a
+ * [class@Gio.ListStore] by using the `<child>` element. For instance:
+ *
+ * ```xml
+ * <object class="GListStore">
+ *   <property name="item-type">MyObject</property>
+ *   <child>
+ *     <object class="MyObject" />
+ *   </child>
+ *   ...
+ * </object>
+ * ```
+ *
+ * ### Property bindings
  *
  * It is also possible to bind a property value to another object's
  * property value using the attributes "bind-source" to specify the
  * source object of the binding, and optionally, "bind-property" and
  * "bind-flags" to specify the source property and source binding flags
- * respectively. Internally, `GtkBuilder` implements this using `GBinding`
- * objects. For more information see g_object_bind_property().
+ * respectively. Internally, `GtkBuilder` implements this using
+ * [class@GObject.Binding] objects.
+ *
+ * For instance, in the example below the “label” property of the
+ * `bottom_label` widget is bound to the “label” property of the
+ * `top_button` widget:
+ *
+ * ```xml
+ * <object class="GtkBox">
+ *   <property name="orientation">vertical</property>
+ *   <child>
+ *     <object class="GtkButton" id="top_button">
+ *       <property name="label">Hello, world</property>
+ *     </object>
+ *   </child>
+ *   <child>
+ *     <object class="GtkLabel" id="bottom_label">
+ *       <property name="label"
+ *                 bind-source="top_button"
+ *                 bind-property="label"
+ *                 bind-flags="sync-create" />
+ *     </object>
+ *   </child>
+ * </object>
+ * ```
+ *
+ * For more information, see the documentation of the
+ * [method@GObject.Object.bind_property] method.
+ *
+ * Please note that another way to set up bindings between objects in .ui files
+ * is to use the `GtkExpression` methodology. See the
+ * [`GtkExpression` documentation](class.Expression.html#gtkexpression-in-ui-files)
+ * for more information.
+ *
+ * ### Internal children
  *
  * Sometimes it is necessary to refer to widgets which have implicitly
  * been constructed by GTK as part of a composite widget, to set
@@ -140,41 +278,68 @@
  * still requires an `<object>` element for the internal child, even if it
  * has already been constructed.
  *
+ * ### Specialized children
+ *
  * A number of widgets have different places where a child can be added
  * (e.g. tabs vs. page content in notebooks). This can be reflected in
  * a UI definition by specifying the “type” attribute on a `<child>`
  * The possible values for the “type” attribute are described in the
  * sections describing the widget-specific portions of UI definitions.
  *
- * # Signal handlers and function pointers
+ * ### Signal handlers and function pointers
  *
  * Signal handlers are set up with the `<signal>` element. The “name”
  * attribute specifies the name of the signal, and the “handler” attribute
  * specifies the function to connect to the signal.
+ *
+ * ```xml
+ * <object class="GtkButton" id="hello_button">
+ *   <signal name="clicked" handler="hello_button__clicked" />
+ * </object>
+ * ```
+ *
  * The remaining attributes, “after”, “swapped” and “object”, have the
  * same meaning as the corresponding parameters of the
- * g_signal_connect_object() or g_signal_connect_data() functions. A
- * “last_modification_time” attribute is also allowed, but it does not
- * have a meaning to the builder.
+ * [func@GObject.signal_connect_object] or [func@GObject.signal_connect_data]
+ * functions:
  *
- * If you rely on `GModule` support to lookup callbacks in the symbol table,
- * the following details should be noted:
+ * - “after” matches the `G_CONNECT_AFTER` flag, and will ensure that the
+ *   handler is called after the default class closure for the signal
+ * - “swapped” matches the `G_CONNECT_SWAPPED` flag, and will swap the
+ *   instance and closure arguments when invoking the signal handler
+ * - “object” will bind the signal handler to the lifetime of the object
+ *   referenced by the attribute
+ *
+ * By default "swapped" will be set to "yes" if not specified otherwise, in
+ * the case where "object" is set, for convenience. A “last_modification_time”
+ * attribute is also allowed, but it does not have a meaning to the builder.
  *
  * When compiling applications for Windows, you must declare signal callbacks
- * with %G_MODULE_EXPORT, or they will not be put in the symbol table.
- * On Linux and Unix, this is not necessary; applications should instead
- * be compiled with the -Wl,--export-dynamic `CFLAGS`, and linked against
- * `gmodule-export-2.0`.
+ * with the `G_MODULE_EXPORT` decorator, or they will not be put in the symbol
+ * table:
  *
- * # A GtkBuilder UI Definition
+ * ```c
+ * G_MODULE_EXPORT void
+ * hello_button__clicked (GtkButton *button,
+ *                        gpointer data)
+ * {
+ *   // ...
+ * }
+ * ```
+ *
+ * On Linux and Unix, this is not necessary; applications should instead
+ * be compiled with the `-Wl,--export-dynamic` argument inside their compiler
+ * flags, and linked against `gmodule-export-2.0`.
+ *
+ * ## Example UI Definition
  *
  * ```xml
  * <interface>
  *   <object class="GtkDialog" id="dialog1">
  *     <child internal-child="content_area">
- *       <object class="GtkBox" id="vbox1">
+ *       <object class="GtkBox">
  *         <child internal-child="action_area">
- *           <object class="GtkBox" id="hbuttonbox1">
+ *           <object class="GtkBox">
  *             <child>
  *               <object class="GtkButton" id="ok_button">
  *                 <property name="label" translatable="yes">_Ok</property>
@@ -190,17 +355,29 @@
  * </interface>
  * ```
  *
- * Beyond this general structure, several object classes define their
- * own XML DTD fragments for filling in the ANY placeholders in the DTD
- * above. Note that a custom element in a <child> element gets parsed by
- * the custom tag handler of the parent object, while a custom element in
- * an <object> element gets parsed by the custom tag handler of the object.
+ * ## Using GtkBuildable for extending UI definitions
  *
- * These XML fragments are explained in the documentation of the
- * respective objects.
+ * Objects can implement the [iface@Gtk.Buildable] interface to add custom
+ * elements and attributes to the XML. Typically, any extension will be
+ * documented in each type that implements the interface.
  *
- * A `<template>` tag can be used to define a widget class’s components.
- * See the [GtkWidget documentation](class.Widget.html#building-composite-widgets-from-template-xml) for details.
+ * ## Menus
+ *
+ * In addition to objects with properties that are created with `<object>` and
+ * `<property>` elements, `GtkBuilder` also allows to parse XML menu definitions
+ * as used by [class@Gio.Menu] when exporting menu models over D-Bus, and as
+ * described in the [class@Gtk.PopoverMenu] documentation. Menus can be defined
+ * as toplevel elements, or as property values for properties of type `GMenuModel`.
+ *
+ * ## Templates
+ *
+ * When describing a [class@Gtk.Widget], you can use the `<template>` tag to
+ * describe a UI bound to a specific widget type. GTK will automatically load
+ * the UI definition when instantiating the type, and bind children and
+ * signal handlers to instance fields and function symbols.
+ *
+ * For more information, see the [`GtkWidget` documentation](class.Widget.html#building-composite-widgets-from-template-xml)
+ * for details.
  */
 
 #include "config.h"
@@ -216,13 +393,10 @@
 #include "gtkdebug.h"
 #include "gtkexpression.h"
 #include "gtkmain.h"
-#include "gtkicontheme.h"
 #include "gtkprivate.h"
 #include "gtkshortcutactionprivate.h"
 #include "gtkshortcuttrigger.h"
-#include "gtktestutils.h"
 #include "gtktypebuiltins.h"
-#include "gtkicontheme.h"
 #include "gtkiconthemeprivate.h"
 #include "gtkdebug.h"
 
@@ -267,6 +441,7 @@ typedef struct
   char *filename;
   char *resource_prefix;
   GType template_type;
+  gboolean allow_template_parents;
   GObject *current_object;
   GtkBuilderScope *scope;
 } GtkBuilderPrivate;
@@ -295,7 +470,7 @@ gtk_builder_class_init (GtkBuilderClass *klass)
   gobject_class->get_property = gtk_builder_get_property;
 
  /**
-  * GtkBuilder:translation-domain: (attributes org.gtk.Property.get=gtk_builder_get_translation_domain org.gtk.Property.set=gtk_builder_set_translation_domain)
+  * GtkBuilder:translation-domain:
   *
   * The translation domain used when translating property values that
   * have been marked as translatable.
@@ -309,7 +484,7 @@ gtk_builder_class_init (GtkBuilderClass *klass)
                            GTK_PARAM_READWRITE);
 
  /**
-  * GtkBuilder:current-object: (attributes org.gtk.Property.get=gtk_builder_get_current_object org.gtk.Property.set=gtk_builder_set_current_object)
+  * GtkBuilder:current-object:
   *
   * The object the builder is evaluating for.
   */
@@ -319,7 +494,7 @@ gtk_builder_class_init (GtkBuilderClass *klass)
                            GTK_PARAM_READWRITE);
 
  /**
-  * GtkBuilder:scope: (attributes org.gtk.Property.get=gtk_builder_get_scope org.gtk.Property.set=gtk_builder_set_scope)
+  * GtkBuilder:scope:
   *
   * The scope the builder is operating in
   */
@@ -355,7 +530,6 @@ gtk_builder_finalize (GObject *object)
   g_free (priv->filename);
   g_free (priv->resource_prefix);
 
-#ifdef G_ENABLE_DEBUG
   if (GTK_DEBUG_CHECK (BUILDER_OBJECTS))
     {
       GHashTableIter iter;
@@ -369,7 +543,6 @@ gtk_builder_finalize (GObject *object)
                        G_OBJECT_TYPE_NAME (value), (const char *)key);
         }
     }
-#endif
 
   g_hash_table_destroy (priv->objects);
   if (priv->signals)
@@ -590,7 +763,7 @@ gtk_builder_get_parameters (GtkBuilder         *builder,
 
               prop->applied = TRUE;
 
-              property = g_slice_new (DelayedProperty);
+              property = g_new (DelayedProperty, 1);
               property->pspec = prop->pspec;
               property->object = g_strdup (object_name);
               property->value = g_strdup (prop->text->str);
@@ -649,8 +822,8 @@ gtk_builder_get_internal_child (GtkBuilder   *builder,
       if (!info)
         break;
 
-      GTK_DEBUG (BUILDER, "Trying to get internal child %s from %s",
-                          childname, object_get_id (info->object));
+      GTK_DEBUG (BUILDER_TRACE, "Trying to get internal child %s from %s",
+                                childname, object_get_id (info->object));
 
       if (GTK_IS_BUILDABLE (info->object))
           obj = gtk_buildable_get_internal_child (GTK_BUILDABLE (info->object),
@@ -855,7 +1028,7 @@ _gtk_builder_construct (GtkBuilder  *builder,
       if (G_IS_INITIALLY_UNOWNED (obj))
         g_object_ref_sink (obj);
 
-      GTK_DEBUG (BUILDER, "created %s of type %s", info->id, g_type_name (info->type));
+      GTK_DEBUG (BUILDER_TRACE, "created %s of type %s", info->id, g_type_name (info->type));
     }
   object_properties_destroy (&construct_parameters);
 
@@ -881,14 +1054,12 @@ _gtk_builder_construct (GtkBuilder  *builder,
               const GValue *value = object_properties_get_value (&parameters, i);
 
               iface->set_buildable_property (buildable, builder, name, value);
-#ifdef G_ENABLE_DEBUG
-              if (GTK_DEBUG_CHECK (BUILDER))
+              if (GTK_DEBUG_CHECK (BUILDER_TRACE))
                 {
                   char *str = g_strdup_value_contents (value);
                   g_message ("set %s: %s = %s", info->id, name, str);
                   g_free (str);
                 }
-#endif
             }
         }
       else
@@ -897,8 +1068,7 @@ _gtk_builder_construct (GtkBuilder  *builder,
                          parameters.names->len,
                          (const char **) parameters.names->pdata,
                          (GValue *) parameters.values->data);
-#ifdef G_ENABLE_DEBUG
-          if (GTK_DEBUG_CHECK (BUILDER))
+          if (GTK_DEBUG_CHECK (BUILDER_TRACE))
             {
               for (i = 0; i < parameters.names->len; i++)
                 {
@@ -909,7 +1079,6 @@ _gtk_builder_construct (GtkBuilder  *builder,
                   g_free (str);
                 }
             }
-#endif
         }
     }
 
@@ -965,14 +1134,12 @@ _gtk_builder_apply_properties (GtkBuilder  *builder,
               const char *name = object_properties_get_name (&parameters, i);
               const GValue *value = object_properties_get_value (&parameters, i);
               iface->set_buildable_property (buildable, builder, name, value);
-#ifdef G_ENABLE_DEBUG
-              if (GTK_DEBUG_CHECK (BUILDER))
+              if (GTK_DEBUG_CHECK (BUILDER_TRACE))
                 {
                   char *str = g_strdup_value_contents (value);
                   g_message ("set %s: %s = %s", info->id, name, str);
                   g_free (str);
                 }
-#endif
             }
         }
       else
@@ -981,8 +1148,7 @@ _gtk_builder_apply_properties (GtkBuilder  *builder,
                          parameters.names->len,
                          (const char **) parameters.names->pdata,
                          (GValue *) parameters.values->data);
-#ifdef G_ENABLE_DEBUG
-          if (GTK_DEBUG_CHECK (BUILDER))
+          if (GTK_DEBUG_CHECK (BUILDER_TRACE))
             {
               for (i = 0; i < parameters.names->len; i++)
                 {
@@ -993,7 +1159,6 @@ _gtk_builder_apply_properties (GtkBuilder  *builder,
                   g_free (str);
                 }
             }
-#endif
         }
     }
 
@@ -1029,7 +1194,7 @@ _gtk_builder_add (GtkBuilder *builder,
 
   parent = ((ObjectInfo*)child_info->parent)->object;
 
-  GTK_DEBUG (BUILDER, "adding %s to %s", object_get_id (object), object_get_id (parent));
+  GTK_DEBUG (BUILDER_TRACE, "adding %s to %s", object_get_id (object), object_get_id (parent));
 
   if (G_IS_LIST_STORE (parent))
     {
@@ -1099,7 +1264,7 @@ gtk_builder_apply_delayed_properties (GtkBuilder  *builder,
 
       g_free (property->value);
       g_free (property->object);
-      g_slice_free (DelayedProperty, property);
+      g_free (property);
     }
   g_slist_free (props);
 
@@ -1337,6 +1502,15 @@ gtk_builder_add_objects_from_file (GtkBuilder   *builder,
   return TRUE;
 }
 
+void
+gtk_builder_set_allow_template_parents (GtkBuilder *builder,
+                                        gboolean    allow_parents)
+{
+  GtkBuilderPrivate *priv = gtk_builder_get_instance_private (builder);
+
+  priv->allow_template_parents = allow_parents;
+}
+
 /**
  * gtk_builder_extend_with_template:
  * @builder: a `GtkBuilder`
@@ -1388,6 +1562,18 @@ gtk_builder_extend_with_template (GtkBuilder   *builder,
   name = g_type_name (template_type);
   if (gtk_builder_get_object (builder, name) != object)
     gtk_builder_expose_object (builder, name, object);
+  if (priv->allow_template_parents)
+    {
+      GType subtype;
+      for (subtype = g_type_parent (template_type);
+           subtype != G_TYPE_OBJECT;
+           subtype = g_type_parent (subtype))
+        {
+          name = g_type_name (subtype);
+          if (gtk_builder_get_object (builder, name) != object)
+            gtk_builder_expose_object (builder, name, object);
+        }
+    }
 
   filename = g_strconcat ("<", name, " template>", NULL);
   _gtk_builder_parser_parse_buffer (builder, filename,
@@ -1409,7 +1595,7 @@ gtk_builder_extend_with_template (GtkBuilder   *builder,
  * gtk_builder_add_from_resource:
  * @builder: a `GtkBuilder`
  * @resource_path: the path of the resource file to parse
- * @error: (nullable): return location for an erro
+ * @error: (nullable): return location for an error
  *
  * Parses a resource file containing a UI definition
  * and merges it with the current contents of @builder.
@@ -1728,7 +1914,7 @@ gtk_builder_get_objects (GtkBuilder *builder)
 }
 
 /**
- * gtk_builder_set_translation_domain: (attributes org.gtk.Method.set_property=translation-domain)
+ * gtk_builder_set_translation_domain:
  * @builder: a `GtkBuilder`
  * @domain: (nullable): the translation domain
  *
@@ -1751,7 +1937,7 @@ gtk_builder_set_translation_domain (GtkBuilder  *builder,
 }
 
 /**
- * gtk_builder_get_translation_domain: (attributes org.gtk.Method.get_property=translation-domain)
+ * gtk_builder_get_translation_domain:
  * @builder: a `GtkBuilder`
  *
  * Gets the translation domain of @builder.
@@ -1800,7 +1986,7 @@ gtk_builder_expose_object (GtkBuilder    *builder,
 }
 
 /**
- * gtk_builder_get_current_object: (attributes org.gtk.Method.get_property=current-object)
+ * gtk_builder_get_current_object:
  * @builder: a `GtkBuilder`
  *
  * Gets the current object set via gtk_builder_set_current_object().
@@ -1818,7 +2004,7 @@ gtk_builder_get_current_object (GtkBuilder *builder)
 }
 
 /**
- * gtk_builder_set_current_object: (attributes org.gtk.Method.set_property=current-object)
+ * gtk_builder_set_current_object:
  * @builder: a `GtkBuilder`
  * @current_object: (nullable) (transfer none): the new current object
  *
@@ -1848,7 +2034,7 @@ gtk_builder_set_current_object (GtkBuilder *builder,
 }
 
 /**
- * gtk_builder_get_scope: (attributes org.gtk.Method.get_property=scope)
+ * gtk_builder_get_scope:
  * @builder: a `GtkBuilder`
  *
  * Gets the scope in use that was set via gtk_builder_set_scope().
@@ -1866,7 +2052,7 @@ gtk_builder_get_scope (GtkBuilder *builder)
 }
 
 /**
- * gtk_builder_set_scope: (attributes org.gtk.Method.set_property=scope)
+ * gtk_builder_set_scope:
  * @builder: a `GtkBuilder`
  * @scope: (nullable) (transfer none): the scope to use
  *
@@ -2096,6 +2282,19 @@ error:
   return FALSE;
 }
 
+gboolean
+gtk_builder_parse_translatable (const char  *string,
+                                gboolean    *value,
+                                GError     **error)
+{
+  if (!_gtk_builder_boolean_from_string (string, value, error))
+    return FALSE;
+
+  if (*value && strcmp (string, "yes") != 0)
+    GTK_DEBUG (BUILDER, "Useless translatable attribute: '%s' (xgettext only recognizes 'yes')", string);
+
+  return TRUE;
+}
 
 /**
  * gtk_builder_value_from_string_type:
@@ -2325,6 +2524,81 @@ gtk_builder_value_from_string_type (GtkBuilder   *builder,
         {
           g_value_take_boxed (value, g_bytes_new (string, strlen (string)));
         }
+      else if (G_VALUE_HOLDS (value, PANGO_TYPE_ATTR_LIST))
+        {
+          PangoAttrList *attrs;
+
+          attrs = pango_attr_list_from_string (string);
+          if (attrs)
+            {
+              g_value_take_boxed (value, attrs);
+            }
+          else
+            {
+              g_set_error (error,
+                           GTK_BUILDER_ERROR,
+                           GTK_BUILDER_ERROR_INVALID_VALUE,
+                           "Could not parse PangoAttrList '%s'",
+                           string);
+              ret = FALSE;
+            }
+        }
+      else if (G_VALUE_HOLDS (value, PANGO_TYPE_TAB_ARRAY))
+        {
+          PangoTabArray *tabs;
+
+          tabs = pango_tab_array_from_string (string);
+          if (tabs)
+            {
+              g_value_take_boxed (value, tabs);
+            }
+          else
+            {
+              g_set_error (error,
+                           GTK_BUILDER_ERROR,
+                           GTK_BUILDER_ERROR_INVALID_VALUE,
+                           "Could not parse PangoTabArray '%s'",
+                           string);
+              ret = FALSE;
+            }
+        }
+      else if (G_VALUE_HOLDS (value, PANGO_TYPE_FONT_DESCRIPTION))
+        {
+          PangoFontDescription *desc;
+
+          desc = pango_font_description_from_string (string);
+          if (desc)
+            {
+              g_value_take_boxed (value, desc);
+            }
+          else
+            {
+              g_set_error (error,
+                           GTK_BUILDER_ERROR,
+                           GTK_BUILDER_ERROR_INVALID_VALUE,
+                           "Could not parse PangoFontDescription '%s'",
+                           string);
+              ret = FALSE;
+            }
+        }
+      else if (G_VALUE_HOLDS (value, G_TYPE_DATE_TIME))
+        {
+          GDateTime *date_time;
+
+          date_time = g_date_time_new_from_iso8601 (string, NULL);
+
+          if (date_time)
+            g_value_take_boxed (value, date_time);
+          else
+            {
+              g_set_error (error,
+                           GTK_BUILDER_ERROR,
+                           GTK_BUILDER_ERROR_INVALID_VALUE,
+                           "Could not parse GDateTime '%s'",
+                           string);
+              ret = FALSE;
+            }
+        }
       else
         {
           g_set_error (error,
@@ -2453,20 +2727,49 @@ gtk_builder_value_from_string_type (GtkBuilder   *builder,
         }
       else if (G_VALUE_HOLDS (value, G_TYPE_FILE))
         {
+          GObject *object = g_hash_table_lookup (priv->objects, string);
           GFile *file;
 
-          if (g_hash_table_contains (priv->objects, string))
+          if (object)
             {
-              g_set_error (error,
-                           GTK_BUILDER_ERROR,
-                           GTK_BUILDER_ERROR_INVALID_VALUE,
-                           "Could not create file '%s': "
-                           " '%s' is already used as object id",
-                           string, string);
-              return FALSE;
+              if (g_type_is_a (G_OBJECT_TYPE (object), G_VALUE_TYPE (value)))
+                {
+                  g_value_set_object (value, object);
+                  return TRUE;
+                }
+              else
+                {
+                  g_set_error (error,
+                               GTK_BUILDER_ERROR,
+                               GTK_BUILDER_ERROR_INVALID_VALUE,
+                               "Could not create file '%s': "
+                               " '%s' is already used as object id",
+                               string, string);
+                  return FALSE;
+                }
             }
 
-          file = g_file_new_for_uri (string);
+          if (!g_uri_is_valid (string, G_URI_FLAGS_NONE, NULL))
+            {
+              gchar *fullpath = _gtk_builder_get_absolute_filename (builder, string);
+              file = g_file_new_for_path (fullpath);
+              g_free (fullpath);
+            }
+          else if (g_str_has_prefix (string, "file://"))
+            {
+              gchar *path = g_uri_unescape_string (string + strlen ("file://"), "/");
+              gchar *fullpath = _gtk_builder_get_absolute_filename (builder, path);
+
+              file = g_file_new_for_path (fullpath);
+
+              g_free (fullpath);
+              g_free (path);
+            }
+          else
+            {
+              file = g_file_new_for_uri (string);
+            }
+
           g_value_set_object (value, file);
           g_object_unref (G_OBJECT (file));
 
@@ -2492,8 +2795,10 @@ gtk_builder_value_from_string_type (GtkBuilder   *builder,
         {
           GtkShortcutAction *action = gtk_shortcut_action_parse_builder (builder, string, error);
 
-          /* Works for success and failure (NULL) case */
-          g_value_take_object (value, action);
+          if (action)
+            g_value_take_object (value, action);
+          else
+            ret = FALSE;
         }
       else
         {
@@ -2508,7 +2813,7 @@ gtk_builder_value_from_string_type (GtkBuilder   *builder,
               g_set_error (error,
                            GTK_BUILDER_ERROR,
                            GTK_BUILDER_ERROR_INVALID_VALUE,
-                           "Object named \"%s\" is of type \"%s\" which is not compatible with expected type \%s\"",
+                           "Object named \"%s\" is of type \"%s\" which is not compatible with expected type \"%s\"",
                            string, G_OBJECT_TYPE_NAME (object), g_type_name (type));
               ret = FALSE;
             }
@@ -2748,6 +3053,13 @@ gtk_builder_get_type_from_name (GtkBuilder  *builder,
   return type;
 }
 
+/**
+ * gtk_builder_error_quark:
+ *
+ * Registers an error quark for [class@Gtk.Builder] errors.
+ *
+ * Returns: the error quark
+ **/
 GQuark
 gtk_builder_error_quark (void)
 {
@@ -2801,9 +3113,12 @@ _gtk_builder_get_absolute_filename (GtkBuilder  *builder,
 }
 
 GType
-_gtk_builder_get_template_type (GtkBuilder *builder)
+gtk_builder_get_template_type (GtkBuilder *builder,
+                               gboolean   *out_allow_parents)
 {
   GtkBuilderPrivate *priv = gtk_builder_get_instance_private (builder);
+
+  *out_allow_parents = priv->allow_template_parents;
 
   return priv->template_type;
 }
@@ -3137,4 +3452,28 @@ _gtk_builder_lookup_failed (GtkBuilder  *builder,
     }
 
   return FALSE;
+}
+
+void
+gtk_buildable_child_deprecation_warning (GtkBuildable *buildable,
+                                         GtkBuilder   *builder,
+                                         const char   *type,
+                                         const char   *prop)
+{
+  if (type)
+    GTK_DEBUG (BUILDER, "<child type=\"%s\"> in %s is deprecated, just set the %s property",
+               type, G_OBJECT_TYPE_NAME (buildable), prop);
+  else
+    GTK_DEBUG (BUILDER, "<child> in %s is deprecated, just set the %s property",
+               G_OBJECT_TYPE_NAME (buildable), prop);
+}
+
+void
+gtk_buildable_tag_deprecation_warning (GtkBuildable *buildable,
+                                       GtkBuilder   *builder,
+                                       const char   *tag,
+                                       const char   *prop)
+{
+  GTK_DEBUG (BUILDER, "<%s> in %s is deprecated, just set the %s property",
+             tag, G_OBJECT_TYPE_NAME (buildable), prop);
 }

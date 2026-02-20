@@ -16,19 +16,18 @@
  * License along with this library. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef __GTK_FILE_CHOOSER_PRIVATE_H__
-#define __GTK_FILE_CHOOSER_PRIVATE_H__
+#pragma once
 
-#include "gtkfilechooser.h"
-#include "gtkfilesystemmodel.h"
-#include "gtkliststore.h"
+#include "deprecated/gtkfilechooser.h"
+#include "gtkfilesystemmodelprivate.h"
+#include "deprecated/gtkliststore.h"
 #include "gtkrecentmanager.h"
 #include "gtksearchengineprivate.h"
 #include "gtkquery.h"
 #include "gtksizegroup.h"
-#include "gtktreemodelsort.h"
-#include "gtktreestore.h"
-#include "gtktreeview.h"
+#include "deprecated/gtktreemodelsort.h"
+#include "deprecated/gtktreestore.h"
+#include "deprecated/gtktreeview.h"
 #include "gtkbox.h"
 
 G_BEGIN_DECLS
@@ -46,6 +45,7 @@ G_BEGIN_DECLS
 #define SETTINGS_KEY_CLOCK_FORMAT           "clock-format"
 #define SETTINGS_KEY_DATE_FORMAT            "date-format"
 #define SETTINGS_KEY_TYPE_FORMAT            "type-format"
+#define SETTINGS_KEY_VIEW_TYPE              "view-type"
 
 #define GTK_FILE_CHOOSER_GET_IFACE(inst)  (G_TYPE_INSTANCE_GET_INTERFACE ((inst), GTK_TYPE_FILE_CHOOSER, GtkFileChooserIface))
 
@@ -116,4 +116,3 @@ void     gtk_file_chooser_unselect_file           (GtkFileChooser  *chooser,
                                                    GFile           *file);
 G_END_DECLS
 
-#endif /* __GTK_FILE_CHOOSER_PRIVATE_H__ */

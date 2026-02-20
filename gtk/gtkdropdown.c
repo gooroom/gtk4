@@ -44,20 +44,29 @@
 #include "gtkbuilderprivate.h"
 #include "gtkstringlist.h"
 #include "gtkbox.h"
+#include "gtktypebuiltins.h"
 
 /**
  * GtkDropDown:
  *
- * `GtkDropDown` is a widget that allows the user to choose an item
- * from a list of options.
+ * Allows the user to choose an item from a list of options.
  *
- * ![An example GtkDropDown](drop-down.png)
+ * <picture>
+ *   <source srcset="drop-down-dark.png" media="(prefers-color-scheme: dark)">
+ *   <img alt="An example GtkDropDown" src="drop-down.png">
+ * </picture>
  *
- * The `GtkDropDown` displays the selected choice.
+ * The `GtkDropDown` displays the [selected][property@Gtk.DropDown:selected]
+ * choice.
  *
  * The options are given to `GtkDropDown` in the form of `GListModel`
  * and how the individual options are represented is determined by
- * a [class@Gtk.ListItemFactory]. The default factory displays simple strings.
+ * a [class@Gtk.ListItemFactory]. The default factory displays simple strings,
+ * and adds a checkmark to the selected item in the popup.
+ *
+ * To set your own factory, use [method@Gtk.DropDown.set_factory]. It is
+ * possible to use a separate factory for the items in the popup, with
+ * [method@Gtk.DropDown.set_list_factory].
  *
  * `GtkDropDown` knows how to obtain strings from the items in a
  * [class@Gtk.StringList]; for other models, you have to provide an expression
@@ -68,6 +77,7 @@
  * use [method@Gtk.DropDown.set_enable_search].
  *
  * Here is a UI definition example for `GtkDropDown` with a simple model:
+ *
  * ```xml
  * <object class="GtkDropDown">
  *   <property name="model">
@@ -82,22 +92,32 @@
  * </object>
  * ```
  *
- * # CSS nodes
+ * If a `GtkDropDown` is created in this manner, or with
+ * [ctor@Gtk.DropDown.new_from_strings], for instance, the object returned from
+ * [method@Gtk.DropDown.get_selected_item] will be a [class@Gtk.StringObject].
+ *
+ * To learn more about the list widget framework, see the
+ * [overview](section-list-widget.html).
+ *
+ * ## CSS nodes
  *
  * `GtkDropDown` has a single CSS node with name dropdown,
  * with the button and popover nodes as children.
  *
- * # Accessibility
+ * ## Accessibility
  *
- * `GtkDropDown` uses the %GTK_ACCESSIBLE_ROLE_COMBO_BOX role.
+ * `GtkDropDown` uses the [enum@Gtk.AccessibleRole.combo_box] role.
  */
 
 struct _GtkDropDown
 {
   GtkWidget parent_instance;
 
+  gboolean uses_default_factory;
+  gboolean uses_default_list_factory;
   GtkListItemFactory *factory;
   GtkListItemFactory *list_factory;
+  GtkListItemFactory *header_factory;
   GListModel *model;
   GtkSelectionModel *selection;
   GListModel *filter_model;
@@ -116,6 +136,8 @@ struct _GtkDropDown
 
   GtkExpression *expression;
 
+  GtkStringFilterMatchMode search_match_mode;
+
   guint enable_search : 1;
   guint show_arrow : 1;
 };
@@ -129,6 +151,7 @@ enum
 {
   PROP_0,
   PROP_FACTORY,
+  PROP_HEADER_FACTORY,
   PROP_LIST_FACTORY,
   PROP_MODEL,
   PROP_SELECTED,
@@ -136,6 +159,7 @@ enum
   PROP_ENABLE_SEARCH,
   PROP_EXPRESSION,
   PROP_SHOW_ARROW,
+  PROP_SEARCH_MATCH_MODE,
 
   N_PROPS
 };
@@ -161,6 +185,10 @@ button_toggled (GtkWidget *widget,
     gtk_popover_popup (GTK_POPOVER (self->popup));
   else
     gtk_popover_popdown (GTK_POPOVER (self->popup));
+
+  gtk_accessible_update_state (GTK_ACCESSIBLE (self),
+                               GTK_ACCESSIBLE_STATE_EXPANDED, gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (widget)),
+                               -1);
 }
 
 static void
@@ -198,11 +226,9 @@ selection_changed (GtkSingleSelection *selection,
 {
   GtkDropDown *self = data;
   guint selected;
-  gpointer item;
   GtkFilter *filter;
 
   selected = gtk_single_selection_get_selected (GTK_SINGLE_SELECTION (self->selection));
-  item = gtk_single_selection_get_selected_item (GTK_SINGLE_SELECTION (self->selection));
 
   if (selected == GTK_INVALID_LIST_POSITION)
     {
@@ -211,7 +237,14 @@ selection_changed (GtkSingleSelection *selection,
   else
     {
       gtk_stack_set_visible_child_name (GTK_STACK (self->button_stack), "item");
-      gtk_list_item_widget_update (GTK_LIST_ITEM_WIDGET (self->button_item), selected, item, FALSE);
+    }
+
+  if (selected != gtk_list_item_base_get_position (GTK_LIST_ITEM_BASE (self->button_item)))
+    {
+      gtk_list_item_base_update (GTK_LIST_ITEM_BASE (self->button_item),
+                                 selected,
+                                 gtk_single_selection_get_selected_item (GTK_SINGLE_SELECTION (self->selection)),
+                                 FALSE);
     }
 
   /* reset the filter so positions are 1-1 */
@@ -221,6 +254,26 @@ selection_changed (GtkSingleSelection *selection,
   gtk_single_selection_set_selected (GTK_SINGLE_SELECTION (self->popup_selection), selected);
 
   g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_SELECTED]);
+}
+
+static void
+selection_item_changed (GtkSingleSelection *selection,
+                        GParamSpec         *pspec,
+                        gpointer            data)
+{
+  GtkDropDown *self = data;
+  gpointer item;
+
+  item = gtk_single_selection_get_selected_item (GTK_SINGLE_SELECTION (self->selection));
+
+  if (item != gtk_list_item_base_get_item (GTK_LIST_ITEM_BASE (self->button_item)))
+    {
+      gtk_list_item_base_update (GTK_LIST_ITEM_BASE (self->button_item),
+                                 gtk_single_selection_get_selected (GTK_SINGLE_SELECTION (self->selection)),
+                                 item,
+                                 FALSE);
+    }
+
   g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_SELECTED_ITEM]);
 }
 
@@ -240,7 +293,7 @@ update_filter (GtkDropDown *self)
       if (self->expression)
         {
           filter = GTK_FILTER (gtk_string_filter_new (gtk_expression_ref (self->expression)));
-          gtk_string_filter_set_match_mode (GTK_STRING_FILTER (filter), GTK_STRING_FILTER_MATCH_MODE_PREFIX);
+          gtk_string_filter_set_match_mode (GTK_STRING_FILTER (filter), self->search_match_mode);
         }
       else
         filter = GTK_FILTER (gtk_every_filter_new ());
@@ -289,13 +342,17 @@ gtk_drop_down_dispose (GObject *object)
 
   g_clear_object (&self->model);
   if (self->selection)
-    g_signal_handlers_disconnect_by_func (self->selection, selection_changed, self);
+    {
+      g_signal_handlers_disconnect_by_func (self->selection, selection_changed, self);
+      g_signal_handlers_disconnect_by_func (self->selection, selection_item_changed, self);
+    }
   g_clear_object (&self->filter_model);
   g_clear_pointer (&self->expression, gtk_expression_unref);
   g_clear_object (&self->selection);
   g_clear_object (&self->popup_selection);
   g_clear_object (&self->factory);
   g_clear_object (&self->list_factory);
+  g_clear_object (&self->header_factory);
 
   G_OBJECT_CLASS (gtk_drop_down_parent_class)->dispose (object);
 }
@@ -312,6 +369,10 @@ gtk_drop_down_get_property (GObject    *object,
     {
     case PROP_FACTORY:
       g_value_set_object (value, self->factory);
+      break;
+
+    case PROP_HEADER_FACTORY:
+      g_value_set_object (value, self->header_factory);
       break;
 
     case PROP_LIST_FACTORY:
@@ -342,6 +403,10 @@ gtk_drop_down_get_property (GObject    *object,
       g_value_set_boolean (value, gtk_drop_down_get_show_arrow (self));
       break;
 
+    case PROP_SEARCH_MATCH_MODE:
+      g_value_set_enum (value, gtk_drop_down_get_search_match_mode (self));
+      break;
+
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, property_id, pspec);
       break;
@@ -360,6 +425,10 @@ gtk_drop_down_set_property (GObject      *object,
     {
     case PROP_FACTORY:
       gtk_drop_down_set_factory (self, g_value_get_object (value));
+      break;
+
+    case PROP_HEADER_FACTORY:
+      gtk_drop_down_set_header_factory (self, g_value_get_object (value));
       break;
 
     case PROP_LIST_FACTORY:
@@ -385,6 +454,11 @@ gtk_drop_down_set_property (GObject      *object,
     case PROP_SHOW_ARROW:
       gtk_drop_down_set_show_arrow (self, g_value_get_boolean (value));
       break;
+
+    case PROP_SEARCH_MATCH_MODE:
+      gtk_drop_down_set_search_match_mode (self, g_value_get_enum (value));
+      break;
+
 
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, property_id, pspec);
@@ -446,6 +520,27 @@ gtk_drop_down_grab_focus (GtkWidget *widget)
   return gtk_widget_grab_focus (self->button);
 }
 
+static void
+gtk_drop_down_root (GtkWidget *widget)
+{
+  GtkDropDown *self = GTK_DROP_DOWN (widget);
+
+  GTK_WIDGET_CLASS (gtk_drop_down_parent_class)->root (widget);
+
+  if (self->factory)
+    gtk_list_factory_widget_set_factory (GTK_LIST_FACTORY_WIDGET (self->button_item), self->factory);
+}
+
+static void
+gtk_drop_down_unroot (GtkWidget *widget)
+{
+  GtkDropDown *self = GTK_DROP_DOWN (widget);
+
+  if (self->factory)
+    gtk_list_factory_widget_set_factory (GTK_LIST_FACTORY_WIDGET (self->button_item), NULL);
+
+  GTK_WIDGET_CLASS (gtk_drop_down_parent_class)->unroot (widget);
+}
 
 static void
 gtk_drop_down_class_init (GtkDropDownClass *klass)
@@ -461,9 +556,11 @@ gtk_drop_down_class_init (GtkDropDownClass *klass)
   widget_class->size_allocate = gtk_drop_down_size_allocate;
   widget_class->focus = gtk_drop_down_focus;
   widget_class->grab_focus = gtk_drop_down_grab_focus;
+  widget_class->root = gtk_drop_down_root;
+  widget_class->unroot = gtk_drop_down_unroot;
 
   /**
-   * GtkDropDown:factory: (attributes org.gtk.Property.get=gtk_drop_down_get_factory org.gtk.Property.set=gtk_drop_down_set_factory)
+   * GtkDropDown:factory:
    *
    * Factory for populating list items.
    */
@@ -473,7 +570,19 @@ gtk_drop_down_class_init (GtkDropDownClass *klass)
                          G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
   /**
-   * GtkDropDown:list-factory: (attributes org.gtk.Property.get=gtk_drop_down_get_list_factory org.gtk.Property.set=gtk_drop_down_set_list_factory)
+   * GtkDropDown:header-factory:
+   *
+   * The factory for creating header widgets for the popup.
+   *
+   * Since: 4.12
+   */
+  properties[PROP_HEADER_FACTORY] =
+    g_param_spec_object ("header-factory", NULL, NULL,
+                         GTK_TYPE_LIST_ITEM_FACTORY,
+                         G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
+
+  /**
+   * GtkDropDown:list-factory:
    *
    * The factory for populating list items in the popup.
    *
@@ -485,7 +594,7 @@ gtk_drop_down_class_init (GtkDropDownClass *klass)
                          G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
   /**
-   * GtkDropDown:model: (attributes org.gtk.Property.get=gtk_drop_down_get_model org.gtk.Property.set=gtk_drop_down_set_model)
+   * GtkDropDown:model:
    *
    * Model for the displayed items.
    */
@@ -495,7 +604,7 @@ gtk_drop_down_class_init (GtkDropDownClass *klass)
                          G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
   /**
-   * GtkDropDown:selected: (attributes org.gtk.Property.get=gtk_drop_down_get_selected org.gtk.Property.set=gtk_drop_down_set_selected)
+   * GtkDropDown:selected:
    *
    * The position of the selected item.
    *
@@ -504,21 +613,21 @@ gtk_drop_down_class_init (GtkDropDownClass *klass)
    */
   properties[PROP_SELECTED] =
     g_param_spec_uint ("selected", NULL, NULL,
-                         0, G_MAXUINT, GTK_INVALID_LIST_POSITION,
-                         G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
+                       0, G_MAXUINT, GTK_INVALID_LIST_POSITION,
+                       G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
   /**
-   * GtkDropDown:selected-item: (attributes org.gtk.Property.get=gtk_drop_down_get_selected_item)
+   * GtkDropDown:selected-item:
    *
    * The selected item.
    */
   properties[PROP_SELECTED_ITEM] =
     g_param_spec_object ("selected-item", NULL, NULL,
-                       G_TYPE_OBJECT,
-                       G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+                         G_TYPE_OBJECT,
+                         G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
 
   /**
-   * GtkDropDown:enable-search: (attributes org.gtk.Property.get=gtk_drop_down_get_enable_search org.gtk.Property.set=gtk_drop_down_set_enable_search)
+   * GtkDropDown:enable-search:
    *
    * Whether to show a search entry in the popup.
    *
@@ -531,7 +640,7 @@ gtk_drop_down_class_init (GtkDropDownClass *klass)
                          G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
   /**
-   * GtkDropDown:expression: (type GtkExpression) (attributes org.gtk.Property.get=gtk_drop_down_get_expression org.gtk.Property.set=gtk_drop_down_set_expression)
+   * GtkDropDown:expression: (type GtkExpression)
    *
    * An expression to evaluate to obtain strings to match against the search
    * term.
@@ -545,7 +654,7 @@ gtk_drop_down_class_init (GtkDropDownClass *klass)
                                G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
   /**
-   * GtkDropDown:show-arrow: (attributes org.gtk.Property.get=gtk_drop_down_get_show_arrow org.gtk.Property.set=gtk_drop_down_set_show_arrow)
+   * GtkDropDown:show-arrow:
    *
    * Whether to show an arrow within the GtkDropDown widget.
    *
@@ -554,6 +663,19 @@ gtk_drop_down_class_init (GtkDropDownClass *klass)
   properties[PROP_SHOW_ARROW] =
     g_param_spec_boolean  ("show-arrow", NULL, NULL,
                            TRUE,
+                           G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
+
+  /**
+   * GtkDropDown:search-match-mode:
+   *
+   * The match mode for the search filter.
+   *
+   * Since: 4.12
+   */
+  properties[PROP_SEARCH_MATCH_MODE] =
+    g_param_spec_enum  ("search-match-mode", NULL, NULL,
+                           GTK_TYPE_STRING_FILTER_MATCH_MODE,
+                           GTK_STRING_FILTER_MATCH_MODE_PREFIX,
                            G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
   g_object_class_install_properties (gobject_class, N_PROPS, properties);
@@ -613,7 +735,10 @@ setup_item (GtkSignalListItemFactory *factory,
   label = gtk_label_new (NULL);
   gtk_label_set_xalign (GTK_LABEL (label), 0.0);
   gtk_box_append (GTK_BOX (box), label);
-  icon = gtk_image_new_from_icon_name ("object-select-symbolic");
+  icon = g_object_new (GTK_TYPE_IMAGE,
+                       "icon-name", "object-select-symbolic",
+                       "accessible-role", GTK_ACCESSIBLE_ROLE_PRESENTATION,
+                       NULL);
   gtk_box_append (GTK_BOX (box), icon);
   gtk_list_item_set_child (list_item, box);
 }
@@ -636,6 +761,21 @@ selected_item_changed (GtkDropDown *self,
 }
 
 static void
+root_changed (GtkWidget   *box,
+              GParamSpec  *pspec,
+              GtkDropDown *self)
+{
+  GtkWidget *icon;
+
+  icon = gtk_widget_get_last_child (box);
+
+  if (gtk_widget_get_ancestor (box, GTK_TYPE_POPOVER) == self->popup)
+    gtk_widget_set_visible (icon, TRUE);
+  else
+    gtk_widget_set_visible (icon, FALSE);
+}
+
+static void
 bind_item (GtkSignalListItemFactory *factory,
            GtkListItem              *list_item,
            gpointer                  data)
@@ -644,13 +784,11 @@ bind_item (GtkSignalListItemFactory *factory,
   gpointer item;
   GtkWidget *box;
   GtkWidget *label;
-  GtkWidget *icon;
   GValue value = G_VALUE_INIT;
 
   item = gtk_list_item_get_item (list_item);
   box = gtk_list_item_get_child (list_item);
   label = gtk_widget_get_first_child (box);
-  icon = gtk_widget_get_last_child (box);
 
   if (self->expression &&
       gtk_expression_evaluate (self->expression, item, &value))
@@ -670,17 +808,13 @@ bind_item (GtkSignalListItemFactory *factory,
       g_critical ("Either GtkDropDown:factory or GtkDropDown:expression must be set");
     }
 
-  if (gtk_widget_get_ancestor (box, GTK_TYPE_POPOVER) == self->popup)
-    {
-      gtk_widget_show (icon);
-      g_signal_connect (self, "notify::selected-item",
-                        G_CALLBACK (selected_item_changed), list_item);
-      selected_item_changed (self, NULL, list_item);
-    }
-  else
-    {
-      gtk_widget_hide (icon);
-    }
+  g_signal_connect (self, "notify::selected-item",
+                    G_CALLBACK (selected_item_changed), list_item);
+  selected_item_changed (self, NULL, list_item);
+
+  g_signal_connect (box, "notify::root",
+                    G_CALLBACK (root_changed), self);
+  root_changed (box, NULL, self);
 }
 
 static void
@@ -689,8 +823,12 @@ unbind_item (GtkSignalListItemFactory *factory,
              gpointer                  data)
 {
   GtkDropDown *self = data;
+  GtkWidget *box;
+
+  box = gtk_list_item_get_child (list_item);
 
   g_signal_handlers_disconnect_by_func (self, selected_item_changed, list_item);
+  g_signal_handlers_disconnect_by_func (box, root_changed, self);
 }
 
 static void
@@ -705,6 +843,10 @@ set_default_factory (GtkDropDown *self)
   g_signal_connect (factory, "unbind", G_CALLBACK (unbind_item), self);
 
   gtk_drop_down_set_factory (self, factory);
+  self->uses_default_factory = TRUE;
+
+  if (self->uses_default_list_factory)
+    gtk_drop_down_set_list_factory (self, NULL);
 
   g_object_unref (factory);
 }
@@ -720,6 +862,8 @@ gtk_drop_down_init (GtkDropDown *self)
   self->show_arrow = gtk_widget_get_visible (self->arrow);
 
   set_default_factory (self);
+
+  self->search_match_mode = GTK_STRING_FILTER_MATCH_MODE_PREFIX;
 }
 
 /**
@@ -768,7 +912,7 @@ gtk_drop_down_new_from_strings (const char * const *strings)
 }
 
 /**
- * gtk_drop_down_get_model: (attributes org.gtk.Method.get_property=model)
+ * gtk_drop_down_get_model:
  * @self: a `GtkDropDown`
  *
  * Gets the model that provides the displayed items.
@@ -784,7 +928,7 @@ gtk_drop_down_get_model (GtkDropDown *self)
 }
 
 /**
- * gtk_drop_down_set_model: (attributes org.gtk.Method.set_property=model)
+ * gtk_drop_down_set_model:
  * @self: a `GtkDropDown`
  * @model: (nullable) (transfer none): the model to use
  *
@@ -805,7 +949,10 @@ gtk_drop_down_set_model (GtkDropDown *self,
       gtk_list_view_set_model (GTK_LIST_VIEW (self->popup_list), NULL);
 
       if (self->selection)
-        g_signal_handlers_disconnect_by_func (self->selection, selection_changed, self);
+        {
+          g_signal_handlers_disconnect_by_func (self->selection, selection_changed, self);
+          g_signal_handlers_disconnect_by_func (self->selection, selection_item_changed, self);
+        }
 
       g_clear_object (&self->selection);
       g_clear_object (&self->filter_model);
@@ -831,14 +978,16 @@ gtk_drop_down_set_model (GtkDropDown *self,
       g_object_unref (selection);
 
       g_signal_connect (self->selection, "notify::selected", G_CALLBACK (selection_changed), self);
+      g_signal_connect (self->selection, "notify::selected-item", G_CALLBACK (selection_item_changed), self);
       selection_changed (GTK_SINGLE_SELECTION (self->selection), NULL, self);
+      selection_item_changed (GTK_SINGLE_SELECTION (self->selection), NULL, self);
     }
 
   g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_MODEL]);
 }
 
 /**
- * gtk_drop_down_get_factory: (attributes org.gtk.Method.get_property=factory)
+ * gtk_drop_down_get_factory:
  * @self: a `GtkDropDown`
  *
  * Gets the factory that's currently used to populate list items.
@@ -858,7 +1007,7 @@ gtk_drop_down_get_factory (GtkDropDown *self)
 }
 
 /**
- * gtk_drop_down_set_factory: (attributes org.gtk.Method.set_property=factory)
+ * gtk_drop_down_set_factory:
  * @self: a `GtkDropDown`
  * @factory: (nullable) (transfer none): the factory to use
  *
@@ -874,15 +1023,64 @@ gtk_drop_down_set_factory (GtkDropDown        *self,
   if (!g_set_object (&self->factory, factory))
     return;
 
-  gtk_list_item_widget_set_factory (GTK_LIST_ITEM_WIDGET (self->button_item), factory);
+  if (gtk_widget_get_root (GTK_WIDGET (self)))
+    gtk_list_factory_widget_set_factory (GTK_LIST_FACTORY_WIDGET (self->button_item), factory);
+
   if (self->list_factory == NULL)
-    gtk_list_view_set_factory (GTK_LIST_VIEW (self->popup_list), factory);
+    {
+      gtk_list_view_set_factory (GTK_LIST_VIEW (self->popup_list), factory);
+      self->uses_default_list_factory = TRUE;
+    }
+
+  self->uses_default_factory = factory != NULL;
 
   g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_FACTORY]);
 }
 
 /**
- * gtk_drop_down_get_list_factory: (attributes org.gtk.Method.get_property=list-factory)
+ * gtk_drop_down_get_header_factory:
+ * @self: a `GtkDropDown`
+ *
+ * Gets the factory that's currently used to create header widgets for the popup.
+ *
+ * Returns: (nullable) (transfer none): The factory in use
+ *
+ * Since: 4.12
+ */
+GtkListItemFactory *
+gtk_drop_down_get_header_factory (GtkDropDown *self)
+{
+  g_return_val_if_fail (GTK_IS_DROP_DOWN (self), NULL);
+
+  return self->header_factory;
+}
+
+/**
+ * gtk_drop_down_set_header_factory:
+ * @self: a `GtkDropDown`
+ * @factory: (nullable) (transfer none): the factory to use
+ *
+ * Sets the `GtkListItemFactory` to use for creating header widgets for the popup.
+ *
+ * Since: 4.12
+ */
+void
+gtk_drop_down_set_header_factory (GtkDropDown        *self,
+                                  GtkListItemFactory *factory)
+{
+  g_return_if_fail (GTK_IS_DROP_DOWN (self));
+  g_return_if_fail (factory == NULL || GTK_LIST_ITEM_FACTORY (factory));
+
+  if (!g_set_object (&self->header_factory, factory))
+    return;
+
+  gtk_list_view_set_header_factory (GTK_LIST_VIEW (self->popup_list), self->header_factory);
+
+  g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_HEADER_FACTORY]);
+}
+
+/**
+ * gtk_drop_down_get_list_factory:
  * @self: a `GtkDropDown`
  *
  * Gets the factory that's currently used to populate list items in the popup.
@@ -898,7 +1096,7 @@ gtk_drop_down_get_list_factory (GtkDropDown *self)
 }
 
 /**
- * gtk_drop_down_set_list_factory: (attributes org.gtk.Method.set_property=list-factory)
+ * gtk_drop_down_set_list_factory:
  * @self: a `GtkDropDown`
  * @factory: (nullable) (transfer none): the factory to use
  *
@@ -919,11 +1117,13 @@ gtk_drop_down_set_list_factory (GtkDropDown        *self,
   else
     gtk_list_view_set_factory (GTK_LIST_VIEW (self->popup_list), self->factory);
 
+  self->uses_default_list_factory = factory != NULL;
+
   g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_LIST_FACTORY]);
 }
 
 /**
- * gtk_drop_down_set_selected: (attributes org.gtk.Method.set_property=selected)
+ * gtk_drop_down_set_selected:
  * @self: a `GtkDropDown`
  * @position: the position of the item to select, or %GTK_INVALID_LIST_POSITION
  *
@@ -945,13 +1145,13 @@ gtk_drop_down_set_selected (GtkDropDown *self,
 }
 
 /**
- * gtk_drop_down_get_selected: (attributes org.gtk.Method.get_property=selected)
+ * gtk_drop_down_get_selected:
  * @self: a `GtkDropDown`
  *
  * Gets the position of the selected item.
  *
  * Returns: the position of the selected item, or %GTK_INVALID_LIST_POSITION
- *   if not item is selected
+ *   if no item is selected
  */
 guint
 gtk_drop_down_get_selected (GtkDropDown *self)
@@ -965,7 +1165,7 @@ gtk_drop_down_get_selected (GtkDropDown *self)
 }
 
 /**
- * gtk_drop_down_get_selected_item: (attributes org.gtk.Method.get_property=selected-item)
+ * gtk_drop_down_get_selected_item:
  * @self: a `GtkDropDown`
  *
  * Gets the selected item. If no item is selected, %NULL is returned.
@@ -984,7 +1184,7 @@ gtk_drop_down_get_selected_item (GtkDropDown *self)
 }
 
 /**
- * gtk_drop_down_set_enable_search: (attributes org.gtk.Method.set_property=enable-search)
+ * gtk_drop_down_set_enable_search:
  * @self: a `GtkDropDown`
  * @enable_search: whether to enable search
  *
@@ -1014,7 +1214,7 @@ gtk_drop_down_set_enable_search (GtkDropDown *self,
 }
 
 /**
- * gtk_drop_down_get_enable_search: (attributes org.gtk.Method.set_property=enable-search)
+ * gtk_drop_down_get_enable_search:
  * @self: a `GtkDropDown`
  *
  * Returns whether search is enabled.
@@ -1030,7 +1230,7 @@ gtk_drop_down_get_enable_search (GtkDropDown *self)
 }
 
 /**
- * gtk_drop_down_set_expression: (attributes org.gtk.Method.set_property=expression)
+ * gtk_drop_down_set_expression:
  * @self: a `GtkDropDown`
  * @expression: (nullable): a `GtkExpression`
  *
@@ -1056,13 +1256,16 @@ gtk_drop_down_set_expression (GtkDropDown   *self,
   if (self->expression)
     gtk_expression_ref (self->expression);
 
+  if (self->uses_default_factory)
+    set_default_factory (self);
+
   update_filter (self);
 
   g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_EXPRESSION]);
 }
 
 /**
- * gtk_drop_down_get_expression: (attributes org.gtk.Method.get_property=expression)
+ * gtk_drop_down_get_expression:
  * @self: a `GtkDropDown`
  *
  * Gets the expression set that is used to obtain strings from items.
@@ -1080,7 +1283,7 @@ gtk_drop_down_get_expression (GtkDropDown *self)
 }
 
 /**
- * gtk_drop_down_set_show_arrow: (attributes org.gtk.Method.set_property=show-arrow)
+ * gtk_drop_down_set_show_arrow:
  * @self: a `GtkDropDown`
  * @show_arrow: whether to show an arrow within the widget
  *
@@ -1106,7 +1309,7 @@ gtk_drop_down_set_show_arrow (GtkDropDown *self,
 }
 
 /**
- * gtk_drop_down_get_show_arrow: (attributes org.gtk.Method.set_property=show-arrow)
+ * gtk_drop_down_get_show_arrow:
  * @self: a `GtkDropDown`
  *
  * Returns whether to show an arrow within the widget.
@@ -1121,4 +1324,47 @@ gtk_drop_down_get_show_arrow (GtkDropDown *self)
   g_return_val_if_fail (GTK_IS_DROP_DOWN (self), FALSE);
 
   return self->show_arrow;
+}
+
+/**
+ * gtk_drop_down_set_search_match_mode:
+ * @self: a `GtkDropDown`
+ * @search_match_mode: the new match mode
+ *
+ * Sets the match mode for the search filter.
+ *
+ * Since: 4.12
+ */
+void
+gtk_drop_down_set_search_match_mode (GtkDropDown *self,
+                                     GtkStringFilterMatchMode search_match_mode)
+{
+  g_return_if_fail (GTK_IS_DROP_DOWN (self));
+
+  if (self->search_match_mode == search_match_mode)
+    return;
+
+  self->search_match_mode = search_match_mode;
+
+  update_filter (self);
+
+  g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_SEARCH_MATCH_MODE]);
+}
+
+/**
+ * gtk_drop_down_get_search_match_mode:
+ * @self: a `GtkDropDown`
+ *
+ * Returns the match mode that the search filter is using.
+ *
+ * Returns: the match mode of the search filter
+ *
+ * Since: 4.12
+ */
+GtkStringFilterMatchMode
+gtk_drop_down_get_search_match_mode (GtkDropDown *self)
+{
+  g_return_val_if_fail (GTK_IS_DROP_DOWN (self), GTK_STRING_FILTER_MATCH_MODE_PREFIX);
+
+  return self->search_match_mode;
 }

@@ -15,8 +15,7 @@
  * License along with this library. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef __GDK_DEVICE_VIRTUAL_H__
-#define __GDK_DEVICE_VIRTUAL_H__
+#pragma once
 
 #include <gdk/gdkdeviceprivate.h>
 
@@ -50,8 +49,8 @@ void _gdk_device_virtual_set_active (GdkDevice *device,
 
 void
 gdk_device_virtual_query_state (GdkDevice        *device,
-                                GdkSurface       *window,
-                                GdkSurface      **child_window,
+                                GdkSurface       *surface,
+                                GdkSurface      **child_surface,
                                 double           *win_x,
                                 double           *win_y,
                                 GdkModifierType  *mask);
@@ -60,4 +59,3 @@ gdk_device_virtual_query_state (GdkDevice        *device,
 
 G_END_DECLS
 
-#endif /* __GDK_DEVICE_VIRTUAL_H__ */

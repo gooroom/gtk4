@@ -81,17 +81,17 @@
 
 #include "gtkcsscolorvalueprivate.h"
 #include "gtkmarshalers.h"
-#include "gtkstylecontextprivate.h"
-#include "gtktextbtree.h"
+#include "gtktextbtreeprivate.h"
 #include "gtktextbufferprivate.h"
 #include "gtktextiterprivate.h"
 #include "gtktextlinedisplaycacheprivate.h"
-#include "gtktextutil.h"
-#include "gskpango.h"
+#include "gtktextutilprivate.h"
+#include "gskpangoprivate.h"
 #include "gtksnapshotprivate.h"
 #include "gtkwidgetprivate.h"
 #include "gtktextviewprivate.h"
 #include "gtkprivate.h"
+#include "gtkrenderlayoutprivate.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -272,6 +272,8 @@ gtk_text_layout_class_init (GtkTextLayoutClass *klass)
                   G_TYPE_OBJECT,
                   G_TYPE_INT,
                   G_TYPE_INT);
+  g_signal_set_va_marshaller (signals[ALLOCATE_CHILD], G_TYPE_FROM_CLASS (klass),
+                              _gtk_marshal_VOID__OBJECT_INT_INTv);
 }
 
 static void
@@ -289,16 +291,6 @@ gtk_text_layout_new (void)
   return g_object_new (GTK_TYPE_TEXT_LAYOUT, NULL);
 }
 
-static void
-free_style_cache (GtkTextLayout *text_layout)
-{
-  if (text_layout->one_style_cache)
-    {
-      gtk_text_attributes_unref (text_layout->one_style_cache);
-      text_layout->one_style_cache = NULL;
-    }
-}
-
 /*
  * gtk_text_layout_set_buffer:
  * @buffer: (nullable):
@@ -312,8 +304,6 @@ gtk_text_layout_set_buffer (GtkTextLayout *layout,
 
   if (layout->buffer == buffer)
     return;
-
-  free_style_cache (layout);
 
   if (layout->buffer)
     {
@@ -513,7 +503,6 @@ gtk_text_layout_set_screen_width (GtkTextLayout *layout, int width)
 {
   g_return_if_fail (GTK_IS_TEXT_LAYOUT (layout));
   g_return_if_fail (width >= 0);
-  g_return_if_fail (layout->wrap_loop_count == 0);
 
   if (layout->screen_width == width)
     return;
@@ -672,43 +661,6 @@ gtk_text_layout_cursors_changed (GtkTextLayout *layout,
 }
 
 static void
-invalidate_cached_style (GtkTextLayout *layout)
-{
-  free_style_cache (layout);
-}
-
-/* These should be called around a loop which wraps a CONTIGUOUS bunch
- * of display lines. If the lines aren’t contiguous you can’t call
- * these.
- */
-void
-gtk_text_layout_wrap_loop_start (GtkTextLayout *layout)
-{
-  g_return_if_fail (GTK_IS_TEXT_LAYOUT (layout));
-  g_return_if_fail (layout->one_style_cache == NULL);
-
-  layout->wrap_loop_count += 1;
-}
-
-void
-gtk_text_layout_wrap_loop_end (GtkTextLayout *layout)
-{
-  g_return_if_fail (layout->wrap_loop_count > 0);
-
-  layout->wrap_loop_count -= 1;
-
-  if (layout->wrap_loop_count == 0)
-    {
-      /* We cache a some stuff if we're iterating over some lines wrapping
-       * them. This cleans it up.
-       */
-      /* Nuke our cached style */
-      invalidate_cached_style (layout);
-      g_assert (layout->one_style_cache == NULL);
-    }
-}
-
-static void
 gtk_text_layout_invalidate_all (GtkTextLayout *layout)
 {
   GtkTextIter start;
@@ -788,7 +740,6 @@ gtk_text_layout_invalidate (GtkTextLayout     *layout,
   GtkTextLine *last_line;
 
   g_return_if_fail (GTK_IS_TEXT_LAYOUT (layout));
-  g_return_if_fail (layout->wrap_loop_count == 0);
 
   /* Because we may be invalidating a mark, it's entirely possible
    * that gtk_text_iter_equal (start, end) in which case we
@@ -854,7 +805,7 @@ gtk_text_layout_free_line_data (GtkTextLayout   *layout,
 {
   gtk_text_layout_invalidate_cache (layout, line, FALSE);
 
-  g_slice_free (GtkTextLineData, line_data);
+  g_free (line_data);
 }
 
 /**
@@ -1087,51 +1038,24 @@ gtk_text_layout_wrap (GtkTextLayout   *layout,
 
 /* If you get the style with get_style () you need to call
    release_style () to free it. */
-static GtkTextAttributes*
+static GtkTextAttributes *
 get_style (GtkTextLayout *layout,
-	   GPtrArray     *tags)
+           GPtrArray     *tags)
 {
   GtkTextAttributes *style;
 
-  /* If we have the one-style cache, then it means
-     that we haven't seen a toggle since we filled in the
-     one-style cache.
-  */
-  if (layout->one_style_cache != NULL)
-    {
-      gtk_text_attributes_ref (layout->one_style_cache);
-      return layout->one_style_cache;
-    }
-
-  g_assert (layout->one_style_cache == NULL);
-
   /* No tags, use default style */
   if (tags == NULL || tags->len == 0)
-    {
-      /* One ref for the return value, one ref for the
-         layout->one_style_cache reference */
-      gtk_text_attributes_ref (layout->default_style);
-      gtk_text_attributes_ref (layout->default_style);
-      layout->one_style_cache = layout->default_style;
-
-      return layout->default_style;
-    }
+    return gtk_text_attributes_ref (layout->default_style);
 
   style = gtk_text_attributes_new ();
 
-  gtk_text_attributes_copy_values (layout->default_style,
-                                   style);
+  gtk_text_attributes_copy_values (layout->default_style, style);
 
   _gtk_text_attributes_fill_from_tags (style, tags);
 
   g_assert (style->refcount == 1);
 
-  /* Leave this style as the last one seen */
-  g_assert (layout->one_style_cache == NULL);
-  gtk_text_attributes_ref (style); /* ref held by layout->one_style_cache */
-  layout->one_style_cache = style;
-
-  /* Returning yet another refcount */
   return style;
 }
 
@@ -1174,8 +1098,6 @@ totally_invisible_line (GtkTextLayout *layout,
       if (seg->byte_count <= 0 &&
           seg->type == &gtk_text_toggle_on_type)
         {
-          invalidate_cached_style (layout);
-
           /* Bail out if an elision-unsetting tag begins */
           if (seg->body.toggle.info->tag->priv->invisible_set &&
               !seg->body.toggle.info->tag->priv->values->invisible)
@@ -1183,8 +1105,6 @@ totally_invisible_line (GtkTextLayout *layout,
         }
       else if (seg->type == &gtk_text_toggle_off_type)
         {
-          invalidate_cached_style (layout);
-
           /* Bail out if an elision-setting tag ends */
           if (seg->body.toggle.info->tag->priv->invisible_set &&
               seg->body.toggle.info->tag->priv->values->invisible)
@@ -1348,7 +1268,7 @@ gtk_text_attr_appearance_destroy (PangoAttribute *attr)
   if (appearance_attr->appearance.strikethrough_rgba)
     gdk_rgba_free (appearance_attr->appearance.strikethrough_rgba);
 
-  g_slice_free (GtkTextAttrAppearance, appearance_attr);
+  g_free (appearance_attr);
 }
 
 static gboolean
@@ -1405,6 +1325,16 @@ gtk_text_attr_appearance_compare (const PangoAttribute *attr1,
          overline_equal (appearance1, appearance2);
 }
 
+static inline GdkRGBA *
+clamp_rgba (GdkRGBA *rgba)
+{
+  rgba->red = CLAMP (rgba->red, 0, 1);
+  rgba->green = CLAMP (rgba->green, 0, 1);
+  rgba->blue = CLAMP (rgba->blue, 0, 1);
+  rgba->alpha = CLAMP (rgba->alpha, 0, 1);
+  return rgba;
+}
+
 /*
  * gtk_text_attr_appearance_new:
  * @desc:
@@ -1431,25 +1361,25 @@ gtk_text_attr_appearance_new (const GtkTextAppearance *appearance)
     klass.type = gtk_text_attr_appearance_type =
       pango_attr_type_register (I_("GtkTextAttrAppearance"));
 
-  result = g_slice_new (GtkTextAttrAppearance);
+  result = g_new (GtkTextAttrAppearance, 1);
   result->attr.klass = &klass;
 
   result->appearance = *appearance;
 
   if (appearance->fg_rgba)
-    result->appearance.fg_rgba = gdk_rgba_copy (appearance->fg_rgba);
+    result->appearance.fg_rgba = clamp_rgba (gdk_rgba_copy (appearance->fg_rgba));
 
   if (appearance->bg_rgba)
-    result->appearance.bg_rgba = gdk_rgba_copy (appearance->bg_rgba);
+    result->appearance.bg_rgba = clamp_rgba (gdk_rgba_copy (appearance->bg_rgba));
 
   if (appearance->underline_rgba)
-    result->appearance.underline_rgba = gdk_rgba_copy (appearance->underline_rgba);
+    result->appearance.underline_rgba = clamp_rgba (gdk_rgba_copy (appearance->underline_rgba));
 
   if (appearance->overline_rgba)
-    result->appearance.overline_rgba = gdk_rgba_copy (appearance->overline_rgba);
+    result->appearance.overline_rgba = clamp_rgba (gdk_rgba_copy (appearance->overline_rgba));
 
   if (appearance->strikethrough_rgba)
-    result->appearance.strikethrough_rgba = gdk_rgba_copy (appearance->strikethrough_rgba);
+    result->appearance.strikethrough_rgba = clamp_rgba (gdk_rgba_copy (appearance->strikethrough_rgba));
 
   return (PangoAttribute *)result;
 }
@@ -2475,9 +2405,6 @@ gtk_text_layout_create_display (GtkTextLayout *layout,
       else if (seg->type == &gtk_text_toggle_on_type ||
                seg->type == &gtk_text_toggle_off_type)
         {
-          /* Style may have changed, drop our
-             current cached style */
-          invalidate_cached_style (layout);
           /* Add the tag only after we have seen some non-toggle non-mark segment,
            * otherwise the tag is already accounted for by _gtk_text_btree_get_tags(). */
           if (!initial_toggle_segments)
@@ -2608,10 +2535,6 @@ gtk_text_layout_create_display (GtkTextLayout *layout,
           break;
         }
     }
-
-  /* Free this if we aren't in a loop */
-  if (layout->wrap_loop_count == 0)
-    invalidate_cached_style (layout);
 
   g_free (text);
   pango_attr_list_unref (attrs);
@@ -3855,7 +3778,7 @@ render_para (GskPangoRenderer   *crenderer,
              GtkTextLineDisplay *line_display,
              int                 selection_start_index,
              int                 selection_end_index,
-             const GdkRGBA      *selection,
+             const GdkColor     *selection_color,
              gboolean            draw_selection_text,
              float               cursor_alpha)
 {
@@ -3909,11 +3832,11 @@ render_para (GskPangoRenderer   *crenderer,
        */
       if (selection_start_index < byte_offset &&
           selection_end_index > pango_layout_line_get_length (line) + byte_offset &&
-          selection->alpha >= 1)
+          gdk_color_is_opaque (selection_color))
         {
-          gtk_snapshot_append_color (crenderer->snapshot,
-                                     selection,
-                                     &GRAPHENE_RECT_INIT (line_display->left_margin,
+          gtk_snapshot_append_color2 (crenderer->snapshot,
+                                      selection_color,
+                                      &GRAPHENE_RECT_INIT (line_display->left_margin,
                                                           selection_y,
                                                           screen_width,
                                                           selection_height));
@@ -3978,7 +3901,7 @@ render_para (GskPangoRenderer   *crenderer,
                                            PANGO_PIXELS (line_rect.width) -
                                            bounds.origin.x);
 
-                  gtk_snapshot_append_color (crenderer->snapshot, selection, &bounds);
+                  gtk_snapshot_append_color2 (crenderer->snapshot, selection_color, &bounds);
 
                   if (draw_selection_text)
                     {
@@ -3997,12 +3920,12 @@ render_para (GskPangoRenderer   *crenderer,
               if (line_rect.x > line_display->left_margin * PANGO_SCALE &&
                   ((line_display->direction == GTK_TEXT_DIR_LTR && selection_start_index < byte_offset) ||
                    (line_display->direction == GTK_TEXT_DIR_RTL && selection_end_index > byte_offset + pango_layout_line_get_length (line))))
-                gtk_snapshot_append_color (crenderer->snapshot,
-                                           selection,
-                                           &GRAPHENE_RECT_INIT (line_display->left_margin,
-                                                                selection_y,
-                                                                PANGO_PIXELS (line_rect.x) - line_display->left_margin,
-                                                                selection_height));
+                gtk_snapshot_append_color2 (crenderer->snapshot,
+                                            selection_color,
+                                            &GRAPHENE_RECT_INIT (line_display->left_margin,
+                                                                 selection_y,
+                                                                 PANGO_PIXELS (line_rect.x) - line_display->left_margin,
+                                                                 selection_height));
 
               if (line_rect.x + line_rect.width <
                   (screen_width + line_display->left_margin) * PANGO_SCALE &&
@@ -4013,9 +3936,9 @@ render_para (GskPangoRenderer   *crenderer,
                                       + screen_width
                                       - PANGO_PIXELS (line_rect.x)
                                       - PANGO_PIXELS (line_rect.width);
-                  gtk_snapshot_append_color (crenderer->snapshot,
-                                             selection,
-                                             &GRAPHENE_RECT_INIT (PANGO_PIXELS (line_rect.x) + PANGO_PIXELS (line_rect.width),
+                  gtk_snapshot_append_color2 (crenderer->snapshot,
+                                              selection_color,
+                                              &GRAPHENE_RECT_INIT (PANGO_PIXELS (line_rect.x) + PANGO_PIXELS (line_rect.width),
                                                                   selection_y,
                                                                   nonlayout_width,
                                                                   selection_height));
@@ -4028,8 +3951,9 @@ render_para (GskPangoRenderer   *crenderer,
                    (line_display->insert_index < byte_offset + pango_layout_line_get_length (line) ||
                     (at_last_line && line_display->insert_index == byte_offset + pango_layout_line_get_length (line))))
             {
-              GtkStyleContext *context;
-              GdkRGBA cursor_color;
+              GtkCssNode *node;
+              GtkCssStyle *style;
+              GdkColor cursor_color;
               graphene_rect_t bounds = {
                 .origin.x = line_display->x_offset + line_display->block_cursor.x,
                 .origin.y = line_display->block_cursor.y + line_display->top_margin,
@@ -4040,11 +3964,14 @@ render_para (GskPangoRenderer   *crenderer,
               /* we draw text using base color on filled cursor rectangle
                * of cursor color (normally white on black)
                */
-              context = _gtk_widget_get_style_context (crenderer->widget);
-              _gtk_style_context_get_cursor_color (context, &cursor_color, NULL);
+              node = gtk_widget_get_css_node (crenderer->widget);
+              style = gtk_css_node_get_style (node);
+
+              gtk_css_color_to_color (gtk_css_color_value_get_color (style->used->caret_color),
+                                      &cursor_color);
 
               gtk_snapshot_push_opacity (crenderer->snapshot, cursor_alpha);
-              gtk_snapshot_append_color (crenderer->snapshot, &cursor_color, &bounds);
+              gtk_snapshot_append_color2 (crenderer->snapshot, &cursor_color, &bounds);
 
               /* draw text under the cursor if any */
               if (!line_display->cursor_at_line_end)
@@ -4084,27 +4011,28 @@ snapshot_shape (PangoAttrShape         *attr,
 }
 
 void
-gtk_text_layout_snapshot (GtkTextLayout      *layout,
-                          GtkWidget          *widget,
-                          GtkSnapshot        *snapshot,
-                          const GdkRectangle *clip,
-                          float               cursor_alpha)
+gtk_text_layout_snapshot (GtkTextLayout         *layout,
+                          GtkWidget             *widget,
+                          GtkSnapshot           *snapshot,
+                          const graphene_rect_t *clip,
+                          gboolean               selection_style_changed,
+                          float                  cursor_alpha)
 {
   GtkTextLayoutPrivate *priv;
   GskPangoRenderer *crenderer;
-  GtkStyleContext *context;
   int offset_y;
   GtkTextIter selection_start, selection_end;
   int selection_start_line;
   int selection_end_line;
   gboolean have_selection;
   gboolean draw_selection_text;
-  const GdkRGBA *selection;
-  GdkRGBA color;
+  GdkColor selection_color;
   GtkSnapshot *cursor_snapshot;
   GtkTextBTree *btree;
   GtkTextLine *first_line;
   GtkTextLine *last_line;
+  GtkCssNode *node;
+  GtkCssStyle *style;
 
   g_return_if_fail (GTK_IS_TEXT_LAYOUT (layout));
   g_return_if_fail (layout->default_style != NULL);
@@ -4113,21 +4041,21 @@ gtk_text_layout_snapshot (GtkTextLayout      *layout,
 
   priv = GTK_TEXT_LAYOUT_GET_PRIVATE (layout);
 
-  if (clip->height <= 0)
+  if (clip->size.height <= 0)
     return;
 
   btree = _gtk_text_buffer_get_btree (layout->buffer);
 
-  first_line = _gtk_text_btree_find_line_by_y (btree, layout, clip->y, &offset_y);
+  first_line = _gtk_text_btree_find_line_by_y (btree, layout, clip->origin.y, &offset_y);
   if (first_line == NULL)
     return;
 
-  last_line = _gtk_text_btree_find_line_by_y (btree, layout, clip->y + clip->height - 1, NULL);
+  last_line = _gtk_text_btree_find_line_by_y (btree, layout, clip->origin.y + clip->size.height - 1, NULL);
   if (last_line == NULL)
     last_line = _gtk_text_btree_get_end_iter_line (btree);
 
-  context = gtk_widget_get_style_context (widget);
-  gtk_style_context_get_color (context, &color);
+  node = gtk_widget_get_css_node (widget);
+  style = gtk_css_node_get_style (node);
 
   gtk_snapshot_translate (snapshot, &GRAPHENE_POINT_INIT (0, offset_y));
   offset_y = 0;
@@ -4140,7 +4068,8 @@ gtk_text_layout_snapshot (GtkTextLayout      *layout,
 
   crenderer->widget = widget;
   crenderer->snapshot = snapshot;
-  crenderer->fg_color = &color;
+  gtk_css_color_to_color (gtk_css_color_value_get_color (style->used->color),
+                          &crenderer->fg_color);
 
   have_selection = gtk_text_buffer_get_selection_bounds (layout->buffer,
                                                          &selection_start,
@@ -4148,30 +4077,27 @@ gtk_text_layout_snapshot (GtkTextLayout      *layout,
   if (have_selection)
     {
       GtkCssNode *selection_node;
-      GdkRGBA text_color;
+      GdkColor text_color;
 
       selection_start_line = gtk_text_iter_get_line (&selection_start);
       selection_end_line = gtk_text_iter_get_line (&selection_end);
 
       selection_node = gtk_text_view_get_selection_node ((GtkTextView*)widget);
-      gtk_style_context_save_to_node (context, selection_node);
+      style = gtk_css_node_get_style (selection_node);
 
-      selection = gtk_css_color_value_get_rgba (_gtk_style_context_peek_property (context, GTK_CSS_PROPERTY_BACKGROUND_COLOR));
+      gtk_css_color_to_color (gtk_css_color_value_get_color (style->used->background_color),
+                              &selection_color);
+      gtk_css_color_to_color (gtk_css_color_value_get_color (style->used->color), &text_color);
 
-      gtk_style_context_get_color (context, &text_color);
-      draw_selection_text = text_color.alpha > 0;
-
-      gtk_style_context_restore (context);
+      draw_selection_text = !gdk_color_is_clear (&text_color);
     }
   else
     {
       selection_start_line = -1;
       selection_end_line = -1;
-      selection = NULL;
+      gdk_color_init (&selection_color, GDK_COLOR_STATE_SRGB, (float[]) { 0, 0, 0, 0 });
       draw_selection_text = FALSE;
     }
-
-  gtk_text_layout_wrap_loop_start (layout);
 
   for (GtkTextLine *line = first_line;
        line != NULL;
@@ -4186,6 +4112,7 @@ gtk_text_layout_snapshot (GtkTextLayout      *layout,
       if (line_display->height > 0)
         {
           g_assert (line_display->layout != NULL);
+          g_assert (!line_display->cursors_invalid);
 
           if (have_selection)
             {
@@ -4227,6 +4154,12 @@ gtk_text_layout_snapshot (GtkTextLayout      *layout,
             {
               if (line_display->has_block_cursor && gtk_widget_has_focus (widget))
                 g_clear_pointer (&line_display->node, gsk_render_node_unref);
+
+              if (selection_style_changed &&
+                  (selection_start_index != -1 || selection_end_index != -1))
+                {
+                  g_clear_pointer (&line_display->node, gsk_render_node_unref);
+                }
             }
 
           if (line_display->node == NULL &&
@@ -4237,7 +4170,7 @@ gtk_text_layout_snapshot (GtkTextLayout      *layout,
               gtk_snapshot_push_collect (snapshot);
               render_para (crenderer, line_display,
                            selection_start_index, selection_end_index,
-                           selection,
+                           &selection_color,
                            draw_selection_text,
                            cursor_alpha);
               line_display->node = gtk_snapshot_pop_collect (snapshot);
@@ -4257,8 +4190,14 @@ gtk_text_layout_snapshot (GtkTextLayout      *layout,
            */
           if (line_display->cursors != NULL)
             {
+              GdkDisplay *display;
+              GtkCssBoxes boxes;
+
               if (cursor_snapshot == NULL)
                 cursor_snapshot = gtk_snapshot_new ();
+
+              display = gtk_widget_get_display (widget);
+              gtk_css_boxes_init (&boxes, widget);
 
               for (int i = 0; i < line_display->cursors->len; i++)
                 {
@@ -4271,9 +4210,9 @@ gtk_text_layout_snapshot (GtkTextLayout      *layout,
                   if (cursor.is_insert || cursor.is_selection_bound)
                     gtk_snapshot_push_opacity (cursor_snapshot, cursor_alpha);
 
-                  gtk_snapshot_render_insertion_cursor (cursor_snapshot, context,
-                                                        line_display->x_offset, offset_y + line_display->top_margin,
-                                                        line_display->layout, cursor.pos, dir);
+                  gtk_css_style_snapshot_caret (&boxes, display, cursor_snapshot,
+                                                line_display->x_offset, offset_y + line_display->top_margin,
+                                                line_display->layout, cursor.pos, dir);
 
                   if (cursor.is_insert || cursor.is_selection_bound)
                     gtk_snapshot_pop (cursor_snapshot);
@@ -4289,8 +4228,6 @@ gtk_text_layout_snapshot (GtkTextLayout      *layout,
         break;
     }
 
-  gtk_text_layout_wrap_loop_end (layout);
-
   if (cursor_snapshot)
     {
       GskRenderNode *cursors;
@@ -4305,6 +4242,8 @@ gtk_text_layout_snapshot (GtkTextLayout      *layout,
 
   /* Only update eviction source once per snapshot */
   gtk_text_line_display_cache_delay_eviction (priv->cache);
+
+  gdk_color_finish (&crenderer->fg_color);
 
   gsk_pango_renderer_release (crenderer);
 }

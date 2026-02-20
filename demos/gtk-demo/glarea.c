@@ -25,9 +25,10 @@ static float rotation_angles[N_AXIS] = { 0.0 };
 
 /* The object we are drawing */
 static const GLfloat vertex_data[] = {
-  0.f,   0.5f,   0.f, 1.f,
-  0.5f, -0.366f, 0.f, 1.f,
- -0.5f, -0.366f, 0.f, 1.f,
+  /* coord */               /* color */
+  0.f,   0.5f,   0.f, 1.f,  1.f, 0.f, 0.f, 1.f,
+  0.5f, -0.366f, 0.f, 1.f,  0.f, 1.f, 0.f, 1.f,
+ -0.5f, -0.366f, 0.f, 1.f,  0.f, 0.f, 1.f, 1.f
 };
 
 /* Initialize the GL buffers */
@@ -129,6 +130,9 @@ init_shaders (const char *vertex_path,
   glAttachShader (program, vertex);
   glAttachShader (program, fragment);
 
+  glBindAttribLocation (program, 0, "in_position");
+  glBindAttribLocation (program, 1, "in_color");
+
   glLinkProgram (program);
 
   glGetProgramiv (program, GL_LINK_STATUS, &status);
@@ -221,16 +225,13 @@ static void
 realize (GtkWidget *widget)
 {
   const char *vertex_path, *fragment_path;
-  GdkGLContext *context;
 
   gtk_gl_area_make_current (GTK_GL_AREA (widget));
 
   if (gtk_gl_area_get_error (GTK_GL_AREA (widget)) != NULL)
     return;
 
-  context = gtk_gl_area_get_context (GTK_GL_AREA (widget));
-
-  if (gdk_gl_context_get_use_es (context))
+  if (gtk_gl_area_get_api (GTK_GL_AREA (widget)) == GDK_GL_API_GLES)
     {
       vertex_path = "/glarea/glarea-gles.vs.glsl";
       fragment_path = "/glarea/glarea-gles.fs.glsl";
@@ -280,7 +281,9 @@ draw_triangle (void)
   /* Use the vertices in our buffer */
   glBindBuffer (GL_ARRAY_BUFFER, position_buffer);
   glEnableVertexAttribArray (0);
-  glVertexAttribPointer (0, 4, GL_FLOAT, GL_FALSE, 0, 0);
+  glVertexAttribPointer (0, 4, GL_FLOAT, GL_FALSE, 32, 0);
+  glEnableVertexAttribArray (1);
+  glVertexAttribPointer (1, 4, GL_FLOAT, GL_FALSE, 32, (void *) 16);
 
   /* Draw the three vertices as a triangle */
   glDrawArrays (GL_TRIANGLES, 0, 3);
@@ -355,7 +358,6 @@ create_axis_slider (int axis)
 
   label = gtk_label_new (text);
   gtk_box_append (GTK_BOX (box), label);
-  gtk_widget_show (label);
 
   adj = gtk_adjustment_new (0.0, 0.0, 360.0, 1.0, 12.0, 0.0);
   g_signal_connect (adj, "value-changed",
@@ -364,9 +366,6 @@ create_axis_slider (int axis)
   slider = gtk_scale_new (GTK_ORIENTATION_HORIZONTAL, adj);
   gtk_box_append (GTK_BOX (box), slider);
   gtk_widget_set_hexpand (slider, TRUE);
-  gtk_widget_show (slider);
-
-  gtk_widget_show (box);
 
   return box;
 }
@@ -440,7 +439,7 @@ do_glarea (GtkWidget *do_widget)
     demo_window = create_glarea_window (do_widget);
 
   if (!gtk_widget_get_visible (demo_window))
-    gtk_widget_show (demo_window);
+    gtk_widget_set_visible (demo_window, TRUE);
   else
     gtk_window_destroy (GTK_WINDOW (demo_window));
 

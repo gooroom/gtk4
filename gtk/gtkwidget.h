@@ -22,8 +22,7 @@
  * GTK+ at ftp://ftp.gtk.org/pub/gtk/.
  */
 
-#ifndef __GTK_WIDGET_H__
-#define __GTK_WIDGET_H__
+#pragma once
 
 #if !defined (__GTK_H_INSIDE__) && !defined (GTK_COMPILATION)
 #error "Only <gtk/gtk.h> can be included directly."
@@ -31,8 +30,7 @@
 
 #include <gdk/gdk.h>
 #include <gsk/gsk.h>
-#include <gtk/gtkaccelgroup.h>
-#include <gtk/gtkborder.h>
+#include <gtk/gtkenums.h>
 #include <gtk/gtkshortcut.h>
 #include <gtk/gtkshortcutaction.h>
 #include <gtk/gtktypes.h>
@@ -69,13 +67,15 @@ typedef         GdkRectangle       GtkAllocation;
 /**
  * GtkTickCallback:
  * @widget: the widget
- * @frame_clock: the frame clock for the widget (same as calling gtk_widget_get_frame_clock())
- * @user_data: user data passed to gtk_widget_add_tick_callback().
+ * @frame_clock: the frame clock for the widget
+ * @user_data: user data passed to [method@Gtk.Widget.add_tick_callback].
  *
- * Callback type for adding a function to update animations. See gtk_widget_add_tick_callback().
+ * Callback type for adding a function to update animations.
  *
- * Returns: %G_SOURCE_CONTINUE if the tick callback should continue to be called,
- *  %G_SOURCE_REMOVE if the tick callback should be removed.
+ * See [method@Gtk.Widget.add_tick_callback].
+ *
+ * Returns: `G_SOURCE_CONTINUE` if the tick callback should continue
+ *   to be called, `G_SOURCE_REMOVE` if it should be removed
  */
 typedef gboolean (*GtkTickCallback) (GtkWidget     *widget,
                                      GdkFrameClock *frame_clock,
@@ -86,9 +86,10 @@ typedef gboolean (*GtkTickCallback) (GtkWidget     *widget,
  * @width: the widget’s desired width
  * @height: the widget’s desired height
  *
- * A `GtkRequisition` represents the desired size of a widget. See
- * [GtkWidget’s geometry management section](class.Widget.html#height-for-width-geometry-management) for
- * more information.
+ * Represents the desired size of a widget.
+ *
+ * See [GtkWidget’s geometry management section](class.Widget.html#height-for-width-geometry-management)
+ * for more information.
  */
 struct _GtkRequisition
 {
@@ -269,9 +270,9 @@ GDK_AVAILABLE_IN_ALL
 GType      gtk_widget_get_type            (void) G_GNUC_CONST;
 GDK_AVAILABLE_IN_ALL
 void       gtk_widget_unparent            (GtkWidget           *widget);
-GDK_AVAILABLE_IN_ALL
+GDK_DEPRECATED_IN_4_10_FOR(gtk_widget_set_visible or gtk_window_present)
 void       gtk_widget_show                (GtkWidget           *widget);
-GDK_AVAILABLE_IN_ALL
+GDK_DEPRECATED_IN_4_10_FOR(gtk_widget_set_visible)
 void       gtk_widget_hide                (GtkWidget           *widget);
 GDK_AVAILABLE_IN_ALL
 void       gtk_widget_map                 (GtkWidget           *widget);
@@ -470,14 +471,14 @@ void                  gtk_widget_set_child_visible      (GtkWidget    *widget,
 GDK_AVAILABLE_IN_ALL
 gboolean              gtk_widget_get_child_visible      (GtkWidget    *widget);
 
-GDK_AVAILABLE_IN_ALL
+GDK_DEPRECATED_IN_4_12_FOR(gtk_widget_get_width)
 int                   gtk_widget_get_allocated_width    (GtkWidget     *widget);
-GDK_AVAILABLE_IN_ALL
+GDK_DEPRECATED_IN_4_12_FOR(gtk_widget_get_height)
 int                   gtk_widget_get_allocated_height   (GtkWidget     *widget);
-GDK_AVAILABLE_IN_ALL
+GDK_DEPRECATED_IN_4_12_FOR(gtk_widget_get_baseline)
 int                   gtk_widget_get_allocated_baseline (GtkWidget     *widget);
 
-GDK_AVAILABLE_IN_ALL
+GDK_DEPRECATED_IN_4_12_FOR(gtk_widget_compute_bounds)
 void                  gtk_widget_get_allocation         (GtkWidget     *widget,
                                                          GtkAllocation *allocation);
 GDK_AVAILABLE_IN_ALL
@@ -498,6 +499,8 @@ GDK_AVAILABLE_IN_ALL
 int                   gtk_widget_get_width              (GtkWidget     *widget);
 GDK_AVAILABLE_IN_ALL
 int                   gtk_widget_get_height             (GtkWidget     *widget);
+GDK_AVAILABLE_IN_4_12
+int                   gtk_widget_get_baseline           (GtkWidget     *widget);
 GDK_AVAILABLE_IN_ALL
 int                   gtk_widget_get_size               (GtkWidget     *widget,
                                                          GtkOrientation orientation);
@@ -607,7 +610,7 @@ GDK_AVAILABLE_IN_ALL
 gboolean     gtk_widget_is_ancestor     (GtkWidget      *widget,
                                          GtkWidget      *ancestor);
 
-GDK_AVAILABLE_IN_ALL
+GDK_DEPRECATED_IN_4_12_FOR(gtk_widget_compute_point)
 gboolean     gtk_widget_translate_coordinates (GtkWidget  *src_widget,
                                                GtkWidget  *dest_widget,
                                                double      src_x,
@@ -636,10 +639,10 @@ GDK_AVAILABLE_IN_ALL
 PangoContext *gtk_widget_create_pango_context (GtkWidget   *widget);
 GDK_AVAILABLE_IN_ALL
 PangoContext *gtk_widget_get_pango_context    (GtkWidget   *widget);
-GDK_AVAILABLE_IN_ALL
+GDK_DEPRECATED_IN_4_16
 void gtk_widget_set_font_options (GtkWidget                  *widget,
                                   const cairo_font_options_t *options);
-GDK_AVAILABLE_IN_ALL
+GDK_DEPRECATED_IN_4_16
 const cairo_font_options_t *gtk_widget_get_font_options (GtkWidget *widget);
 GDK_AVAILABLE_IN_ALL
 PangoLayout  *gtk_widget_create_pango_layout  (GtkWidget   *widget,
@@ -706,7 +709,7 @@ void            gtk_requisition_free     (GtkRequisition       *requisition);
 GDK_AVAILABLE_IN_ALL
 gboolean     gtk_widget_in_destruction (GtkWidget *widget);
 
-GDK_AVAILABLE_IN_ALL
+GDK_DEPRECATED_IN_4_10
 GtkStyleContext * gtk_widget_get_style_context (GtkWidget *widget);
 
 GDK_AVAILABLE_IN_ALL
@@ -727,15 +730,15 @@ void gtk_widget_remove_tick_callback (GtkWidget       *widget,
 
 /**
  * gtk_widget_class_bind_template_callback:
- * @widget_class: a `GtkWidgetClass`
+ * @widget_class: a widget class
  * @callback: the callback symbol
  *
  * Binds a callback function defined in a template to the @widget_class.
  *
- * This macro is a convenience wrapper around the
- * gtk_widget_class_bind_template_callback_full() function. It is not
- * supported after gtk_widget_class_set_template_scope() has been used
- * on @widget_class.
+ * This macro is a convenience wrapper around
+ * [method@Gtk.WidgetClass.bind_template_callback_full]. It is not
+ * supported after [method@Gtk.WidgetClass.set_template_scope] has been
+ * called on @widget_class.
  */
 #define gtk_widget_class_bind_template_callback(widget_class, callback) \
   gtk_widget_class_bind_template_callback_full (GTK_WIDGET_CLASS (widget_class), \
@@ -744,14 +747,14 @@ void gtk_widget_remove_tick_callback (GtkWidget       *widget,
 
 /**
  * gtk_widget_class_bind_template_child:
- * @widget_class: a `GtkWidgetClass`
+ * @widget_class: a widget class
  * @TypeName: the type name of this widget
  * @member_name: name of the instance member in the instance struct for @data_type
  *
  * Binds a child widget defined in a template to the @widget_class.
  *
- * This macro is a convenience wrapper around the
- * gtk_widget_class_bind_template_child_full() function.
+ * This macro is a convenience wrapper around
+ * [method@Gtk.WidgetClass.bind_template_child_full].
  *
  * This macro will use the offset of the @member_name inside the @TypeName
  * instance structure.
@@ -764,16 +767,17 @@ void gtk_widget_remove_tick_callback (GtkWidget       *widget,
 
 /**
  * gtk_widget_class_bind_template_child_internal:
- * @widget_class: a `GtkWidgetClass`
+ * @widget_class: a widget class
  * @TypeName: the type name, in CamelCase
  * @member_name: name of the instance member in the instance struct for @data_type
  *
- * Binds a child widget defined in a template to the @widget_class, and
- * also makes it available as an internal child in GtkBuilder, under the
- * name @member_name.
+ * Binds a child widget defined in a template to the @widget_class.
  *
- * This macro is a convenience wrapper around the
- * gtk_widget_class_bind_template_child_full() function.
+ * Additionally, the child widget is made available as an internal
+ * child in `GtkBuilder`, under the name @member_name.
+ *
+ * This macro is a convenience wrapper around
+ * [method@Gtk.WidgetClass.bind_template_child_full].
  *
  * This macro will use the offset of the @member_name inside the @TypeName
  * instance structure.
@@ -786,18 +790,18 @@ void gtk_widget_remove_tick_callback (GtkWidget       *widget,
 
 /**
  * gtk_widget_class_bind_template_child_private:
- * @widget_class: a `GtkWidgetClass`
+ * @widget_class: a widget class
  * @TypeName: the type name of this widget
  * @member_name: name of the instance private member in the private struct for @data_type
  *
  * Binds a child widget defined in a template to the @widget_class.
  *
- * This macro is a convenience wrapper around the
- * gtk_widget_class_bind_template_child_full() function.
+ * This macro is a convenience wrapper around
+ * [method@GtkWidgetClass.bind_template_child_full].
  *
  * This macro will use the offset of the @member_name inside the @TypeName
- * private data structure (it uses G_PRIVATE_OFFSET(), so the private struct
- * must be added with G_ADD_PRIVATE()).
+ * private data structure (it uses `G_PRIVATE_OFFSET()`, so the private struct
+ * must be added with `G_ADD_PRIVATE())`.
  */
 #define gtk_widget_class_bind_template_child_private(widget_class, TypeName, member_name) \
   gtk_widget_class_bind_template_child_full (widget_class, \
@@ -807,16 +811,17 @@ void gtk_widget_remove_tick_callback (GtkWidget       *widget,
 
 /**
  * gtk_widget_class_bind_template_child_internal_private:
- * @widget_class: a `GtkWidgetClass`
+ * @widget_class: a widget class
  * @TypeName: the type name, in CamelCase
  * @member_name: name of the instance private member on the private struct for @data_type
  *
- * Binds a child widget defined in a template to the @widget_class, and
- * also makes it available as an internal child in GtkBuilder, under the
- * name @member_name.
+ * Binds a child widget defined in a template to the @widget_class.
  *
- * This macro is a convenience wrapper around the
- * gtk_widget_class_bind_template_child_full() function.
+ * Additionally, the child is made available as an internal child
+ * in `GtkBuilder`, under the name @member_name.
+ *
+ * This macro is a convenience wrapper around
+ * [method@Gtk.WidgetClass.bind_template_child_full].
  *
  * This macro will use the offset of the @member_name inside the @TypeName
  * private data structure.
@@ -928,17 +933,19 @@ GDK_AVAILABLE_IN_ALL
 void                    gtk_widget_set_css_classes      (GtkWidget   *widget,
                                                          const char **classes);
 
-
+GDK_AVAILABLE_IN_4_10
+void                    gtk_widget_get_color            (GtkWidget   *widget,
+                                                         GdkRGBA     *color);
 
 
 /**
  * GtkWidgetActionActivateFunc:
  * @widget: the widget to which the action belongs
  * @action_name: the action name
- * @parameter: parameter for activation
+ * @parameter: (nullable): parameter for activation
  *
  * The type of the callback functions used for activating
- * actions installed with gtk_widget_class_install_action().
+ * actions installed with [method@Gtk.WidgetClass.install_action].
  *
  * The @parameter must match the @parameter_type of the action.
  */
@@ -977,9 +984,16 @@ void                    gtk_widget_class_set_accessible_role    (GtkWidgetClass 
 GDK_AVAILABLE_IN_ALL
 GtkAccessibleRole       gtk_widget_class_get_accessible_role    (GtkWidgetClass    *widget_class);
 
+GDK_AVAILABLE_IN_4_18
+void                    gtk_widget_set_limit_events             (GtkWidget         *widget,
+                                                                 gboolean           limit_events);
+GDK_AVAILABLE_IN_4_18
+gboolean                gtk_widget_get_limit_events             (GtkWidget         *widget);
+
+
+
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(GtkWidget, g_object_unref)
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(GtkRequisition, gtk_requisition_free)
 
 G_END_DECLS
 
-#endif /* __GTK_WIDGET_H__ */

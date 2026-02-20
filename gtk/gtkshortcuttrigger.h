@@ -17,8 +17,7 @@
  * Authors: Benjamin Otte <otte@gnome.org>
  */
 
-#ifndef __GTK_SHORTCUT_TRIGGER_H__
-#define __GTK_SHORTCUT_TRIGGER_H__
+#pragma once
 
 #if !defined (__GTK_H_INSIDE__) && !defined (GTK_COMPILATION)
 #error "Only <gtk/gtk.h> can be included directly."
@@ -82,7 +81,7 @@ GtkShortcutTrigger *    gtk_never_trigger_get                   (void);
 /**
  * GtkKeyvalTrigger:
  *
- * A `GtkShortcutTrigger` that triggers when a specific keyval and modifiers are pressed.
+ * Triggers when a specific keyval and modifiers are pressed.
  */
 
 GDK_AVAILABLE_IN_ALL
@@ -101,7 +100,7 @@ guint                   gtk_keyval_trigger_get_keyval           (GtkKeyvalTrigge
 /**
  * GtkMnemonicTrigger:
  *
- * A `GtkShortcutTrigger` that triggers when a specific mnemonic is pressed.
+ * Triggers when a specific mnemonic is pressed.
  *
  * Mnemonics require a *mnemonic modifier* (typically <kbd>Alt</kbd>) to be
  * pressed together with the mnemonic key.
@@ -119,9 +118,9 @@ guint                   gtk_mnemonic_trigger_get_keyval         (GtkMnemonicTrig
 /**
  * GtkAlternativeTrigger:
  *
- * A `GtkShortcutTrigger` that combines two triggers.
+ * Combines two shortcut triggers.
  *
- * The `GtkAlternativeTrigger` triggers when either of two trigger.
+ * The `GtkAlternativeTrigger` triggers when either of the two trigger.
  *
  * This can be cascaded to combine more than two triggers.
  */
@@ -139,4 +138,3 @@ GtkShortcutTrigger *    gtk_alternative_trigger_get_second      (GtkAlternativeT
 
 G_END_DECLS
 
-#endif /* __GTK_SHORTCUT_TRIGGER_H__ */

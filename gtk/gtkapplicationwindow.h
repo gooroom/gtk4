@@ -17,15 +17,14 @@
  * Author: Ryan Lortie <desrt@desrt.ca>
  */
 
-#ifndef __GTK_APPLICATION_WINDOW_H__
-#define __GTK_APPLICATION_WINDOW_H__
+#pragma once
 
 #if !defined (__GTK_H_INSIDE__) && !defined (GTK_COMPILATION)
 #error "Only <gtk/gtk.h> can be included directly."
 #endif
 
 #include <gtk/gtkwindow.h>
-#include <gtk/gtkshortcutswindow.h>
+#include <gtk/deprecated/gtkshortcutswindow.h>
 
 G_BEGIN_DECLS
 
@@ -75,10 +74,10 @@ gboolean    gtk_application_window_get_show_menubar (GtkApplicationWindow *windo
 GDK_AVAILABLE_IN_ALL
 guint       gtk_application_window_get_id           (GtkApplicationWindow *window);
 
-GDK_AVAILABLE_IN_ALL
+GDK_DEPRECATED_IN_4_18
 void        gtk_application_window_set_help_overlay (GtkApplicationWindow *window,
                                                      GtkShortcutsWindow   *help_overlay);
-GDK_AVAILABLE_IN_ALL
+GDK_DEPRECATED_IN_4_18
 GtkShortcutsWindow *
             gtk_application_window_get_help_overlay (GtkApplicationWindow *window);
 
@@ -86,4 +85,3 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(GtkApplicationWindow, g_object_unref)
 
 G_END_DECLS
 
-#endif /* __GTK_APPLICATION_WINDOW_H__ */

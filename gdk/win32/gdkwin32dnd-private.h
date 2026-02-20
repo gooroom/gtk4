@@ -15,8 +15,7 @@
  * License along with this library. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef __GDK_WIN32_DND_PRIVATE_H__
-#define __GDK_WIN32_DND_PRIVATE_H__
+#pragma once
 
 #if !defined (__GDKWIN32_H_INSIDE__) && !defined (GTK_COMPILATION)
 #error "Only <gdk/gdkwin32.h> can be included directly."
@@ -53,10 +52,10 @@ struct _GdkWin32Drag
    */
   GdkSurface      *grab_surface;
 
-  /* The window currently under cursor.
+  /* The HWND currently under cursor.
    * Will be INVALID_HANDLE_VALUE (not NULL!) if it is not known
    */
-  HWND             dest_window;
+  HWND             dest_hwnd;
 
   /* The surface that we move along with the cursor to indicate
    * what exactly is being dragged.
@@ -84,6 +83,9 @@ struct _GdkWin32Drag
   guint drag_status : 4;   /* Current status of drag */
   guint drop_failed : 1;   /* Whether the drop was unsuccessful */
   guint handle_events : 1; /* Whether handle_event() should do anything */
+
+  /* keep track of thread data for the DnD op, kept in the GdkDisplay that we create, a GdkWin32DndThread structure */
+  void *dnd_thread_items;
 };
 
 struct _GdkWin32DragClass
@@ -92,11 +94,10 @@ struct _GdkWin32DragClass
 };
 
 
-gpointer _gdk_win32_dnd_thread_main                      (gpointer         data);
+gpointer _gdk_win32_dnd_thread_main           (gpointer    data);
 
-GdkDrag *_gdk_win32_find_drag_for_dest_window     (HWND             dest_window);
+GdkDrag *gdk_win32_find_drag_for_dest_surface (GdkSurface *surface);
 
 
 G_END_DECLS
 
-#endif /* __GDK_WIN32_DND_PRIVATE_H__ */

@@ -49,7 +49,7 @@ G_DEFINE_TYPE (GdkMacosMonitor, gdk_macos_monitor, GDK_TYPE_MONITOR)
 /**
  * gdk_macos_monitor_get_workarea:
  * @monitor: a `GdkMonitor`
- * @workarea: (out): a `GdkRectangle` to be filled with the monitor workarea
+ * @geometry: (out): a `GdkRectangle` to be filled with the monitor geometry
  *
  * Retrieves the size and position of the “work area” on a monitor
  * within the display coordinate space.
@@ -163,7 +163,6 @@ GetSubpixelLayout (CGDirectDisplayID screen_id)
 char *
 _gdk_macos_monitor_get_localized_name (NSScreen *screen)
 {
-#ifdef AVAILABLE_MAC_OS_X_VERSION_10_15_AND_LATER
   GDK_BEGIN_MACOS_ALLOC_POOL;
 
   NSString *str;
@@ -177,9 +176,6 @@ _gdk_macos_monitor_get_localized_name (NSScreen *screen)
   GDK_END_MACOS_ALLOC_POOL;
 
   return g_steal_pointer (&name);
-#else
-  return NULL;
-#endif
 }
 
 char *
@@ -215,7 +211,6 @@ gdk_macos_monitor_display_link_cb (GdkMacosMonitor *self)
 {
   gint64 presentation_time;
   gint64 refresh_interval;
-  gint64 now;
   GList *iter;
 
   g_assert (GDK_IS_MACOS_MONITOR (self));
@@ -225,7 +220,6 @@ gdk_macos_monitor_display_link_cb (GdkMacosMonitor *self)
 
   presentation_time = self->display_link->presentation_time;
   refresh_interval = self->display_link->refresh_interval;
-  now = g_source_get_time ((GSource *)self->display_link);
 
   iter = self->awaiting_frames.head;
 
@@ -333,7 +327,7 @@ _gdk_macos_monitor_reconfigure (GdkMacosMonitor *self)
   gdk_monitor_set_physical_size (GDK_MONITOR (self), width_mm, height_mm);
   gdk_monitor_set_scale_factor (GDK_MONITOR (self), scale_factor);
   gdk_monitor_set_refresh_rate (GDK_MONITOR (self), refresh_rate);
-  gdk_monitor_set_subpixel_layout (GDK_MONITOR (self), GDK_SUBPIXEL_LAYOUT_UNKNOWN);
+  gdk_monitor_set_subpixel_layout (GDK_MONITOR (self), subpixel_layout);
 
   self->workarea = [screen visibleFrame];
 

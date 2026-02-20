@@ -3,24 +3,16 @@ csstest_env.set('GTK_A11Y', 'test')
 csstest_env.set('GSK_RENDERER', 'cairo')
 csstest_env.set('G_TEST_SRCDIR', meson.current_source_dir())
 csstest_env.set('G_TEST_BUILDDIR', meson.current_build_dir())
-csstest_env.set('GIO_USE_VFS', 'local')
-csstest_env.set('GSETTINGS_BACKEND', 'memory')
-csstest_env.set('G_ENABLE_DIAGNOSTIC', '0')
-csstest_env.set('GDK_DEBUG', 'default-settings')
 
 subdir('parser')
 subdir('nodes')
 subdir('style')
 subdir('change')
 
-testexecdir = join_paths(installed_test_bindir, 'css')
-testdatadir = join_paths(installed_test_datadir, 'css')
-
-test_api = executable('api', 'api.c',
+test_api = executable('api',
+  sources: ['api.c'],
   c_args: common_cflags,
   dependencies: libgtk_dep,
-  install: get_option('install-tests'),
-  install_dir: testexecdir,
 )
 
 test('api', test_api,
@@ -30,12 +22,11 @@ test('api', test_api,
   suite: 'css',
 )
 
-test_data = executable('data', 'data.c',
-  c_args: common_cflags,
+test_data = executable('data',
+  sources: ['data.c'],
+  c_args: common_cflags + ['-DGTK_COMPILATION'],
   include_directories: [confinc, ],
   dependencies: libgtk_static_dep,
-  install: get_option('install-tests'),
-  install_dir: testexecdir,
 )
 
 test('data', test_data,
@@ -45,11 +36,10 @@ test('data', test_data,
   suite: 'css',
 )
 
-transition = executable('transition', 'transition.c',
-  c_args: common_cflags,
+transition = executable('transition',
+  sources: ['transition.c'],
+  c_args: common_cflags + ['-DGTK_COMPILATION'],
   dependencies: libgtk_static_dep,
-  install: get_option('install-tests'),
-  install_dir: testexecdir,
 )
 
 test('transition', transition,
@@ -59,49 +49,28 @@ test('transition', transition,
      suite: 'css'
 )
 
-if get_option('install-tests')
-  conf = configuration_data()
-  conf.set('libexecdir', gtk_libexecdir)
-  configure_file(input: 'api.test.in',
-    output: 'api.test',
-    configuration: conf,
-    install_dir: testdatadir,
-  )
+color = executable('color',
+  sources: ['color.c'],
+  c_args: common_cflags + ['-DGTK_COMPILATION'],
+  dependencies: libgtk_static_dep,
+)
 
-  conf = configuration_data()
-  conf.set('libexecdir', gtk_libexecdir)
-  configure_file(input: 'data.test.in',
-    output: 'data.test',
-    configuration: conf,
-    install_dir: testdatadir,
-  )
-endif
+test('color', color,
+     args: [ '--tap', '-k'],
+     protocol: 'tap',
+     env: csstest_env,
+     suite: 'css'
+)
 
-if false and get_option ('profiler')
+compute = executable('compute',
+  sources: ['compute.c'],
+  c_args: common_cflags + ['-DGTK_COMPILATION'],
+  dependencies: libgtk_static_dep
+)
 
-  adwaita_env = csstest_env
-  adwaita_env.set('GTK_THEME', 'Adwaita')
-  test('performance-adwaita', test_performance,
-    args: [
-      '--mark', 'css validation',
-      '--name', 'performance-adwaita',
-      '--output', join_paths(meson.current_build_dir(), 'output'),
-      join_paths(meson.current_build_dir(), '../../demos/widget-factory/gtk4-widget-factory'),
-    ],
-    env: adwaita_env,
-    suite: [ 'css' ],
-  )
-
-  empty_env = csstest_env
-  empty_env.set('GTK_THEME', 'Empty')
-  test('performance-empty', test_performance,
-    args: [
-      '--mark', 'css validation',
-      '--name', 'performance-empty',
-      '--output', join_paths(meson.current_build_dir(), 'output'),
-      join_paths(meson.current_build_dir(), '../../demos/widget-factory/gtk4-widget-factory'),
-    ],
-    env: empty_env,
-    suite: [ 'css' ],
-  )
-endif
+test('compute', compute,
+  args: [ '--tap', '-k'],
+  protocol: 'tap',
+  env: csstest_env,
+  suite: 'css'
+)

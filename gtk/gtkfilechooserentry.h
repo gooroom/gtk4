@@ -16,10 +16,9 @@
  * License along with this library. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef __GTK_FILE_CHOOSER_ENTRY_H__
-#define __GTK_FILE_CHOOSER_ENTRY_H__
+#pragma once
 
-#include "gtkfilechooser.h"
+#include "deprecated/gtkfilechooser.h"
 
 G_BEGIN_DECLS
 
@@ -44,7 +43,8 @@ gboolean           _gtk_file_chooser_entry_get_is_folder      (GtkFileChooserEnt
 void               _gtk_file_chooser_entry_select_filename    (GtkFileChooserEntry *chooser_entry);
 void               _gtk_file_chooser_entry_set_file_filter    (GtkFileChooserEntry *chooser_entry,
                                                                GtkFileFilter       *filter);
+void               gtk_file_chooser_entry_set_text            (GtkFileChooserEntry *entry,
+                                                               const char          *text);
 
 G_END_DECLS
 
-#endif /* __GTK_FILE_CHOOSER_ENTRY_H__ */

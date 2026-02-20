@@ -1,7 +1,5 @@
-Title: Compiling the GTK Libraries
+Title: Building GTK
 Slug: gtk-building
-
-## Building GTK
 
 Before we get into the details of how to compile GTK, we should
 mention that in many cases, binary packages of GTK prebuilt for
@@ -36,17 +34,16 @@ You can get a list of all available options for the build by
 running `meson configure`.
 
 After Meson successfully configured the build directory, you then
-can run the build, using Ninja:
+can build and install GTK:
 
 ```
-cd builddir
-ninja
-ninja install
+meson compile -Cbuilddir
+meson install -Cbuilddir
 ```
 
 If you don't have permission to write to the directory you are
 installing in, you may have to change to root temporarily before
-running `ninja install`.
+running `meson install`.
 
 Several environment variables are useful to pass to set before
 running *meson*. `CPPFLAGS` contains options to pass to the C
@@ -114,10 +111,10 @@ responsible for controlling the debugging features of GTK with
 
 ## Dependencies
 
-Before you can compile the GTK widget toolkit, you need to have
-various other tools and libraries installed on your
-system. Dependencies of GTK have their own build systems, so
-you will need to refer to their own installation instructions.
+Before you can compile GTK, you need to have various other tools and
+libraries installed on your system. Dependencies of GTK have their own
+build systems, so you will need to refer to their own installation
+instructions.
 
 A particular important tool used by GTK to find its dependencies
 is `pkg-config`.
@@ -142,7 +139,7 @@ Other libraries are maintained separately.
   file formats. It is available [here](ttps://download.gnome.org/sources/gdk-pixbuf/).
 - [Pango](http://www.pango.org) is a library for internationalized
   text handling. It is available [here](https://download.gnome.org/sources/pango/).
-- [GObject Introspection](https://wiki.gnome.org/Projects/GObjectIntrospection)
+- [GObject Introspection](https://gitlab.gnome.org/GNOME/gobject-introspection)
   is a framework for making introspection data available to language
   bindings. It is available [here](https://download.gnome.org/sources/gobject-introspection/).
 - The [GNU libiconv](https://www.gnu.org/software/libiconv/) library
@@ -158,8 +155,8 @@ Other libraries are maintained separately.
   the development environment for these libraries that your
   operating system vendor provides.
 - The [fontconfig](https://www.freedesktop.org/wiki/Software/fontconfig/)
-  library provides Pango with a standard way of locating
-  fonts and matching them against font names.
+  library provides Pango with a standard way of locating fonts and matching
+  them against font names.
 - [Cairo](https://www.cairographics.org) is a graphics library that
   supports vector graphics and image compositing. Both Pango and GTK
   use Cairo for drawing. Note that we also need the auxiliary cairo-gobject
@@ -220,15 +217,14 @@ To see a summary of all supported options and their allowed values, run
 meson configure builddir
 ```
 
-### `x11-backend`, `win32-backend`, `broadway-backend`, `wayland-backend` and `macos-backend`
+### `x11-backend`, `win32-backend`, `broadway-backend`, `wayland-backend`, `macos-backend` and `android-backend`
 
-Enable specific backends for GDK.  If none of these options
-are given, the Wayland backend will be enabled by default,
-if the platform is Linux; the X11 backend will also be enabled
-by default, unless the platform is Windows, in which case the
-default is win32, or the platform is macOS, in which case the
-default is macOS. If any backend is explicitly enabled or disabled,
-no other platform will be enabled automatically.
+Enable specific backends for GDK.  If none of these options are given, the
+Wayland backend will be enabled by default, if the platform is Linux; the
+X11 backend will also be enabled by default, unless the platform is Windows,
+in which case the default is win32, or the platform is macOS, in which case
+the default is macOS. If any backend is explicitly enabled or disabled, no
+other platform will be enabled automatically.
 
 ### `vulkan`
 
@@ -236,23 +232,17 @@ By default, GTK will try to build with support for the Vulkan graphics
 API in addition to cairo and OpenGL. This option can be used to explicitly
 control whether Vulkan should be used.
 
-### `xinerama`
-
-By default, GTK will try to link against the Xinerama libraries
-if they are found. This option can be used to explicitly control
-whether Xinerama should be used.
-
-### `media`
+### `media-gstreamer`
 
 By default, GTK will try to build the gstreamer backend for
-media playback support. This option can be used to explicitly
+media playback support. These options can be used to explicitly
 control which media backends should be built.
 
-### `print`
+### `print-cups` and `print-cpdb`
 
-By default, GTK will try to build various print backends
-if their dependencies are found. This option can be used
-to explicitly control which print backends should be built.
+By default, GTK will try to build the cups and file print backends
+if their dependencies are found. These options can be used to
+explicitly control which print backends should be built.
 
 ### `cloudproviders`
 
@@ -274,18 +264,19 @@ support in the file chooser.
 This option controls whether GTK should use colord for color
 calibration support in the cups print backend.
 
-### `gtk_doc` and `man-pages`
+### `accesskit`
 
-The *gtk-doc* package is used to generate the reference documentation
-included with GTK. By default support for *gtk-doc* is disabled
+This option controls whether GTK should include the AccessKit backend
+for accessibility. This backend supports Windows and macOS. It requires
+the accesskit-c bindings.
+
+### `documentation`, `man-pages` and `screenshots`
+
+The *gi-docgen* package is used to generate the reference documentation
+included with GTK. By default support for *gi-docgen* is disabled
 because it requires various extra dependencies to be installed.
-If you have *gtk-doc* and *pandoc* installed and are modifying GTK,
-you may want to enable *gtk-doc* support by passing in `-Dgtk_doc=true`.
-
-Additionally, some tools provided by GTK have their own
-manual pages generated using a similar set of dependencies;
-if you have *xsltproc* then you can generate manual pages by
-passing `-Dman-pages=true` when configuring the build.
+Introspection needs to be enabled, since the documentation is generated
+from introspection data.
 
 ### `introspection`
 
@@ -294,9 +285,14 @@ is mainly useful for shortening turnaround times on developer
 systems. Installed builds of GTK should always have introspection
 support.
 
-### `build-tests`, `install-tests`, `demos`
+### `build-testsuite`
 
-By default, GTK will build quite a few tests and demos.
+If you want to run the testsuite to ensure that your GTK build
+works, you should enable it with this option.
+
+### `build-tests`, `build-examples`, `build-demos`
+
+By default, GTK will build quite a few tests, examples and demos.
 While these are useful on a developer system, they are not
 needed when GTK is built e.g. for a flatpak runtime. These
 options allow to disable building tests and demos.

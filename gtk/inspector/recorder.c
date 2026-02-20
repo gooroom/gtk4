@@ -23,14 +23,14 @@
 #include <gtk/gtkbox.h>
 #include <gtk/gtkdragsource.h>
 #include <gtk/gtkeventcontroller.h>
-#include <gtk/gtkfilechooserdialog.h>
+#include <gtk/gtkfiledialog.h>
 #include <gtk/gtkinscription.h>
+#include <gtk/gtkimage.h>
 #include <gtk/gtklabel.h>
 #include <gtk/gtklistbox.h>
 #include <gtk/gtklistitem.h>
 #include <gtk/gtklistview.h>
-#include <gtk/gtkliststore.h>
-#include <gtk/gtkmessagedialog.h>
+#include <gtk/gtkalertdialog.h>
 #include <gtk/gtkpicture.h>
 #include <gtk/gtkpopover.h>
 #include <gtk/gtksignallistitemfactory.h>
@@ -38,25 +38,154 @@
 #include <gtk/gtktogglebutton.h>
 #include <gtk/gtktreeexpander.h>
 #include <gtk/gtktreelistmodel.h>
-#include <gtk/gtktreemodel.h>
-#include <gtk/gtktreeview.h>
 #include <gtk/gtkstack.h>
+#include <gtk/gtknoselection.h>
+#include <gtk/gtkcolumnview.h>
+#include <gtk/gtkcolumnviewcolumn.h>
 #include <gsk/gskrendererprivate.h>
 #include <gsk/gskrendernodeprivate.h>
 #include <gsk/gskroundedrectprivate.h>
 #include <gsk/gsktransformprivate.h>
 
+#include <cairo-gobject.h>
 #include <glib/gi18n-lib.h>
+#include <gdk/gdkdmabufprivate.h>
+#include <gdk/gdkdmabuftextureprivate.h>
+#include <gdk/gdkgltextureprivate.h>
+#include <gdk/gdkmemorytextureprivate.h>
+#include <gdk/gdksubsurfaceprivate.h>
+#include <gdk/gdksurfaceprivate.h>
 #include <gdk/gdktextureprivate.h>
+#include <gdk/gdkrgbaprivate.h>
+#include <gdk/gdkcolorstateprivate.h>
 #include "gtk/gtkdebug.h"
 #include "gtk/gtkbuiltiniconprivate.h"
 #include "gtk/gtkrendernodepaintableprivate.h"
+#include "gdk/gdkcairoprivate.h"
 
 #include "recording.h"
 #include "renderrecording.h"
 #include "startrecording.h"
 #include "eventrecording.h"
 #include "recorderrow.h"
+
+/* {{{ ObjectProperty object */
+
+typedef struct _ObjectProperty ObjectProperty;
+
+G_DECLARE_FINAL_TYPE (ObjectProperty, object_property, OBJECT, PROPERTY, GObject);
+
+struct _ObjectProperty
+{
+  GObject parent;
+
+  char *name;
+  char *value;
+  GdkTexture *texture;
+};
+
+enum {
+  OBJECT_PROPERTY_PROP_NAME = 1,
+  OBJECT_PROPERTY_PROP_VALUE,
+  OBJECT_PROPERTY_PROP_TEXTURE,
+  OBJECT_PROPERTY_NUM_PROPERTIES
+};
+
+G_DEFINE_TYPE (ObjectProperty, object_property, G_TYPE_OBJECT);
+
+static void
+object_property_init (ObjectProperty *self)
+{
+}
+
+static void
+object_property_finalize (GObject *object)
+{
+  ObjectProperty *self = OBJECT_PROPERTY (object);
+
+  g_free (self->name);
+  g_free (self->value);
+  g_clear_object (&self->texture);
+
+  G_OBJECT_CLASS (object_property_parent_class)->finalize (object);
+}
+
+static void
+object_property_get_property (GObject    *object,
+                              guint       property_id,
+                              GValue     *value,
+                              GParamSpec *pspec)
+{
+  ObjectProperty *self = OBJECT_PROPERTY (object);
+
+  switch (property_id)
+    {
+    case OBJECT_PROPERTY_PROP_NAME:
+      g_value_set_string (value, self->name);
+      break;
+
+    case OBJECT_PROPERTY_PROP_VALUE:
+      g_value_set_string (value, self->value ? self->value : "");
+      break;
+
+    case OBJECT_PROPERTY_PROP_TEXTURE:
+      g_value_set_object (value, self->value);
+      break;
+
+    default:
+      G_OBJECT_WARN_INVALID_PROPERTY_ID (object, property_id, pspec);
+      break;
+    }
+}
+
+static void
+object_property_class_init (ObjectPropertyClass *class)
+{
+  GObjectClass *object_class = G_OBJECT_CLASS (class);
+  GParamSpec *pspec;
+
+  object_class->finalize = object_property_finalize;
+  object_class->get_property = object_property_get_property;
+
+  pspec = g_param_spec_string ("name", NULL, NULL,
+                               NULL,
+                               G_PARAM_READABLE |
+                               G_PARAM_STATIC_STRINGS);
+
+  g_object_class_install_property (object_class, OBJECT_PROPERTY_PROP_NAME, pspec);
+
+  pspec = g_param_spec_string ("value", NULL, NULL,
+                               NULL,
+                               G_PARAM_READABLE |
+                               G_PARAM_STATIC_STRINGS);
+
+  g_object_class_install_property (object_class, OBJECT_PROPERTY_PROP_VALUE, pspec);
+
+  pspec = g_param_spec_object ("texture", NULL, NULL,
+                               GDK_TYPE_TEXTURE,
+                               G_PARAM_READABLE |
+                               G_PARAM_STATIC_STRINGS);
+
+  g_object_class_install_property (object_class, OBJECT_PROPERTY_PROP_TEXTURE, pspec);
+}
+
+static ObjectProperty *
+object_property_new (const char *name,
+                     const char *value,
+                     GdkTexture *texture)
+{
+  ObjectProperty *self;
+
+  self = g_object_new (object_property_get_type (), NULL);
+
+  self->name = g_strdup (name);
+  self->value = g_strdup (value);
+  g_set_object (&self->texture, texture);
+
+  return self;
+}
+
+/* }}} */
 
 struct _GtkInspectorRecorder
 {
@@ -75,8 +204,8 @@ struct _GtkInspectorRecorder
   GtkWidget *render_node_clip_button;
   GtkWidget *node_property_tree;
   GtkWidget *recording_data_stack;
-  GtkTreeModel *render_node_properties;
-  GtkTreeModel *event_properties;
+  GListStore *render_node_properties;
+  GListStore *event_properties;
   GtkWidget *event_property_tree;
   GtkWidget *event_view;
 
@@ -85,8 +214,15 @@ struct _GtkInspectorRecorder
 
   gboolean debug_nodes;
   gboolean highlight_sequences;
+  gboolean record_events;
+  gboolean stop_after_next_frame;
+  gboolean dark;
 
   GdkEventSequence *selected_sequence;
+
+  GtkInspectorEventRecording *last_event_recording;
+
+  GSettings *settings;
 };
 
 typedef struct _GtkInspectorRecorderClass
@@ -102,6 +238,8 @@ enum
   PROP_DEBUG_NODES,
   PROP_HIGHLIGHT_SEQUENCES,
   PROP_SELECTED_SEQUENCE,
+  PROP_RECORD_EVENTS,
+  PROP_DARK,
   LAST_PROP
 };
 
@@ -109,9 +247,15 @@ static GParamSpec *props[LAST_PROP] = { NULL, };
 
 G_DEFINE_TYPE (GtkInspectorRecorder, gtk_inspector_recorder, GTK_TYPE_WIDGET)
 
+typedef struct
+{
+  GskRenderNode *node;
+  const char *role;
+} RenderNode;
+
 static GListModel *
-create_render_node_list_model (GskRenderNode **nodes,
-                               guint           n_nodes)
+create_render_node_list_model (RenderNode *nodes,
+                               guint       n_nodes)
 {
   GListStore *store;
   guint i;
@@ -122,9 +266,11 @@ create_render_node_list_model (GskRenderNode **nodes,
   for (i = 0; i < n_nodes; i++)
     {
       graphene_rect_t bounds;
+      GdkPaintable *paintable;
 
-      gsk_render_node_get_bounds (nodes[i], &bounds);
-      GdkPaintable *paintable = gtk_render_node_paintable_new (nodes[i], &bounds);
+      gsk_render_node_get_bounds (nodes[i].node, &bounds);
+      paintable = gtk_render_node_paintable_new (nodes[i].node, &bounds);
+      g_object_set_data (G_OBJECT (paintable), "role", (gpointer) nodes[i].role);
       g_list_store_append (store, paintable);
       g_object_unref (paintable);
     }
@@ -145,6 +291,7 @@ create_list_model_for_render_node (GskRenderNode *node)
     case GSK_CAIRO_NODE:
     case GSK_TEXT_NODE:
     case GSK_TEXTURE_NODE:
+    case GSK_TEXTURE_SCALE_NODE:
     case GSK_COLOR_NODE:
     case GSK_LINEAR_GRADIENT_NODE:
     case GSK_REPEATING_LINEAR_GRADIENT_NODE:
@@ -158,39 +305,50 @@ create_list_model_for_render_node (GskRenderNode *node)
       return NULL;
 
     case GSK_TRANSFORM_NODE:
-      return create_render_node_list_model ((GskRenderNode *[1]) { gsk_transform_node_get_child (node) }, 1);
+      return create_render_node_list_model (&(RenderNode) { gsk_transform_node_get_child (node), NULL }, 1);
 
     case GSK_OPACITY_NODE:
-      return create_render_node_list_model ((GskRenderNode *[1]) { gsk_opacity_node_get_child (node) }, 1);
+      return create_render_node_list_model (&(RenderNode) { gsk_opacity_node_get_child (node), NULL }, 1);
 
     case GSK_COLOR_MATRIX_NODE:
-      return create_render_node_list_model ((GskRenderNode *[1]) { gsk_color_matrix_node_get_child (node) }, 1);
+      return create_render_node_list_model (&(RenderNode) { gsk_color_matrix_node_get_child (node), NULL }, 1);
 
     case GSK_BLUR_NODE:
-      return create_render_node_list_model ((GskRenderNode *[1]) { gsk_blur_node_get_child (node) }, 1);
+      return create_render_node_list_model (&(RenderNode) { gsk_blur_node_get_child (node), NULL }, 1);
 
     case GSK_REPEAT_NODE:
-      return create_render_node_list_model ((GskRenderNode *[1]) { gsk_repeat_node_get_child (node) }, 1);
+      return create_render_node_list_model (&(RenderNode) { gsk_repeat_node_get_child (node), NULL }, 1);
 
     case GSK_CLIP_NODE:
-      return create_render_node_list_model ((GskRenderNode *[1]) { gsk_clip_node_get_child (node) }, 1);
+      return create_render_node_list_model (&(RenderNode) { gsk_clip_node_get_child (node), NULL }, 1);
 
     case GSK_ROUNDED_CLIP_NODE:
-      return create_render_node_list_model ((GskRenderNode *[1]) { gsk_rounded_clip_node_get_child (node) }, 1);
+      return create_render_node_list_model (&(RenderNode) { gsk_rounded_clip_node_get_child (node), NULL }, 1);
+
+    case GSK_FILL_NODE:
+      return create_render_node_list_model (&(RenderNode) { gsk_fill_node_get_child (node), NULL }, 1);
+
+    case GSK_STROKE_NODE:
+      return create_render_node_list_model (&(RenderNode) { gsk_stroke_node_get_child (node), NULL }, 1);
 
     case GSK_SHADOW_NODE:
-      return create_render_node_list_model ((GskRenderNode *[1]) { gsk_shadow_node_get_child (node) }, 1);
+      return create_render_node_list_model (&(RenderNode) { gsk_shadow_node_get_child (node), NULL }, 1);
 
     case GSK_BLEND_NODE:
-      return create_render_node_list_model ((GskRenderNode *[2]) { gsk_blend_node_get_bottom_child (node),
-                                                                   gsk_blend_node_get_top_child (node) }, 2);
+      return create_render_node_list_model ((RenderNode[2]) { { gsk_blend_node_get_bottom_child (node), "Bottom" },
+                                                              { gsk_blend_node_get_top_child (node), "Top" } }, 2);
+
+    case GSK_MASK_NODE:
+      return create_render_node_list_model ((RenderNode[2]) { { gsk_mask_node_get_source (node), "Source" },
+                                                              { gsk_mask_node_get_mask (node), "Mask" } }, 2);
 
     case GSK_CROSS_FADE_NODE:
-      return create_render_node_list_model ((GskRenderNode *[2]) { gsk_cross_fade_node_get_start_child (node),
-                                                                   gsk_cross_fade_node_get_end_child (node) }, 2);
+      return create_render_node_list_model ((RenderNode[2]) { { gsk_cross_fade_node_get_start_child (node), "Start" },
+                                                              { gsk_cross_fade_node_get_end_child (node), "End" } }, 2);
 
     case GSK_GL_SHADER_NODE:
       {
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
         GListStore *store = g_list_store_new (GDK_TYPE_PAINTABLE);
 
         for (guint i = 0; i < gsk_gl_shader_node_get_n_children (node); i++)
@@ -206,6 +364,7 @@ create_list_model_for_render_node (GskRenderNode *node)
           }
 
         return G_LIST_MODEL (store);
+G_GNUC_END_IGNORE_DEPRECATIONS
       }
 
     case GSK_CONTAINER_NODE:
@@ -232,7 +391,10 @@ create_list_model_for_render_node (GskRenderNode *node)
       }
 
     case GSK_DEBUG_NODE:
-      return create_render_node_list_model ((GskRenderNode *[1]) { gsk_debug_node_get_child (node) }, 1);
+      return create_render_node_list_model (&(RenderNode) { gsk_debug_node_get_child (node), NULL }, 1);
+
+    case GSK_SUBSURFACE_NODE:
+      return create_render_node_list_model (&(RenderNode) { gsk_subsurface_node_get_child (node), NULL }, 1);
     }
 }
 
@@ -283,6 +445,8 @@ node_type_name (GskRenderNodeType type)
       return "Border";
     case GSK_TEXTURE_NODE:
       return "Texture";
+    case GSK_TEXTURE_SCALE_NODE:
+      return "Scaled Texture";
     case GSK_INSET_SHADOW_NODE:
       return "Inset Shadow";
     case GSK_OUTSET_SHADOW_NODE:
@@ -299,10 +463,16 @@ node_type_name (GskRenderNodeType type)
       return "Clip";
     case GSK_ROUNDED_CLIP_NODE:
       return "Rounded Clip";
+    case GSK_FILL_NODE:
+      return "Fill";
+    case GSK_STROKE_NODE:
+      return "Stroke";
     case GSK_SHADOW_NODE:
       return "Shadow";
     case GSK_BLEND_NODE:
       return "Blend";
+    case GSK_MASK_NODE:
+      return "Mask";
     case GSK_CROSS_FADE_NODE:
       return "CrossFade";
     case GSK_TEXT_NODE:
@@ -311,6 +481,8 @@ node_type_name (GskRenderNodeType type)
       return "Blur";
     case GSK_GL_SHADER_NODE:
       return "GL Shader";
+    case GSK_SUBSURFACE_NODE:
+      return "Subsurface";
     }
 }
 
@@ -338,24 +510,33 @@ node_name (GskRenderNode *node)
     case GSK_REPEAT_NODE:
     case GSK_CLIP_NODE:
     case GSK_ROUNDED_CLIP_NODE:
+    case GSK_FILL_NODE:
+    case GSK_STROKE_NODE:
     case GSK_SHADOW_NODE:
     case GSK_BLEND_NODE:
+    case GSK_MASK_NODE:
     case GSK_CROSS_FADE_NODE:
     case GSK_TEXT_NODE:
     case GSK_BLUR_NODE:
     case GSK_GL_SHADER_NODE:
+    case GSK_SUBSURFACE_NODE:
       return g_strdup (node_type_name (gsk_render_node_get_node_type (node)));
 
     case GSK_DEBUG_NODE:
       return g_strdup (gsk_debug_node_get_message (node));
 
     case GSK_COLOR_NODE:
-      return gdk_rgba_to_string (gsk_color_node_get_color (node));
+      return gdk_color_to_string (gsk_color_node_get_color2 (node));
 
     case GSK_TEXTURE_NODE:
       {
         GdkTexture *texture = gsk_texture_node_get_texture (node);
         return g_strdup_printf ("%dx%d Texture", gdk_texture_get_width (texture), gdk_texture_get_height (texture));
+      }
+    case GSK_TEXTURE_SCALE_NODE:
+      {
+        GdkTexture *texture = gsk_texture_node_get_texture (node);
+        return g_strdup_printf ("%dx%d Texture, Filter %d", gdk_texture_get_width (texture), gdk_texture_get_height (texture), gsk_texture_scale_node_get_filter (node));
       }
     }
 }
@@ -466,16 +647,75 @@ show_render_node (GtkInspectorRecorder *recorder,
   g_object_unref (paintable);
 }
 
+static void
+setup_label (GtkSignalListItemFactory *factory,
+             GtkListItem              *list_item)
+{
+  GtkWidget *label;
+
+  label = gtk_label_new (NULL);
+  gtk_label_set_xalign (GTK_LABEL (label), 0.);
+  gtk_list_item_set_child (list_item, label);
+}
+
+static void
+bind_property_name (GtkSignalListItemFactory *factory,
+                    GtkListItem              *list_item)
+{
+  GtkWidget *label;
+  ObjectProperty *property;
+
+  property = gtk_list_item_get_item (list_item);
+  label = gtk_list_item_get_child (list_item);
+  gtk_label_set_text (GTK_LABEL (label), property->name);
+}
+
+static void
+setup_value_widgets (GtkSignalListItemFactory *factory,
+                     GtkListItem              *list_item)
+{
+  GtkWidget *label;
+  GtkWidget *picture;
+  GtkWidget *box;
+
+  box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 10);
+  label = gtk_label_new (NULL);
+  gtk_label_set_xalign (GTK_LABEL (label), 0.);
+  gtk_box_append (GTK_BOX (box), label);
+  picture = gtk_picture_new ();
+  gtk_picture_set_can_shrink (GTK_PICTURE (picture), TRUE);
+  gtk_picture_set_content_fit (GTK_PICTURE (picture), GTK_CONTENT_FIT_CONTAIN);
+  gtk_box_append (GTK_BOX (box), picture);
+  gtk_list_item_set_child (list_item, box);
+}
+
+static void
+bind_value_widgets (GtkSignalListItemFactory *factory,
+                    GtkListItem              *list_item)
+{
+  GtkWidget *box, *label, *picture;
+  ObjectProperty *property;
+
+  property = gtk_list_item_get_item (list_item);
+  box = gtk_list_item_get_child (list_item);
+  label = gtk_widget_get_first_child (box);
+  picture = gtk_widget_get_next_sibling (label);
+  gtk_label_set_text (GTK_LABEL (label), property->value);
+  gtk_widget_set_visible (picture, property->texture != NULL);
+  if (property->texture)
+    gtk_picture_set_paintable (GTK_PICTURE (picture), GDK_PAINTABLE (property->texture));
+}
+
 static GskRenderNode *
 make_dot (double x, double y)
 {
   GskRenderNode *fill, *dot;
-  GdkRGBA red = (GdkRGBA){ 1, 0, 0, 1 };
+  GdkColor red = GDK_COLOR_SRGB (1, 0, 0, 1);
   graphene_rect_t rect = GRAPHENE_RECT_INIT (x - 3, y - 3, 6, 6);
   graphene_size_t corner = GRAPHENE_SIZE_INIT (3, 3);
   GskRoundedRect clip;
 
-  fill = gsk_color_node_new (&red, &rect);
+  fill = gsk_color_node_new2 (&red, &rect);
   dot = gsk_rounded_clip_node_new (fill, gsk_rounded_rect_init (&clip, &rect,
                                                                &corner, &corner, &corner, &corner));
   gsk_render_node_unref (fill);
@@ -505,8 +745,10 @@ show_event (GtkInspectorRecorder *recorder,
   gsk_render_node_unref (temp);
 }
 
-static void populate_event_properties (GtkListStore *store,
-                                       GdkEvent     *event);
+static void populate_event_properties (GListStore *store,
+                                       GdkEvent   *event,
+                                       EventTrace *traces,
+                                       gsize       n_traces);
 
 static void
 recording_selected (GtkSingleSelection   *selection,
@@ -536,10 +778,13 @@ recording_selected (GtkSingleSelection   *selection,
   else if (GTK_INSPECTOR_IS_EVENT_RECORDING (recording))
     {
       GdkEvent *event;
+      EventTrace *traces;
+      gsize n_traces;
 
       gtk_stack_set_visible_child_name (GTK_STACK (recorder->recording_data_stack), "event_data");
 
       event = gtk_inspector_event_recording_get_event (GTK_INSPECTOR_EVENT_RECORDING (recording));
+      traces = gtk_inspector_event_recording_get_traces (GTK_INSPECTOR_EVENT_RECORDING (recording), &n_traces);
 
       for (guint pos = gtk_single_selection_get_selected (selection) - 1; pos > 0; pos--)
         {
@@ -556,7 +801,7 @@ recording_selected (GtkSingleSelection   *selection,
             }
         }
 
-      populate_event_properties (GTK_LIST_STORE (recorder->event_properties), event);
+      populate_event_properties (recorder->event_properties, event, traces, n_traces);
 
       if (recorder->highlight_sequences)
         selected_sequence = gdk_event_get_event_sequence (event);
@@ -573,40 +818,41 @@ recording_selected (GtkSingleSelection   *selection,
 }
 
 static GdkTexture *
-get_color_texture (const GdkRGBA *color)
+get_color2_texture (const GdkColor *color)
 {
+  GdkMemoryTextureBuilder *builder;
   GdkTexture *texture;
-  guchar pixel[4];
+  gsize stride;
   guchar *data;
   GBytes *bytes;
   int width = 30;
   int height = 30;
-  int i;
 
-  pixel[0] = round (color->red * 255);
-  pixel[1] = round (color->green * 255);
-  pixel[2] = round (color->blue * 255);
-  pixel[3] = round (color->alpha * 255);
+  stride = width * 4 * sizeof (float);
+  data = g_malloc (stride * height);
+  for (int i = 0; i < width * height; i++)
+    memcpy (data + 4 * sizeof (float) * i, color->values, 4 * sizeof (float));
 
-  data = g_malloc (4 * width * height);
-  for (i = 0; i < width * height; i++)
-    {
-      memcpy (data + 4 * i, pixel, 4);
-    }
+  bytes = g_bytes_new_take (data, stride * height);
 
-  bytes = g_bytes_new_take (data, 4 * width * height);
-  texture = gdk_memory_texture_new (width,
-                                    height,
-                                    GDK_MEMORY_R8G8B8A8,
-                                    bytes,
-                                    width * 4);
+  builder = gdk_memory_texture_builder_new ();
+  gdk_memory_texture_builder_set_bytes (builder, bytes);
+  gdk_memory_texture_builder_set_stride (builder, stride);
+  gdk_memory_texture_builder_set_width (builder, 30);
+  gdk_memory_texture_builder_set_height (builder, 30);
+  gdk_memory_texture_builder_set_format (builder, GDK_MEMORY_R32G32B32A32_FLOAT);
+  gdk_memory_texture_builder_set_color_state (builder, color->color_state);
+
+  texture = gdk_memory_texture_builder_build (builder);
+
+  g_object_unref (builder);
   g_bytes_unref (bytes);
 
   return texture;
 }
 
 static GdkTexture *
-get_linear_gradient_texture (gsize n_stops, const GskColorStop *stops)
+get_linear_gradient_texture (gsize n_stops, const GskColorStop2 *stops)
 {
   cairo_surface_t *surface;
   cairo_t *cr;
@@ -619,14 +865,7 @@ get_linear_gradient_texture (gsize n_stops, const GskColorStop *stops)
 
   pattern = cairo_pattern_create_linear (0, 0, 90, 0);
   for (i = 0; i < n_stops; i++)
-    {
-      cairo_pattern_add_color_stop_rgba (pattern,
-                                         stops[i].offset,
-                                         stops[i].color.red,
-                                         stops[i].color.green,
-                                         stops[i].color.blue,
-                                         stops[i].color.alpha);
-    }
+    gdk_cairo_pattern_add_color_stop_color (pattern, GDK_COLOR_STATE_SRGB, stops[i].offset, &stops[i].color);
 
   cairo_set_source (cr, pattern);
   cairo_pattern_destroy (pattern);
@@ -641,96 +880,189 @@ get_linear_gradient_texture (gsize n_stops, const GskColorStop *stops)
 }
 
 static void
-add_text_row (GtkListStore *store,
-              const char   *name,
-              const char   *text)
+list_store_add_object_property (GListStore *store,
+                                const char *name,
+                                const char *value,
+                                GdkTexture *texture)
 {
-  gtk_list_store_insert_with_values (store, NULL, -1,
-                                     0, name,
-                                     1, text,
-                                     2, FALSE,
-                                     3, NULL,
-                                     -1);
+  gpointer object = object_property_new (name, value, texture);
+  g_list_store_append (store, object);
+  g_object_unref (object);
 }
 
 static void
-add_color_row (GtkListStore  *store,
-               const char    *name,
-               const GdkRGBA *color)
+add_text_row (GListStore *store,
+              const char *name,
+              const char *format,
+              ...) G_GNUC_PRINTF(3, 4);
+static void
+add_text_row (GListStore *store,
+              const char *name,
+              const char *format,
+              ...)
+{
+  va_list args;
+  char *text;
+
+  va_start (args, format);
+  text = g_strdup_vprintf (format, args);
+  va_end (args);
+  list_store_add_object_property (store, name, text, NULL);
+  g_free (text);
+}
+
+static void
+add_color_row (GListStore     *store,
+               const char     *name,
+               const GdkColor *color)
 {
   char *text;
   GdkTexture *texture;
 
-  text = gdk_rgba_to_string (color);
-  texture = get_color_texture (color);
-  gtk_list_store_insert_with_values (store, NULL, -1,
-                                     0, name,
-                                     1, text,
-                                     2, TRUE,
-                                     3, texture,
-                                     -1);
+  text = gdk_color_to_string (color);
+  texture = get_color2_texture (color);
+  list_store_add_object_property (store, name, text, texture);
   g_free (text);
   g_object_unref (texture);
 }
 
 static void
-add_int_row (GtkListStore  *store,
-             const char    *name,
-             int            value)
+add_int_row (GListStore  *store,
+             const char  *name,
+             int          value)
 {
-  char *text = g_strdup_printf ("%d", value);
-  add_text_row (store, name, text);
-  g_free (text);
+  add_text_row (store, name, "%d", value);
 }
 
 static void
-add_uint_row (GtkListStore  *store,
-              const char    *name,
-              guint          value)
+add_uint_row (GListStore         *store,
+              const char         *name,
+              unsigned long long  value)
 {
-  char *text = g_strdup_printf ("%u", value);
-  add_text_row (store, name, text);
-  g_free (text);
+  add_text_row (store, name, "%llu", value);
 }
 
 static void
-add_boolean_row (GtkListStore  *store,
-                 const char    *name,
-                 gboolean       value)
+add_boolean_row (GListStore  *store,
+                 const char  *name,
+                 gboolean     value)
 {
   add_text_row (store, name, value ? "TRUE" : "FALSE");
 }
 
 static void
-add_float_row (GtkListStore  *store,
-               const char    *name,
-               float          value)
+add_float_row (GListStore  *store,
+               const char  *name,
+               float        value)
 {
-  char *text = g_strdup_printf ("%.2f", value);
-  add_text_row (store, name, text);
-  g_free (text);
+  add_text_row (store, name, "%.2f", value);
+}
+
+static const char *
+enum_to_nick (GType type,
+              int   value)
+{
+  GEnumClass *class;
+  GEnumValue *v;
+
+  class = g_type_class_ref (type);
+  v = g_enum_get_value (class, value);
+  g_type_class_unref (class);
+
+  return v->value_nick;
+}
+
+static const char *
+hue_interpolation_to_string (GskHueInterpolation value)
+{
+  const char *name[] = { "shorter", "longer", "increasing", "decreasing" };
+
+  return name[value];
 }
 
 static void
-populate_render_node_properties (GtkListStore  *store,
-                                 GskRenderNode *node)
+add_texture_rows (GListStore *store,
+                  GdkTexture *texture)
 {
-  graphene_rect_t bounds;
-  char *tmp;
+  list_store_add_object_property (store, "Texture", NULL, texture);
+  add_text_row (store, "Type", "%s", G_OBJECT_TYPE_NAME (texture));
+  add_text_row (store, "Size", "%u x %u", gdk_texture_get_width (texture), gdk_texture_get_height (texture));
+  add_text_row (store, "Format", "%s", enum_to_nick (GDK_TYPE_MEMORY_FORMAT, gdk_texture_get_format (texture)));
+  add_text_row (store, "Color State", "%s", gdk_color_state_get_name (gdk_texture_get_color_state (texture)));
 
-  gtk_list_store_clear (store);
+  if (GDK_IS_MEMORY_TEXTURE (texture))
+    {
+      GBytes *bytes;
+      gsize stride;
+
+      bytes = gdk_memory_texture_get_bytes (GDK_MEMORY_TEXTURE (texture), &stride);
+      add_uint_row (store, "Buffer Size", g_bytes_get_size (bytes));
+      add_uint_row (store, "Stride", stride);
+    }
+  else if (GDK_IS_GL_TEXTURE (texture))
+    {
+      add_uint_row (store, "Texture Id", gdk_gl_texture_get_id (GDK_GL_TEXTURE (texture)));
+      add_text_row (store, "Mipmap", gdk_gl_texture_has_mipmap (GDK_GL_TEXTURE (texture)) ? "yes" : "no");
+      add_text_row (store, "Sync", gdk_gl_texture_get_sync (GDK_GL_TEXTURE (texture)) ? "yes" : "no");
+    }
+  else if (GDK_IS_DMABUF_TEXTURE (texture))
+    {
+      const GdkDmabuf *dmabuf = gdk_dmabuf_texture_get_dmabuf (GDK_DMABUF_TEXTURE (texture));
+      unsigned i;
+
+      add_text_row (store, "Dmabuf Format", "%.4s:%#" G_GINT64_MODIFIER "x", (char *) &dmabuf->fourcc, dmabuf->modifier);
+      add_uint_row (store, "Planes", dmabuf->n_planes);
+      for (i = 0; i < dmabuf->n_planes; i++)
+        {
+          char *name = g_strdup_printf ("File Descriptor %u", i);
+          add_int_row (store, name, dmabuf->planes[i].fd);
+          g_free (name);
+          name = g_strdup_printf ("Stride %u", i);
+          add_uint_row (store, name, dmabuf->planes[i].stride);
+          g_free (name);
+          name = g_strdup_printf ("Offset %u", i);
+          add_uint_row (store, name, dmabuf->planes[i].offset);
+          g_free (name);
+        }
+    }
+}
+
+static void
+populate_render_node_properties (GListStore    *store,
+                                 GskRenderNode *node,
+                                 const char    *role)
+{
+  graphene_rect_t bounds, opaque;
+
+  g_list_store_remove_all (store);
 
   gsk_render_node_get_bounds (node, &bounds);
 
-  add_text_row (store, "Type", node_type_name (gsk_render_node_get_node_type (node)));
+  if (role)
+    add_text_row (store, "Role", "%s", role);
 
-  tmp = g_strdup_printf ("%.2f x %.2f + %.2f + %.2f",
-                         bounds.size.width,
-                         bounds.size.height,
-                         bounds.origin.x,
-                         bounds.origin.y);
-  add_text_row (store, "Bounds", tmp);
-  g_free (tmp);
+  add_text_row (store, "Type", "%s", node_type_name (gsk_render_node_get_node_type (node)));
+
+  add_text_row (store, "Bounds",
+                       "(%.2f, %.2f) to (%.2f, %.2f) - %.2f x %.2f",
+                       bounds.origin.x,
+                       bounds.origin.y,
+                       bounds.origin.x + bounds.size.width,
+                       bounds.origin.y + bounds.size.height,
+                       bounds.size.width,
+                       bounds.size.height);
+
+  if (gsk_render_node_get_opaque_rect (node, &opaque))
+    add_text_row (store, "Opaque",
+                         "(%.2f, %.2f) to (%.2f, %.2f) - %.2f x %.2f",
+                         opaque.origin.x,
+                         opaque.origin.y,
+                         opaque.origin.x + opaque.size.width,
+                         opaque.origin.y + opaque.size.height,
+                         opaque.size.width,
+                         opaque.size.height);
+  else
+    add_text_row (store, "Opaque", "no");
 
   switch (gsk_render_node_get_node_type (node))
     {
@@ -739,7 +1071,6 @@ populate_render_node_properties (GtkListStore  *store,
         GdkTexture *texture;
         cairo_surface_t *drawn_surface;
         cairo_t *cr;
-        gboolean show_inline;
 
         drawn_surface = cairo_image_surface_create (CAIRO_FORMAT_ARGB32,
                                                     ceilf (node->bounds.size.width),
@@ -755,37 +1086,35 @@ populate_render_node_properties (GtkListStore  *store,
         texture = gdk_texture_new_for_surface (drawn_surface);
         cairo_surface_destroy (drawn_surface);
 
-        show_inline = gdk_texture_get_height (texture) <= 40 &&
-                      gdk_texture_get_width (texture) <= 100;
-
-        gtk_list_store_insert_with_values (store, NULL, -1,
-                                           0, "Surface",
-                                           1, show_inline ? "" : "Yes (click to show)",
-                                           2, show_inline,
-                                           3, texture,
-                                           -1);
+        list_store_add_object_property (store, "Surface", NULL, texture);
+        g_object_unref (texture);
       }
       break;
 
     case GSK_TEXTURE_NODE:
       {
-        GdkTexture *texture = g_object_ref (gsk_texture_node_get_texture (node));
-        gboolean show_inline;
+        GdkTexture *texture = gsk_texture_node_get_texture (node);
 
-        show_inline = gdk_texture_get_height (texture) <= 40 &&
-                      gdk_texture_get_width (texture) <= 100;
+        add_texture_rows (store, texture);
+      }
+      break;
 
-        gtk_list_store_insert_with_values (store, NULL, -1,
-                                           0, "Texture",
-                                           1, show_inline ? "" : "Yes (click to show)",
-                                           2, show_inline,
-                                           3, texture,
-                                           -1);
+    case GSK_TEXTURE_SCALE_NODE:
+      {
+        GdkTexture *texture = gsk_texture_scale_node_get_texture (node);
+        GskScalingFilter filter = gsk_texture_scale_node_get_filter (node);
+        gchar *tmp;
+
+        add_texture_rows (store, texture);
+
+        tmp = g_enum_to_string (GSK_TYPE_SCALING_FILTER, filter);
+        add_text_row (store, "Filter", "%s", tmp);
+        g_free (tmp);
       }
       break;
 
     case GSK_COLOR_NODE:
-      add_color_row (store, "Color", gsk_color_node_get_color (node));
+      add_color_row (store, "Color", gsk_color_node_get_color2 (node));
       break;
 
     case GSK_LINEAR_GRADIENT_NODE:
@@ -794,32 +1123,30 @@ populate_render_node_properties (GtkListStore  *store,
         const graphene_point_t *start = gsk_linear_gradient_node_get_start (node);
         const graphene_point_t *end = gsk_linear_gradient_node_get_end (node);
         const gsize n_stops = gsk_linear_gradient_node_get_n_color_stops (node);
-        const GskColorStop *stops = gsk_linear_gradient_node_get_color_stops (node, NULL);
+        const GskColorStop2 *stops = gsk_linear_gradient_node_get_color_stops2 (node);
+        GdkColorState *interpolation = gsk_linear_gradient_node_get_interpolation_color_state (node);
+        GskHueInterpolation hue_interpolation = gsk_linear_gradient_node_get_hue_interpolation (node);
         int i;
         GString *s;
         GdkTexture *texture;
 
-        tmp = g_strdup_printf ("%.2f %.2f ⟶ %.2f %.2f", start->x, start->y, end->x, end->y);
-        add_text_row (store, "Direction", tmp);
-        g_free (tmp);
+        add_text_row (store, "Direction", "%.2f %.2f ⟶ %.2f %.2f", start->x, start->y, end->x, end->y);
+        add_text_row (store, "Interpolation", "%s", gdk_color_state_get_name (interpolation));
+        add_text_row (store, "Hue Interpolation", "%s", hue_interpolation_to_string (hue_interpolation));
 
         s = g_string_new ("");
         for (i = 0; i < n_stops; i++)
           {
-            tmp = gdk_rgba_to_string (&stops[i].color);
-            g_string_append_printf (s, "%.2f, %s\n", stops[i].offset, tmp);
-            g_free (tmp);
+            g_string_append_printf (s, "%.2f, ", stops[i].offset);
+            gdk_color_print (&stops[i].color, s);
+            g_string_append_c (s, '\n');
           }
 
         texture = get_linear_gradient_texture (n_stops, stops);
-        gtk_list_store_insert_with_values (store, NULL, -1,
-                                           0, "Color Stops",
-                                           1, s->str,
-                                           2, TRUE,
-                                           3, texture,
-                                           -1);
-        g_string_free (s, TRUE);
+        list_store_add_object_property (store, "Color Stops", s->str, texture);
         g_object_unref (texture);
+
+        g_string_free (s, TRUE);
       }
       break;
 
@@ -832,40 +1159,32 @@ populate_render_node_properties (GtkListStore  *store,
         const float hradius = gsk_radial_gradient_node_get_hradius (node);
         const float vradius = gsk_radial_gradient_node_get_vradius (node);
         const gsize n_stops = gsk_radial_gradient_node_get_n_color_stops (node);
-        const GskColorStop *stops = gsk_radial_gradient_node_get_color_stops (node, NULL);
+        const GskColorStop2 *stops = gsk_radial_gradient_node_get_color_stops2 (node);
+        GdkColorState *interpolation = gsk_radial_gradient_node_get_interpolation_color_state (node);
+        GskHueInterpolation hue_interpolation = gsk_radial_gradient_node_get_hue_interpolation (node);
         int i;
         GString *s;
         GdkTexture *texture;
 
-        tmp = g_strdup_printf ("%.2f, %.2f", center->x, center->y);
-        add_text_row (store, "Center", tmp);
-        g_free (tmp);
-
-        tmp = g_strdup_printf ("%.2f ⟶  %.2f", start, end);
-        add_text_row (store, "Direction", tmp);
-        g_free (tmp);
-
-        tmp = g_strdup_printf ("%.2f, %.2f", hradius, vradius);
-        add_text_row (store, "Radius", tmp);
-        g_free (tmp);
+        add_text_row (store, "Center", "%.2f, %.2f", center->x, center->y);
+        add_text_row (store, "Direction", "%.2f ⟶  %.2f", start, end);
+        add_text_row (store, "Radius", "%.2f, %.2f", hradius, vradius);
+        add_text_row (store, "Interpolation", "%s", gdk_color_state_get_name (interpolation));
+        add_text_row (store, "Hue Interpolation", "%s", hue_interpolation_to_string (hue_interpolation));
 
         s = g_string_new ("");
         for (i = 0; i < n_stops; i++)
           {
-            tmp = gdk_rgba_to_string (&stops[i].color);
-            g_string_append_printf (s, "%.2f, %s\n", stops[i].offset, tmp);
-            g_free (tmp);
+            g_string_append_printf (s, "%.2f, ", stops[i].offset);
+            gdk_color_print (&stops[i].color, s);
+            g_string_append_c (s, '\n');
           }
 
         texture = get_linear_gradient_texture (n_stops, stops);
-        gtk_list_store_insert_with_values (store, NULL, -1,
-                                           0, "Color Stops",
-                                           1, s->str,
-                                           2, TRUE,
-                                           3, texture,
-                                           -1);
-        g_string_free (s, TRUE);
+        list_store_add_object_property (store, "Color Stops", s->str, texture);
         g_object_unref (texture);
+
+        g_string_free (s, TRUE);
       }
       break;
 
@@ -874,63 +1193,73 @@ populate_render_node_properties (GtkListStore  *store,
         const graphene_point_t *center = gsk_conic_gradient_node_get_center (node);
         const float rotation = gsk_conic_gradient_node_get_rotation (node);
         const gsize n_stops = gsk_conic_gradient_node_get_n_color_stops (node);
-        const GskColorStop *stops = gsk_conic_gradient_node_get_color_stops (node, NULL);
+        const GskColorStop2 *stops = gsk_conic_gradient_node_get_color_stops2 (node);
+        GdkColorState *interpolation = gsk_conic_gradient_node_get_interpolation_color_state (node);
+        GskHueInterpolation hue_interpolation = gsk_conic_gradient_node_get_hue_interpolation (node);
         gsize i;
         GString *s;
         GdkTexture *texture;
 
-        tmp = g_strdup_printf ("%.2f, %.2f", center->x, center->y);
-        add_text_row (store, "Center", tmp);
-        g_free (tmp);
-
-        tmp = g_strdup_printf ("%.2f", rotation);
-        add_text_row (store, "Rotation", tmp);
-        g_free (tmp);
+        add_text_row (store, "Center", "%.2f, %.2f", center->x, center->y);
+        add_text_row (store, "Rotation", "%.2f", rotation);
+        add_text_row (store, "Interpolation", "%s", gdk_color_state_get_name (interpolation));
+        add_text_row (store, "Hue Interpolation", "%s", hue_interpolation_to_string (hue_interpolation));
 
         s = g_string_new ("");
         for (i = 0; i < n_stops; i++)
           {
-            tmp = gdk_rgba_to_string (&stops[i].color);
-            g_string_append_printf (s, "%.2f, %s\n", stops[i].offset, tmp);
-            g_free (tmp);
+            g_string_append_printf (s, "%.2f, ", stops[i].offset);
+            gdk_color_print (&stops[i].color, s);
+            g_string_append_c (s, '\n');
           }
 
         texture = get_linear_gradient_texture (n_stops, stops);
-        gtk_list_store_insert_with_values (store, NULL, -1,
-                                           0, "Color Stops",
-                                           1, s->str,
-                                           2, TRUE,
-                                           3, texture,
-                                           -1);
-        g_string_free (s, TRUE);
+        list_store_add_object_property (store, "Color Stops", s->str, texture);
         g_object_unref (texture);
+
+        g_string_free (s, TRUE);
       }
       break;
 
     case GSK_TEXT_NODE:
       {
         const PangoFont *font = gsk_text_node_get_font (node);
-        const GdkRGBA *color = gsk_text_node_get_color (node);
         const graphene_point_t *offset = gsk_text_node_get_offset (node);
         PangoFontDescription *desc;
         GString *s;
+        gchar *tmp;
+        cairo_scaled_font_t *sf;
+        cairo_font_options_t *options;
+        cairo_hint_style_t hint_style;
+        cairo_antialias_t antialias;
+        cairo_hint_metrics_t hint_metrics;
 
         desc = pango_font_describe ((PangoFont *)font);
         tmp = pango_font_description_to_string (desc);
-        add_text_row (store, "Font", tmp);
+        add_text_row (store, "Font", "%s", tmp);
         g_free (tmp);
         pango_font_description_free (desc);
 
+        sf = pango_cairo_font_get_scaled_font (PANGO_CAIRO_FONT (font));
+        options = cairo_font_options_create ();
+        cairo_scaled_font_get_font_options (sf, options);
+        hint_style = cairo_font_options_get_hint_style (options);
+        antialias = cairo_font_options_get_antialias (options);
+        hint_metrics = cairo_font_options_get_hint_metrics (options);
+        cairo_font_options_destroy (options);
+
+        add_text_row (store, "Hint Style", "%s", enum_to_nick (CAIRO_GOBJECT_TYPE_HINT_STYLE, hint_style));
+        add_text_row (store, "Antialias", "%s", enum_to_nick (CAIRO_GOBJECT_TYPE_ANTIALIAS, antialias));
+        add_text_row (store, "Hint Metrics", "%s", enum_to_nick (CAIRO_GOBJECT_TYPE_HINT_METRICS, hint_metrics));
+
         s = g_string_sized_new (0);
         gsk_text_node_serialize_glyphs (node, s);
-        add_text_row (store, "Glyphs", s->str);
+        add_text_row (store, "Glyphs", "%s", s->str);
         g_string_free (s, TRUE);
 
-        tmp = g_strdup_printf ("%.2f %.2f", offset->x, offset->y);
-        add_text_row (store, "Position", tmp);
-        g_free (tmp);
+        add_text_row (store, "Position", "%.2f %.2f", offset->x, offset->y);
 
-        add_color_row (store, "Color", color);
+        add_color_row (store, "Color", gsk_text_node_get_color2 (node));
       }
       break;
 
@@ -938,26 +1267,22 @@ populate_render_node_properties (GtkListStore  *store,
       {
         const char *name[4] = { "Top", "Right", "Bottom", "Left" };
         const float *widths = gsk_border_node_get_widths (node);
-        const GdkRGBA *colors = gsk_border_node_get_colors (node);
+        const GdkColor *colors = gsk_border_node_get_colors2 (node);
         int i;
 
         for (i = 0; i < 4; i++)
           {
             GdkTexture *texture;
-            char *text;
+            char *text, *tmp;
 
-            texture = get_color_texture (&colors[i]);
-            text = gdk_rgba_to_string (&colors[i]);
+            text = gdk_color_to_string (&colors[i]);
             tmp = g_strdup_printf ("%.2f, %s", widths[i], text);
-            gtk_list_store_insert_with_values (store, NULL, -1,
-                                               0, name[i],
-                                               1, tmp,
-                                               2, TRUE,
-                                               3, texture,
-                                               -1);
+            texture = get_color2_texture (&colors[i]);
+            list_store_add_object_property (store, name[i], tmp, texture);
+            g_object_unref (texture);
+
             g_free (text);
             g_free (tmp);
-            g_object_unref (texture);
           }
       }
       break;
@@ -973,8 +1298,15 @@ populate_render_node_properties (GtkListStore  *store,
     case GSK_BLEND_NODE:
       {
         GskBlendMode mode = gsk_blend_node_get_blend_mode (node);
-        tmp = g_enum_to_string (GSK_TYPE_BLEND_MODE, mode);
-        add_text_row (store, "Blendmode", tmp);
+        add_text_row (store, "Blendmode", "%s", enum_to_nick (GSK_TYPE_BLEND_MODE, mode));
+      }
+      break;
+
+    case GSK_MASK_NODE:
+      {
+        GskMaskMode mode = gsk_mask_node_get_mask_mode (node);
+        gchar *tmp = g_enum_to_string (GSK_TYPE_MASK_MODE, mode);
+        add_text_row (store, "Mask mode", "%s", tmp);
         g_free (tmp);
       }
       break;
@@ -985,6 +1317,7 @@ populate_render_node_properties (GtkListStore  *store,
 
     case GSK_GL_SHADER_NODE:
       {
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
         GskGLShader *shader = gsk_gl_shader_node_get_shader (node);
         GBytes *args = gsk_gl_shader_node_get_args (node);
         int i;
@@ -1031,9 +1364,7 @@ populate_render_node_properties (GtkListStore  *store,
                   gsk_gl_shader_get_arg_vec2 (shader, args, i, &v);
                   float x = graphene_vec2_get_x (&v);
                   float y = graphene_vec2_get_x (&v);
-                  char *s = g_strdup_printf ("%.2f %.2f", x, y);
-                  add_text_row (store, title, s);
-                  g_free (s);
+                  add_text_row (store, title, "%.2f %.2f", x, y);
                 }
                 break;
 
@@ -1044,9 +1375,7 @@ populate_render_node_properties (GtkListStore  *store,
                   float x = graphene_vec3_get_x (&v);
                   float y = graphene_vec3_get_y (&v);
                   float z = graphene_vec3_get_z (&v);
-                  char *s = g_strdup_printf ("%.2f %.2f %.2f", x, y, z);
-                  add_text_row (store, title, s);
-                  g_free (s);
+                  add_text_row (store, title, "%.2f %.2f %.2f", x, y, z);
                 }
                 break;
 
@@ -1058,20 +1387,19 @@ populate_render_node_properties (GtkListStore  *store,
                   float y = graphene_vec4_get_y (&v);
                   float z = graphene_vec4_get_z (&v);
                   float w = graphene_vec4_get_w (&v);
-                  char *s = g_strdup_printf ("%.2f %.2f %.2f %.2f", x, y, z, w);
-                  add_text_row (store, title, s);
-                  g_free (s);
+                  add_text_row (store, title, "%.2f %.2f %.2f %.2f", x, y, z, w);
                 }
                 break;
               }
             g_free (title);
           }
+G_GNUC_END_IGNORE_DEPRECATIONS
       }
       break;
 
     case GSK_INSET_SHADOW_NODE:
       {
-        const GdkRGBA *color = gsk_inset_shadow_node_get_color (node);
+        const GdkColor *color = gsk_inset_shadow_node_get_color2 (node);
         float dx = gsk_inset_shadow_node_get_dx (node);
         float dy = gsk_inset_shadow_node_get_dy (node);
         float spread = gsk_inset_shadow_node_get_spread (node);
@@ -1079,9 +1407,7 @@ populate_render_node_properties (GtkListStore  *store,
 
         add_color_row (store, "Color", color);
 
-        tmp = g_strdup_printf ("%.2f %.2f", dx, dy);
-        add_text_row (store, "Offset", tmp);
-        g_free (tmp);
+        add_text_row (store, "Offset", "%.2f %.2f", dx, dy);
 
         add_float_row (store, "Spread", spread);
         add_float_row (store, "Radius", radius);
@@ -1091,24 +1417,21 @@ populate_render_node_properties (GtkListStore  *store,
     case GSK_OUTSET_SHADOW_NODE:
       {
         const GskRoundedRect *outline = gsk_outset_shadow_node_get_outline (node);
-        const GdkRGBA *color = gsk_outset_shadow_node_get_color (node);
+        const GdkColor *color = gsk_outset_shadow_node_get_color2 (node);
         float dx = gsk_outset_shadow_node_get_dx (node);
         float dy = gsk_outset_shadow_node_get_dy (node);
         float spread = gsk_outset_shadow_node_get_spread (node);
         float radius = gsk_outset_shadow_node_get_blur_radius (node);
         float rect[12];
 
-        gsk_rounded_rect_to_float (outline, rect);
-        tmp = g_strdup_printf ("%.2f x %.2f + %.2f + %.2f",
-                               rect[2], rect[3], rect[0], rect[1]);
-        add_text_row (store, "Outline", tmp);
-        g_free (tmp);
+        gsk_rounded_rect_to_float (outline, graphene_point_zero (), rect);
+        add_text_row (store, "Outline",
+                             "%.2f x %.2f + %.2f + %.2f",
+                             rect[2], rect[3], rect[0], rect[1]);
 
         add_color_row (store, "Color", color);
 
-        tmp = g_strdup_printf ("%.2f %.2f", dx, dy);
-        add_text_row (store, "Offset", tmp);
-        g_free (tmp);
+        add_text_row (store, "Offset", "%.2f %.2f", dx, dy);
 
         add_float_row (store, "Spread", spread);
         add_float_row (store, "Radius", radius);
@@ -1119,13 +1442,12 @@ populate_render_node_properties (GtkListStore  *store,
       {
         const graphene_rect_t *child_bounds = gsk_repeat_node_get_child_bounds (node);
 
-        tmp = g_strdup_printf ("%.2f x %.2f + %.2f + %.2f",
-                               child_bounds->size.width,
-                               child_bounds->size.height,
-                               child_bounds->origin.x,
-                               child_bounds->origin.y);
-        add_text_row (store, "Child Bounds", tmp);
-        g_free (tmp);
+        add_text_row (store, "Child Bounds",
+                             "%.2f x %.2f + %.2f + %.2f",
+                             child_bounds->size.width,
+                             child_bounds->size.height,
+                             child_bounds->origin.x,
+                             child_bounds->origin.y);
       }
       break;
 
@@ -1134,88 +1456,103 @@ populate_render_node_properties (GtkListStore  *store,
         const graphene_matrix_t *matrix = gsk_color_matrix_node_get_color_matrix (node);
         const graphene_vec4_t *offset = gsk_color_matrix_node_get_color_offset (node);
 
-        tmp = g_strdup_printf ("% .2f % .2f % .2f % .2f\n"
-                               "% .2f % .2f % .2f % .2f\n"
-                               "% .2f % .2f % .2f % .2f\n"
-                               "% .2f % .2f % .2f % .2f",
-                               graphene_matrix_get_value (matrix, 0, 0),
-                               graphene_matrix_get_value (matrix, 0, 1),
-                               graphene_matrix_get_value (matrix, 0, 2),
-                               graphene_matrix_get_value (matrix, 0, 3),
-                               graphene_matrix_get_value (matrix, 1, 0),
-                               graphene_matrix_get_value (matrix, 1, 1),
-                               graphene_matrix_get_value (matrix, 1, 2),
-                               graphene_matrix_get_value (matrix, 1, 3),
-                               graphene_matrix_get_value (matrix, 2, 0),
-                               graphene_matrix_get_value (matrix, 2, 1),
-                               graphene_matrix_get_value (matrix, 2, 2),
-                               graphene_matrix_get_value (matrix, 2, 3),
-                               graphene_matrix_get_value (matrix, 3, 0),
-                               graphene_matrix_get_value (matrix, 3, 1),
-                               graphene_matrix_get_value (matrix, 3, 2),
-                               graphene_matrix_get_value (matrix, 3, 3));
-        add_text_row (store, "Matrix", tmp);
-        g_free (tmp);
-        tmp = g_strdup_printf ("%.2f %.2f %.2f %.2f",
-                               graphene_vec4_get_x (offset),
-                               graphene_vec4_get_y (offset),
-                               graphene_vec4_get_z (offset),
-                               graphene_vec4_get_w (offset));
-        add_text_row (store, "Offset", tmp);
-        g_free (tmp);
+        add_text_row (store, "Matrix",
+                             "% .2f % .2f % .2f % .2f\n"
+                             "% .2f % .2f % .2f % .2f\n"
+                             "% .2f % .2f % .2f % .2f\n"
+                             "% .2f % .2f % .2f % .2f",
+                             graphene_matrix_get_value (matrix, 0, 0),
+                             graphene_matrix_get_value (matrix, 0, 1),
+                             graphene_matrix_get_value (matrix, 0, 2),
+                             graphene_matrix_get_value (matrix, 0, 3),
+                             graphene_matrix_get_value (matrix, 1, 0),
+                             graphene_matrix_get_value (matrix, 1, 1),
+                             graphene_matrix_get_value (matrix, 1, 2),
+                             graphene_matrix_get_value (matrix, 1, 3),
+                             graphene_matrix_get_value (matrix, 2, 0),
+                             graphene_matrix_get_value (matrix, 2, 1),
+                             graphene_matrix_get_value (matrix, 2, 2),
+                             graphene_matrix_get_value (matrix, 2, 3),
+                             graphene_matrix_get_value (matrix, 3, 0),
+                             graphene_matrix_get_value (matrix, 3, 1),
+                             graphene_matrix_get_value (matrix, 3, 2),
+                             graphene_matrix_get_value (matrix, 3, 3));
+        add_text_row (store, "Offset",
+                             "%.2f %.2f %.2f %.2f",
+                             graphene_vec4_get_x (offset),
+                             graphene_vec4_get_y (offset),
+                             graphene_vec4_get_z (offset),
+                             graphene_vec4_get_w (offset));
       }
       break;
 
     case GSK_CLIP_NODE:
       {
         const graphene_rect_t *clip = gsk_clip_node_get_clip (node);
-        tmp = g_strdup_printf ("%.2f x %.2f + %.2f + %.2f",
-                               clip->size.width,
-                               clip->size.height,
-                               clip->origin.x,
-                               clip->origin.y);
-        add_text_row (store, "Clip", tmp);
-        g_free (tmp);
+        add_text_row (store, "Clip",
+                             "%.2f x %.2f + %.2f + %.2f",
+                             clip->size.width,
+                             clip->size.height,
+                             clip->origin.x,
+                             clip->origin.y);
       }
       break;
 
     case GSK_ROUNDED_CLIP_NODE:
       {
         const GskRoundedRect *clip = gsk_rounded_clip_node_get_clip (node);
-        tmp = g_strdup_printf ("%.2f x %.2f + %.2f + %.2f",
-                               clip->bounds.size.width,
-                               clip->bounds.size.height,
-                               clip->bounds.origin.x,
-                               clip->bounds.origin.y);
-        add_text_row (store, "Clip", tmp);
+        add_text_row (store, "Clip",
+                             "%.2f x %.2f + %.2f + %.2f",
+                             clip->bounds.size.width,
+                             clip->bounds.size.height,
+                             clip->bounds.origin.x,
+                             clip->bounds.origin.y);
+
+        add_text_row (store, "Top Left Corner Size", "%.2f x %.2f", clip->corner[0].width, clip->corner[0].height);
+        add_text_row (store, "Top Right Corner Size", "%.2f x %.2f", clip->corner[1].width, clip->corner[1].height);
+        add_text_row (store, "Bottom Right Corner Size", "%.2f x %.2f", clip->corner[2].width, clip->corner[2].height);
+        add_text_row (store, "Bottom Left Corner Size", "%.2f x %.2f", clip->corner[3].width, clip->corner[3].height);
+      }
+      break;
+
+    case GSK_FILL_NODE:
+      {
+        GskPath *path = gsk_fill_node_get_path (node);
+        GskFillRule fill_rule = gsk_fill_node_get_fill_rule (node);
+        char *tmp;
+
+        tmp = gsk_path_to_string (path);
+        add_text_row (store, "Path", "%s", tmp);
         g_free (tmp);
 
-        tmp = g_strdup_printf ("%.2f x %.2f", clip->corner[0].width, clip->corner[0].height);
-        add_text_row (store, "Top Left Corner Size", tmp);
+        add_text_row (store, "Fill rule", "%s", enum_to_nick (GSK_TYPE_FILL_RULE, fill_rule));
+      }
+      break;
+
+    case GSK_STROKE_NODE:
+      {
+        GskPath *path = gsk_stroke_node_get_path (node);
+        const GskStroke *stroke = gsk_stroke_node_get_stroke (node);
+        GskLineCap line_cap = gsk_stroke_get_line_cap (stroke);
+        GskLineJoin line_join = gsk_stroke_get_line_join (stroke);
+        char *tmp;
+
+        tmp = gsk_path_to_string (path);
+        add_text_row (store, "Path", "%s", tmp);
         g_free (tmp);
 
-        tmp = g_strdup_printf ("%.2f x %.2f", clip->corner[1].width, clip->corner[1].height);
-        add_text_row (store, "Top Right Corner Size", tmp);
-        g_free (tmp);
-
-        tmp = g_strdup_printf ("%.2f x %.2f", clip->corner[2].width, clip->corner[2].height);
-        add_text_row (store, "Bottom Right Corner Size", tmp);
-        g_free (tmp);
-
-        tmp = g_strdup_printf ("%.2f x %.2f", clip->corner[3].width, clip->corner[3].height);
-        add_text_row (store, "Bottom Left Corner Size", tmp);
-        g_free (tmp);
+        add_text_row (store, "Line width", "%.2f", gsk_stroke_get_line_width (stroke));
+        add_text_row (store, "Line cap", "%s", enum_to_nick (GSK_TYPE_LINE_CAP, line_cap));
+        add_text_row (store, "Line join", "%s", enum_to_nick (GSK_TYPE_LINE_JOIN, line_join));
       }
       break;
 
     case GSK_CONTAINER_NODE:
-      tmp = g_strdup_printf ("%d", gsk_container_node_get_n_children (node));
-      add_text_row (store, "Children", tmp);
-      g_free (tmp);
+      add_uint_row (store, "Children", gsk_container_node_get_n_children (node));
       break;
 
     case GSK_DEBUG_NODE:
-      add_text_row (store, "Message", gsk_debug_node_get_message (node));
+      add_text_row (store, "Message", "%s", gsk_debug_node_get_message (node));
       break;
 
     case GSK_SHADOW_NODE:
@@ -1225,17 +1562,14 @@ populate_render_node_properties (GtkListStore  *store,
         for (i = 0; i < gsk_shadow_node_get_n_shadows (node); i++)
           {
             char *label;
-            char *value;
-            const GskShadow *shadow = gsk_shadow_node_get_shadow (node, i);
+            const GskShadow2 *shadow = gsk_shadow_node_get_shadow2 (node, i);
 
             label = g_strdup_printf ("Color %d", i);
             add_color_row (store, label, &shadow->color);
             g_free (label);
 
             label = g_strdup_printf ("Offset %d", i);
-            value = g_strdup_printf ("%.2f %.2f", shadow->dx, shadow->dy);
-            add_text_row (store, label, value);
-            g_free (value);
+            add_text_row (store, label, "%.2f %.2f", shadow->offset.x, shadow->offset.y);
             g_free (label);
 
             label = g_strdup_printf ("Radius %d", i);
@@ -1248,22 +1582,32 @@ populate_render_node_properties (GtkListStore  *store,
     case GSK_TRANSFORM_NODE:
       {
         static const char * category_names[] = {
-          [GSK_TRANSFORM_CATEGORY_UNKNOWN] = "unknown",
-          [GSK_TRANSFORM_CATEGORY_ANY] = "any",
-          [GSK_TRANSFORM_CATEGORY_3D] = "3D",
-          [GSK_TRANSFORM_CATEGORY_2D] = "2D",
-          [GSK_TRANSFORM_CATEGORY_2D_AFFINE] = "2D affine",
-          [GSK_TRANSFORM_CATEGORY_2D_TRANSLATE] = "2D translate",
-          [GSK_TRANSFORM_CATEGORY_IDENTITY] = "identity"
+          [GSK_FINE_TRANSFORM_CATEGORY_UNKNOWN] = "unknown",
+          [GSK_FINE_TRANSFORM_CATEGORY_ANY] = "any",
+          [GSK_FINE_TRANSFORM_CATEGORY_3D] = "3D",
+          [GSK_FINE_TRANSFORM_CATEGORY_2D] = "2D",
+          [GSK_FINE_TRANSFORM_CATEGORY_2D_DIHEDRAL] = "2D dihedral",
+          [GSK_FINE_TRANSFORM_CATEGORY_2D_NEGATIVE_AFFINE] = "2D negative affine",
+          [GSK_FINE_TRANSFORM_CATEGORY_2D_AFFINE] = "2D affine",
+          [GSK_FINE_TRANSFORM_CATEGORY_2D_TRANSLATE] = "2D translate",
+          [GSK_FINE_TRANSFORM_CATEGORY_IDENTITY] = "identity"
         };
         GskTransform *transform;
         char *s;
 
         transform = gsk_transform_node_get_transform (node);
         s = gsk_transform_to_string (transform);
-        add_text_row (store, "Matrix", s);
+        add_text_row (store, "Matrix", "%s", s);
         g_free (s);
-        add_text_row (store, "Category", category_names[gsk_transform_get_category (transform)]);
+        add_text_row (store, "Category", "%s", category_names[gsk_transform_get_fine_category (transform)]);
+      }
+      break;
+
+    case GSK_SUBSURFACE_NODE:
+      {
+        GdkSubsurface *subsurface = gsk_subsurface_node_get_subsurface (node);
+
+        add_text_row (store, "Subsurface", "%p", subsurface);
       }
       break;
 
@@ -1304,8 +1648,11 @@ event_type_name (GdkEventType type)
     "Pad Button Release",
     "Pad Rind",
     "Pad Strip",
-    "Pad Group Mode"
+    "Pad Group Mode",
+    "Touchpad Hold",
   };
+
+  G_STATIC_ASSERT (G_N_ELEMENTS (event_name) == GDK_EVENT_LAST);
 
   return event_name[type];
 }
@@ -1437,44 +1784,41 @@ scroll_unit_name (GdkScrollUnit unit)
 }
 
 static void
-populate_event_properties (GtkListStore *store,
-                           GdkEvent     *event)
+populate_event_properties (GListStore *store,
+                           GdkEvent   *event,
+                           EventTrace *traces,
+                           gsize       n_traces)
 {
   GdkEventType type;
   GdkDevice *device;
   GdkDeviceTool *tool;
   double x, y;
   double dx, dy;
-  char *tmp;
   GdkModifierType state;
   GdkScrollUnit scroll_unit;
 
-  gtk_list_store_clear (store);
+  g_list_store_remove_all (store);
 
   type = gdk_event_get_event_type (event);
 
-  add_text_row (store, "Type", event_type_name (type));
+  add_text_row (store, "Type", "%s", event_type_name (type));
   if (gdk_event_get_event_sequence (event) != NULL)
     {
-      tmp = g_strdup_printf ("%p", gdk_event_get_event_sequence (event));
-      add_text_row (store, "Sequence", tmp);
-      g_free (tmp);
+      add_text_row (store, "Sequence", "%p", gdk_event_get_event_sequence (event));
     }
   add_int_row (store, "Timestamp", gdk_event_get_time (event));
 
   device = gdk_event_get_device (event);
   if (device)
-    add_text_row (store, "Device", gdk_device_get_name (device));
+    add_text_row (store, "Device", "%s", gdk_device_get_name (device));
 
   tool = gdk_event_get_device_tool (event);
   if (tool)
-    add_text_row (store, "Device Tool", device_tool_name (tool));
+    add_text_row (store, "Device Tool", "%s", device_tool_name (tool));
 
   if (gdk_event_get_position (event, &x, &y))
     {
-      tmp = g_strdup_printf ("%.2f %.2f", x, y);
-      add_text_row (store, "Position", tmp);
-      g_free (tmp);
+      add_text_row (store, "Position", "%.2f %.2f", x, y);
     }
 
   if (tool)
@@ -1490,9 +1834,7 @@ populate_event_properties (GtkListStore *store,
             {
               double val;
               gdk_event_get_axis (event, i, &val);
-              tmp = g_strdup_printf ("%.2f", val);
-              add_text_row (store, axis_name (i), tmp);
-              g_free (tmp);
+              add_text_row (store, axis_name (i), "%.2f", val);
             }
         }
     }
@@ -1500,8 +1842,8 @@ populate_event_properties (GtkListStore *store,
   state = gdk_event_get_modifier_state (event);
   if (state != 0)
     {
-      tmp = modifier_names (state);
-      add_text_row (store, "State", tmp);
+      char *tmp = modifier_names (state);
+      add_text_row (store, "State", "%s", tmp);
       g_free (tmp);
     }
 
@@ -1514,30 +1856,35 @@ populate_event_properties (GtkListStore *store,
 
     case GDK_KEY_PRESS:
     case GDK_KEY_RELEASE:
-      add_int_row (store, "Keycode", gdk_key_event_get_keycode (event));
-      add_int_row (store, "Keyval", gdk_key_event_get_keyval (event));
-      tmp = key_event_string (event);
-      add_text_row (store, "Key", tmp);
-      g_free (tmp);
-      add_int_row (store, "Layout", gdk_key_event_get_layout (event));
-      add_int_row (store, "Level", gdk_key_event_get_level (event));
-      add_boolean_row (store, "Is Modifier", gdk_key_event_is_modifier (event));
+      {
+        char *tmp;
+
+        tmp = modifier_names (gdk_key_event_get_consumed_modifiers (event));
+        add_text_row (store, "Consumed modifiers", "%s", tmp);
+        g_free (tmp);
+        add_int_row (store, "Keycode", gdk_key_event_get_keycode (event));
+        add_int_row (store, "Keyval", gdk_key_event_get_keyval (event));
+        tmp = key_event_string (event);
+        add_text_row (store, "Key", "%s", tmp);
+        g_free (tmp);
+        add_int_row (store, "Layout", gdk_key_event_get_layout (event));
+        add_int_row (store, "Level", gdk_key_event_get_level (event));
+        add_boolean_row (store, "Is Modifier", gdk_key_event_is_modifier (event));
+      }
       break;
 
     case GDK_SCROLL:
       if (gdk_scroll_event_get_direction (event) == GDK_SCROLL_SMOOTH)
         {
           gdk_scroll_event_get_deltas (event, &x, &y);
-          tmp = g_strdup_printf ("%.2f %.2f", x, y);
-          add_text_row (store, "Delta", tmp);
-          g_free (tmp);
+          add_text_row (store, "Delta", "%.2f %.2f", x, y);
 
           scroll_unit = gdk_scroll_event_get_unit (event);
-          add_text_row (store, "Unit", scroll_unit_name (scroll_unit));
+          add_text_row (store, "Unit", "%s", scroll_unit_name (scroll_unit));
         }
       else
         {
-          add_text_row (store, "Direction", scroll_direction_name (gdk_scroll_event_get_direction (event)));
+          add_text_row (store, "Direction", "%s", scroll_direction_name (gdk_scroll_event_get_direction (event)));
         }
       add_boolean_row (store, "Is Stop", gdk_scroll_event_is_stop (event));
       break;
@@ -1559,20 +1906,14 @@ populate_event_properties (GtkListStore *store,
 
     case GDK_TOUCHPAD_SWIPE:
     case GDK_TOUCHPAD_PINCH:
-      add_text_row (store, "Phase", gesture_phase_name (gdk_touchpad_event_get_gesture_phase (event)));
+      add_text_row (store, "Phase", "%s", gesture_phase_name (gdk_touchpad_event_get_gesture_phase (event)));
       add_int_row (store, "Fingers", gdk_touchpad_event_get_n_fingers (event));
       gdk_touchpad_event_get_deltas (event, &dx, &dy);
-      tmp = g_strdup_printf ("%.2f %.f2", dx, dy);
-      add_text_row (store, "Delta", tmp);
-      g_free (tmp);
+      add_text_row (store, "Delta", "%.2f %.f2", dx, dy);
       if (type == GDK_TOUCHPAD_PINCH)
         {
-          tmp = g_strdup_printf ("%.2f", gdk_touchpad_event_get_pinch_angle_delta (event));
-          add_text_row (store, "Angle Delta", tmp);
-          g_free (tmp);
-          tmp = g_strdup_printf ("%.2f", gdk_touchpad_event_get_pinch_scale (event));
-          add_text_row (store, "Scale", tmp);
-          g_free (tmp);
+          add_text_row (store, "Angle Delta", "%.2f", gdk_touchpad_event_get_pinch_angle_delta (event));
+          add_text_row (store, "Scale", "%.2f", gdk_touchpad_event_get_pinch_scale (event));
         }
       break;
 
@@ -1611,11 +1952,34 @@ populate_event_properties (GtkListStore *store,
                 }
             }
 
-          add_text_row (store, "History", s->str);
+          add_text_row (store, "History", "%s", s->str);
 
           g_string_free (s, TRUE);
           g_free (history);
         }
+    }
+
+  if (n_traces > 0)
+    {
+      GString *s = g_string_new ("");
+      const char *phase_name[] = { "", "↘", "↙", "⊙" };
+
+      add_text_row (store, "Target", "%s", g_type_name (traces[0].target_type));
+
+      for (gsize i = 0; i < n_traces; i++)
+        {
+          EventTrace *t = &traces[i];
+
+          g_string_append_printf (s, "%s %s %s %s\n",
+                                  phase_name[t->phase],
+                                  g_type_name (t->widget_type),
+                                  g_type_name (t->controller_type),
+                                  t->handled ? "✓" : "");
+          g_string_append_c (s, '\n');
+        }
+
+      add_text_row (store, "Trace", "%s", s->str);
+      g_string_free (s, TRUE);
     }
 }
 
@@ -1645,6 +2009,7 @@ render_node_list_selection_changed (GtkListBox           *list,
   GskRenderNode *node;
   GdkPaintable *paintable;
   GtkTreeListRow *row_item;
+  const char *role;
 
   row_item = gtk_single_selection_get_selected_item (recorder->render_node_selection);
 
@@ -1658,24 +2023,28 @@ render_node_list_selection_changed (GtkListBox           *list,
 
   gtk_picture_set_paintable (GTK_PICTURE (recorder->render_node_view), paintable);
   node = gtk_render_node_paintable_get_render_node (GTK_RENDER_NODE_PAINTABLE (paintable));
-  populate_render_node_properties (GTK_LIST_STORE (recorder->render_node_properties), node);
+  role = g_object_get_data (G_OBJECT (paintable), "role");
+  populate_render_node_properties (recorder->render_node_properties, node, role);
 
   g_object_unref (paintable);
 }
 
 static void
-render_node_save_response (GtkWidget     *dialog,
-                           int            response,
-                           GskRenderNode *node)
+render_node_save_response (GObject *source,
+                           GAsyncResult *result,
+                           gpointer data)
 {
-  gtk_widget_hide (dialog);
+  GtkFileDialog *dialog = GTK_FILE_DIALOG (source);
+  GskRenderNode *node = data;
+  GFile *file;
+  GError *error = NULL;
 
-  if (response == GTK_RESPONSE_ACCEPT)
+  file = gtk_file_dialog_save_finish (dialog, result, &error);
+  if (file)
     {
       GBytes *bytes = gsk_render_node_serialize (node);
-      GError *error = NULL;
 
-      if (!g_file_replace_contents (gtk_file_chooser_get_file (GTK_FILE_CHOOSER (dialog)),
+      if (!g_file_replace_contents (file,
                                     g_bytes_get_data (bytes, NULL),
                                     g_bytes_get_size (bytes),
                                     NULL,
@@ -1685,24 +2054,23 @@ render_node_save_response (GtkWidget     *dialog,
                                     NULL,
                                     &error))
         {
-          GtkWidget *message_dialog;
+          GtkAlertDialog *alert;
 
-          message_dialog = gtk_message_dialog_new (GTK_WINDOW (gtk_window_get_transient_for (GTK_WINDOW (dialog))),
-                                                   GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
-                                                   GTK_MESSAGE_INFO,
-                                                   GTK_BUTTONS_OK,
-                                                   _("Saving RenderNode failed"));
-          gtk_message_dialog_format_secondary_text (GTK_MESSAGE_DIALOG (message_dialog),
-                                                    "%s", error->message);
-          g_signal_connect (message_dialog, "response", G_CALLBACK (gtk_window_destroy), NULL);
-          gtk_widget_show (message_dialog);
+          alert = gtk_alert_dialog_new (_("Saving RenderNode failed"));
+          gtk_alert_dialog_set_detail (alert, error->message);
+          gtk_alert_dialog_show (alert, GTK_WINDOW (gtk_window_get_transient_for (GTK_WINDOW (dialog))));
+          g_object_unref (alert);
           g_error_free (error);
         }
 
       g_bytes_unref (bytes);
+      g_object_unref (file);
     }
-
-  gtk_window_destroy (GTK_WINDOW (dialog));
+  else
+    {
+      g_print ("Error saving nodes: %s\n", error->message);
+      g_error_free (error);
+    }
 }
 
 static void
@@ -1710,28 +2078,25 @@ render_node_save (GtkButton            *button,
                   GtkInspectorRecorder *recorder)
 {
   GskRenderNode *node;
-  GtkWidget *dialog;
+  GtkFileDialog *dialog;
   char *filename, *nodename;
 
   node = get_selected_node (recorder);
   if (node == NULL)
     return;
 
-  dialog = gtk_file_chooser_dialog_new ("",
-                                        GTK_WINDOW (gtk_widget_get_root (GTK_WIDGET (recorder))),
-                                        GTK_FILE_CHOOSER_ACTION_SAVE,
-                                        _("_Cancel"), GTK_RESPONSE_CANCEL,
-                                        _("_Save"), GTK_RESPONSE_ACCEPT,
-                                        NULL);
   nodename = node_name (node);
   filename = g_strdup_printf ("%s.node", nodename);
-  g_free (nodename);
-  gtk_file_chooser_set_current_name (GTK_FILE_CHOOSER (dialog), filename);
+
+  dialog = gtk_file_dialog_new ();
+  gtk_file_dialog_set_initial_name (dialog, filename);
+  gtk_file_dialog_save (dialog,
+                        GTK_WINDOW (gtk_widget_get_root (GTK_WIDGET (recorder))),
+                        NULL,
+                        render_node_save_response, node);
+  g_object_unref (dialog);
   g_free (filename);
-  gtk_dialog_set_default_response (GTK_DIALOG (dialog), GTK_RESPONSE_ACCEPT);
-  gtk_window_set_modal (GTK_WINDOW (dialog), TRUE);
-  g_signal_connect (dialog, "response", G_CALLBACK (render_node_save_response), node);
-  gtk_widget_show (dialog);
+  g_free (nodename);
 }
 
 static void
@@ -1740,41 +2105,13 @@ render_node_clip (GtkButton            *button,
 {
   GskRenderNode *node;
   GdkClipboard *clipboard;
-  GBytes *bytes;
-  GdkContentProvider *content;
 
   node = get_selected_node (recorder);
   if (node == NULL)
     return;
 
-  bytes = gsk_render_node_serialize (node);
-  content = gdk_content_provider_new_for_bytes ("text/plain;charset=utf-8", bytes);
-
   clipboard = gtk_widget_get_clipboard (GTK_WIDGET (recorder));
-
-  gdk_clipboard_set_content (clipboard, content);
-
-  g_object_unref (content);
-  g_bytes_unref (bytes);
-}
-
-static void
-toggle_dark_mode (GtkToggleButton *button,
-                  GParamSpec      *pspec,
-                  gpointer         data)
-{
-  GtkWidget *picture = data;
-
-  if (gtk_toggle_button_get_active (button))
-    {
-      gtk_widget_add_css_class (picture, "dark");
-      gtk_widget_remove_css_class (picture, "light");
-    }
-  else
-    {
-      gtk_widget_remove_css_class (picture, "dark");
-      gtk_widget_add_css_class (picture, "light");
-    }
+  gdk_clipboard_set (clipboard, GSK_TYPE_RENDER_NODE, node);
 }
 
 static void
@@ -1930,44 +2267,28 @@ bind_widget_for_recording (GtkListItemFactory *factory,
 }
 
 static void
-node_property_activated (GtkTreeView *tv,
-                         GtkTreePath *path,
-                         GtkTreeViewColumn *col,
-                         GtkInspectorRecorder *recorder)
+recorder_set_dark (GtkInspectorRecorder *recorder,
+                   gboolean              dark)
 {
-  GtkTreeIter iter;
-  GdkRectangle rect;
-  GdkTexture *texture;
-  gboolean visible;
-  GtkWidget *popover;
-  GtkWidget *image;
+  GtkWidget *picture = recorder->render_node_view;
 
-  gtk_tree_model_get_iter (GTK_TREE_MODEL (recorder->render_node_properties), &iter, path);
-  gtk_tree_model_get (GTK_TREE_MODEL (recorder->render_node_properties), &iter,
-                      2, &visible,
-                      3, &texture,
-                      -1);
-  gtk_tree_view_get_cell_area (tv, path, col, &rect);
-  gtk_tree_view_convert_bin_window_to_widget_coords (tv, rect.x, rect.y, &rect.x, &rect.y);
-
-  if (texture == NULL || visible)
+  if (recorder->dark == dark)
     return;
 
-  popover = gtk_popover_new ();
-  gtk_widget_set_parent (popover, GTK_WIDGET (tv));
-  gtk_popover_set_pointing_to (GTK_POPOVER (popover), &rect);
+  recorder->dark = dark;
 
-  image = gtk_image_new_from_paintable (GDK_PAINTABLE (texture));
-  gtk_widget_set_margin_start (image, 20);
-  gtk_widget_set_margin_end (image, 20);
-  gtk_widget_set_margin_top (image, 20);
-  gtk_widget_set_margin_bottom (image, 20);
-  gtk_popover_set_child (GTK_POPOVER (popover), image);
-  gtk_popover_popup (GTK_POPOVER (popover));
+  if (dark)
+    {
+      gtk_widget_add_css_class (picture, "dark");
+      gtk_widget_remove_css_class (picture, "light");
+    }
+  else
+    {
+      gtk_widget_remove_css_class (picture, "dark");
+      gtk_widget_add_css_class (picture, "light");
+    }
 
-  g_signal_connect (popover, "unmap", G_CALLBACK (gtk_widget_unparent), NULL);
-
-  g_object_unref (texture);
+  g_object_notify_by_pspec (G_OBJECT (recorder), props[PROP_DARK]);
 }
 
 static void
@@ -1984,6 +2305,10 @@ gtk_inspector_recorder_get_property (GObject    *object,
       g_value_set_boolean (value, recorder->recording != NULL);
       break;
 
+    case PROP_RECORD_EVENTS:
+      g_value_set_boolean (value, recorder->record_events);
+      break;
+
     case PROP_DEBUG_NODES:
       g_value_set_boolean (value, recorder->debug_nodes);
       break;
@@ -1994,6 +2319,10 @@ gtk_inspector_recorder_get_property (GObject    *object,
 
     case PROP_SELECTED_SEQUENCE:
       g_value_set_pointer (value, recorder->selected_sequence);
+      break;
+
+    case PROP_DARK:
+      g_value_set_boolean (value, recorder->dark);
       break;
 
     default:
@@ -2016,6 +2345,10 @@ gtk_inspector_recorder_set_property (GObject      *object,
       gtk_inspector_recorder_set_recording (recorder, g_value_get_boolean (value));
       break;
 
+    case PROP_RECORD_EVENTS:
+      recorder->record_events = g_value_get_boolean (value);
+      break;
+
     case PROP_DEBUG_NODES:
       gtk_inspector_recorder_set_debug_nodes (recorder, g_value_get_boolean (value));
       break;
@@ -2026,6 +2359,10 @@ gtk_inspector_recorder_set_property (GObject      *object,
 
     case PROP_SELECTED_SEQUENCE:
       recorder->selected_sequence = g_value_get_pointer (value);
+      break;
+
+    case PROP_DARK:
+      recorder_set_dark (recorder, g_value_get_boolean (value));
       break;
 
     default:
@@ -2045,6 +2382,8 @@ gtk_inspector_recorder_dispose (GObject *object)
 
   gtk_widget_dispose_template (GTK_WIDGET (recorder), GTK_TYPE_INSPECTOR_RECORDER);
 
+  g_clear_object (&recorder->settings);
+
   G_OBJECT_CLASS (gtk_inspector_recorder_parent_class)->dispose (object);
 }
 
@@ -2058,19 +2397,19 @@ gtk_inspector_recorder_class_init (GtkInspectorRecorderClass *klass)
   object_class->set_property = gtk_inspector_recorder_set_property;
   object_class->dispose = gtk_inspector_recorder_dispose;
 
-  props[PROP_RECORDING] =
-    g_param_spec_boolean ("recording", NULL, NULL,
-                          FALSE,
-                          G_PARAM_READWRITE);
-  props[PROP_DEBUG_NODES] =
-    g_param_spec_boolean ("debug-nodes", NULL, NULL,
-                          FALSE,
-                          G_PARAM_READWRITE);
-
+  props[PROP_RECORDING] = g_param_spec_boolean ("recording", NULL, NULL, FALSE, G_PARAM_READWRITE);
+  props[PROP_RECORD_EVENTS] = g_param_spec_boolean ("record-events", NULL, NULL, TRUE, G_PARAM_READWRITE);
+  props[PROP_DEBUG_NODES] = g_param_spec_boolean ("debug-nodes", NULL, NULL, FALSE, G_PARAM_READWRITE);
   props[PROP_HIGHLIGHT_SEQUENCES] = g_param_spec_boolean ("highlight-sequences", NULL, NULL, FALSE, G_PARAM_READWRITE);
   props[PROP_SELECTED_SEQUENCE] = g_param_spec_pointer ("selected-sequence", NULL, NULL, G_PARAM_READWRITE);
+  props[PROP_DARK] = g_param_spec_boolean ("dark", NULL, NULL, FALSE, G_PARAM_READWRITE);
 
   g_object_class_install_properties (object_class, LAST_PROP, props);
+
+  gtk_widget_class_install_property_action (widget_class, "record.record-events", "record-events");
+  gtk_widget_class_install_property_action (widget_class, "record.debug-nodes", "debug-nodes");
+  gtk_widget_class_install_property_action (widget_class, "record.highlight-sequences", "highlight-sequences");
+  gtk_widget_class_install_property_action (widget_class, "record.toggle-dark", "dark");
 
   gtk_widget_class_set_template_from_resource (widget_class, "/org/gtk/libgtk/inspector/recorder.ui");
 
@@ -2090,8 +2429,7 @@ gtk_inspector_recorder_class_init (GtkInspectorRecorderClass *klass)
   gtk_widget_class_bind_template_callback (widget_class, recording_selected);
   gtk_widget_class_bind_template_callback (widget_class, render_node_save);
   gtk_widget_class_bind_template_callback (widget_class, render_node_clip);
-  gtk_widget_class_bind_template_callback (widget_class, node_property_activated);
-  gtk_widget_class_bind_template_callback (widget_class, toggle_dark_mode);
+  //gtk_widget_class_bind_template_callback (widget_class, node_property_activated);
 
   gtk_widget_class_set_layout_manager_type (widget_class, GTK_TYPE_BIN_LAYOUT);
 }
@@ -2100,6 +2438,11 @@ static void
 gtk_inspector_recorder_init (GtkInspectorRecorder *recorder)
 {
   GtkListItemFactory *factory;
+  GtkSelectionModel *model;
+  GtkColumnViewColumn *column;
+  GSettingsSchema *schema;
+
+  recorder->record_events = TRUE;
 
   gtk_widget_init_template (GTK_WIDGET (recorder));
 
@@ -2127,13 +2470,70 @@ gtk_inspector_recorder_init (GtkInspectorRecorder *recorder)
   gtk_list_view_set_model (GTK_LIST_VIEW (recorder->render_node_list),
                            GTK_SELECTION_MODEL (recorder->render_node_selection));
 
-  recorder->render_node_properties = GTK_TREE_MODEL (gtk_list_store_new (4, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_BOOLEAN, GDK_TYPE_TEXTURE));
-  gtk_tree_view_set_model (GTK_TREE_VIEW (recorder->node_property_tree), recorder->render_node_properties);
-  g_object_unref (recorder->render_node_properties);
+  recorder->render_node_properties = g_list_store_new (object_property_get_type ());
+  model = GTK_SELECTION_MODEL (gtk_no_selection_new (G_LIST_MODEL (recorder->render_node_properties)));
+  gtk_column_view_set_model (GTK_COLUMN_VIEW (recorder->node_property_tree), model);
+  g_object_unref (model);
 
-  recorder->event_properties = GTK_TREE_MODEL (gtk_list_store_new (4, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_BOOLEAN, GDK_TYPE_TEXTURE));
-  gtk_tree_view_set_model (GTK_TREE_VIEW (recorder->event_property_tree), recorder->event_properties);
-  g_object_unref (recorder->event_properties);
+  column = g_list_model_get_item (gtk_column_view_get_columns (GTK_COLUMN_VIEW (recorder->node_property_tree)), 0);
+
+  factory = gtk_signal_list_item_factory_new ();
+  g_signal_connect (factory, "setup", G_CALLBACK (setup_label), NULL);
+  g_signal_connect (factory, "bind", G_CALLBACK (bind_property_name), NULL);
+
+  gtk_column_view_column_set_factory (column, factory);
+  g_object_unref (factory);
+  g_object_unref (column);
+
+  column = g_list_model_get_item (gtk_column_view_get_columns (GTK_COLUMN_VIEW (recorder->node_property_tree)), 1);
+
+  factory = gtk_signal_list_item_factory_new ();
+  g_signal_connect (factory, "setup", G_CALLBACK (setup_value_widgets), NULL);
+  g_signal_connect (factory, "bind", G_CALLBACK (bind_value_widgets), NULL);
+
+  gtk_column_view_column_set_factory (column, factory);
+  g_object_unref (factory);
+  g_object_unref (column);
+
+  recorder->event_properties = g_list_store_new (object_property_get_type ());
+  model = GTK_SELECTION_MODEL (gtk_no_selection_new (G_LIST_MODEL (recorder->event_properties)));
+  gtk_column_view_set_model (GTK_COLUMN_VIEW (recorder->event_property_tree), model);
+  g_object_unref (model);
+
+  column = g_list_model_get_item (gtk_column_view_get_columns (GTK_COLUMN_VIEW (recorder->event_property_tree)), 0);
+
+  factory = gtk_signal_list_item_factory_new ();
+  g_signal_connect (factory, "setup", G_CALLBACK (setup_label), NULL);
+  g_signal_connect (factory, "bind", G_CALLBACK (bind_property_name), NULL);
+
+  gtk_column_view_column_set_factory (column, factory);
+  g_object_unref (factory);
+  g_object_unref (column);
+
+  column = g_list_model_get_item (gtk_column_view_get_columns (GTK_COLUMN_VIEW (recorder->event_property_tree)), 1);
+
+  factory = gtk_signal_list_item_factory_new ();
+  g_signal_connect (factory, "setup", G_CALLBACK (setup_value_widgets), NULL);
+  g_signal_connect (factory, "bind", G_CALLBACK (bind_value_widgets), NULL);
+
+  gtk_column_view_column_set_factory (column, factory);
+  g_object_unref (factory);
+  g_object_unref (column);
+
+  schema = g_settings_schema_source_lookup (g_settings_schema_source_get_default (),
+                                            "org.gtk.gtk4.Inspector.Recorder",
+                                            TRUE);
+  if (schema)
+    {
+      recorder->settings = g_settings_new_full (schema, NULL, NULL);
+
+      g_settings_bind (recorder->settings, "debug-nodes", recorder, "debug-nodes", G_SETTINGS_BIND_DEFAULT);
+      g_settings_bind (recorder->settings, "record-events", recorder, "record-events", G_SETTINGS_BIND_DEFAULT);
+     g_settings_bind (recorder->settings, "highlight-sequences", recorder, "highlight-sequences", G_SETTINGS_BIND_DEFAULT);
+     g_settings_bind (recorder->settings, "dark", recorder, "dark", G_SETTINGS_BIND_DEFAULT);
+
+     g_settings_schema_unref (schema);
+   }
 }
 
 static void
@@ -2164,10 +2564,29 @@ gtk_inspector_recorder_set_recording (GtkInspectorRecorder *recorder,
   g_object_notify_by_pspec (G_OBJECT (recorder), props[PROP_RECORDING]);
 }
 
+void
+gtk_inspector_recorder_record_single_frame (GtkInspectorRecorder *recorder)
+{
+  if (gtk_inspector_recorder_is_recording (recorder))
+    return;
+
+  recorder->recording = gtk_inspector_start_recording_new ();
+  recorder->start_time = 0;
+  recorder->record_events = FALSE;
+  recorder->stop_after_next_frame = TRUE;
+  gtk_inspector_recorder_add_recording (recorder, recorder->recording);
+}
+
 gboolean
 gtk_inspector_recorder_is_recording (GtkInspectorRecorder *recorder)
 {
   return recorder->recording != NULL;
+}
+
+static gboolean
+gtk_inspector_recorder_is_recording_events (GtkInspectorRecorder *recorder)
+{
+  return recorder->recording != NULL && recorder->record_events;
 }
 
 void
@@ -2199,7 +2618,6 @@ gtk_inspector_recorder_record_render (GtkInspectorRecorder *recorder,
     }
 
   recording = gtk_inspector_render_recording_new (frame_time,
-                                                  gsk_renderer_get_profiler (renderer),
                                                   &(GdkRectangle) { 0, 0,
                                                     gdk_surface_get_width (surface),
                                                     gdk_surface_get_height (surface) },
@@ -2207,6 +2625,18 @@ gtk_inspector_recorder_record_render (GtkInspectorRecorder *recorder,
                                                   node);
   gtk_inspector_recorder_add_recording (recorder, recording);
   g_object_unref (recording);
+
+  if (recorder->stop_after_next_frame)
+    {
+      GtkSingleSelection *selection;
+
+      recorder->stop_after_next_frame = FALSE;
+      gtk_inspector_recorder_set_recording (recorder, FALSE);
+
+      selection = GTK_SINGLE_SELECTION (gtk_list_view_get_model (GTK_LIST_VIEW (recorder->recordings_list)));
+      gtk_single_selection_set_selected (selection, g_list_model_get_n_items (G_LIST_MODEL (selection)) - 1);
+      render_node_clip (NULL, recorder);
+    }
 }
 
 void
@@ -2218,7 +2648,7 @@ gtk_inspector_recorder_record_event (GtkInspectorRecorder *recorder,
   GdkFrameClock *frame_clock;
   gint64 frame_time;
 
-  if (!gtk_inspector_recorder_is_recording (recorder))
+  if (!gtk_inspector_recorder_is_recording_events (recorder))
     return;
 
   frame_clock = gtk_widget_get_frame_clock (widget);
@@ -2236,7 +2666,30 @@ gtk_inspector_recorder_record_event (GtkInspectorRecorder *recorder,
 
   recording = gtk_inspector_event_recording_new (frame_time, event);
   gtk_inspector_recorder_add_recording (recorder, recording);
+
+  recorder->last_event_recording = (GtkInspectorEventRecording *) recording;
+
   g_object_unref (recording);
+}
+
+void
+gtk_inspector_recorder_trace_event (GtkInspectorRecorder *recorder,
+                                    GdkEvent             *event,
+                                    GtkPropagationPhase   phase,
+                                    GtkWidget            *widget,
+                                    GtkEventController   *controller,
+                                    GtkWidget            *target,
+                                    gboolean              handled)
+{
+  GtkInspectorEventRecording *recording = recorder->last_event_recording;
+
+  if (!gtk_inspector_recorder_is_recording_events (recorder))
+    return;
+
+  if (recording == NULL || recording->event != event)
+    return;
+
+  gtk_inspector_event_recording_add_trace (recording, phase, widget, controller, target, handled);
 }
 
 void
@@ -2306,4 +2759,4 @@ gtk_inspector_recorder_set_selected_sequence (GtkInspectorRecorder *recorder,
   g_object_notify_by_pspec (G_OBJECT (recorder), props[PROP_SELECTED_SEQUENCE]);
 }
 
-
+/* vim:set foldmethod=marker: */

@@ -29,11 +29,14 @@
 /**
  * GtkBuilderListItemFactory:
  *
- * `GtkBuilderListItemFactory` is a `GtkListItemFactory` that creates
- * widgets by instantiating `GtkBuilder` UI templates.
+ * Creates widgets by instantiating `GtkBuilder` UI templates.
  *
- * The templates must be extending `GtkListItem`, and typically use
- * `GtkExpression`s to obtain data from the items in the model.
+ * The templates must extend the class that the parent widget expects.
+ * For example, a factory provided to [property@Gtk.ListView:factory] must have
+ * a template that extends [class@Gtk.ListItem].
+ *
+ * Templates typically use [class@Gtk.Expression] to obtain data from the items
+ * in the model.
  *
  * Example:
  * ```xml
@@ -52,6 +55,11 @@
  *     </template>
  *   </interface>
  * ```
+ *
+ * A common approach is to embed such templates as CDATA marked sections into
+ * a surrounding UI file. Note that if you use this approach, extracting
+ * translatable strings with xgettext will not work for strings inside the
+ * marked section.
  */
 
 struct _GtkBuilderListItemFactory
@@ -101,6 +109,7 @@ gtk_builder_list_item_factory_setup (GtkListItemFactory *factory,
   if (self->scope)
     gtk_builder_set_scope (builder, self->scope);
 
+  gtk_builder_set_allow_template_parents (builder, TRUE);
   if (!gtk_builder_extend_with_template (builder, G_OBJECT (item), G_OBJECT_TYPE (item),
                                          (const char *)g_bytes_get_data (self->data, NULL),
                                          g_bytes_get_size (self->data),
@@ -202,7 +211,7 @@ gtk_builder_list_item_factory_set_property (GObject      *object,
     case PROP_RESOURCE:
       {
         GError *error = NULL;
-        GBytes *bytes;  
+        GBytes *bytes;
         const char *resource;
 
         resource = g_value_get_string (value);
@@ -260,7 +269,7 @@ gtk_builder_list_item_factory_class_init (GtkBuilderListItemFactoryClass *klass)
   factory_class->setup = gtk_builder_list_item_factory_setup;
 
   /**
-   * GtkBuilderListItemFactory:bytes: (attributes org.gtk.Property.get=gtk_builder_list_item_factory_get_bytes)
+   * GtkBuilderListItemFactory:bytes:
    *
    * `GBytes` containing the UI definition.
    */
@@ -270,7 +279,7 @@ gtk_builder_list_item_factory_class_init (GtkBuilderListItemFactoryClass *klass)
                         G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY | G_PARAM_STATIC_STRINGS);
 
   /**
-   * GtkBuilderListItemFactory:resource: (attributes org.gtk.Property.get=gtk_builder_list_item_factory_get_resource)
+   * GtkBuilderListItemFactory:resource:
    *
    * Path of the resource containing the UI definition.
    */
@@ -280,7 +289,7 @@ gtk_builder_list_item_factory_class_init (GtkBuilderListItemFactoryClass *klass)
                          G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY | G_PARAM_STATIC_STRINGS);
 
   /**
-   * GtkBuilderListItemFactory:scope: (attributes org.gtk.Property.get=gtk_builder_list_item_factory_get_scope)
+   * GtkBuilderListItemFactory:scope:
    *
    * `GtkBuilderScope` to use when instantiating listitems
    */
@@ -300,7 +309,7 @@ gtk_builder_list_item_factory_init (GtkBuilderListItemFactory *self)
 /**
  * gtk_builder_list_item_factory_new_from_bytes:
  * @scope: (nullable) (transfer none): A scope to use when instantiating
- * @bytes: the `GBytes` containing the ui file to instantiate
+ * @bytes: the `GBytes` containing the UI definition to instantiate
  *
  * Creates a new `GtkBuilderListItemFactory` that instantiates widgets
  * using @bytes as the data to pass to `GtkBuilder`.
@@ -322,7 +331,7 @@ gtk_builder_list_item_factory_new_from_bytes (GtkBuilderScope *scope,
 /**
  * gtk_builder_list_item_factory_new_from_resource:
  * @scope: (nullable) (transfer none): A scope to use when instantiating
- * @resource_path: valid path to a resource that contains the data
+ * @resource_path: valid path to a resource that contains the UI definition
  *
  * Creates a new `GtkBuilderListItemFactory` that instantiates widgets
  * using data read from the given @resource_path to pass to `GtkBuilder`.
@@ -343,7 +352,7 @@ gtk_builder_list_item_factory_new_from_resource (GtkBuilderScope *scope,
 }
 
 /**
- * gtk_builder_list_item_factory_get_bytes: (attributes org.gtk.Method.get_property=bytes)
+ * gtk_builder_list_item_factory_get_bytes:
  * @self: a `GtkBuilderListItemFactory`
  *
  * Gets the data used as the `GtkBuilder` UI template for constructing
@@ -360,7 +369,7 @@ gtk_builder_list_item_factory_get_bytes (GtkBuilderListItemFactory *self)
 }
 
 /**
- * gtk_builder_list_item_factory_get_resource: (attributes org.gtk.Method.get_property=resource)
+ * gtk_builder_list_item_factory_get_resource:
  * @self: a `GtkBuilderListItemFactory`
  *
  * If the data references a resource, gets the path of that resource.
@@ -376,7 +385,7 @@ gtk_builder_list_item_factory_get_resource (GtkBuilderListItemFactory *self)
 }
 
 /**
- * gtk_builder_list_item_factory_get_scope: (attributes org.gtk.Method.get_property=scope)
+ * gtk_builder_list_item_factory_get_scope:
  * @self: a `GtkBuilderListItemFactory`
  *
  * Gets the scope used when constructing listitems.

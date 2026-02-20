@@ -22,7 +22,10 @@
 
 #include "gtkapplicationprivate.h"
 #include "gtkbuilder.h"
-#import <Cocoa/Cocoa.h>
+#include "gtknative.h"
+#import <gdk/macos/GdkMacosView.h>
+#import <gdk/macos/GdkMacosWindow.h>
+#import "gtkapplication-quartz-private.h"
 
 typedef struct
 {
@@ -37,7 +40,7 @@ gtk_application_quartz_inhibitor_free (GtkApplicationQuartzInhibitor *inhibitor)
 {
   g_free (inhibitor->reason);
   g_clear_object (&inhibitor->window);
-  g_slice_free (GtkApplicationQuartzInhibitor, inhibitor);
+  g_free (inhibitor);
 }
 
 typedef GtkApplicationImplClass GtkApplicationImplQuartzClass;
@@ -48,6 +51,7 @@ typedef struct
 
   GtkActionMuxer *muxer;
   GMenu *combined;
+  GMenuModel *standard_app_menu;
 
   GSList *inhibitors;
   int quit_inhibit;
@@ -57,14 +61,12 @@ typedef struct
 
 G_DEFINE_TYPE (GtkApplicationImplQuartz, gtk_application_impl_quartz, GTK_TYPE_APPLICATION_IMPL)
 
-@interface GtkApplicationQuartzDelegate : NSObject
+@interface GtkApplicationQuartzDelegate : NSObject<NSApplicationDelegate>
 {
   GtkApplicationImplQuartz *quartz;
 }
 
 - (id)initWithImpl:(GtkApplicationImplQuartz*)impl;
-- (NSApplicationTerminateReply) applicationShouldTerminate:(NSApplication *)sender;
-- (void)application:(NSApplication *)theApplication openFiles:(NSArray *)filenames;
 @end
 
 @implementation GtkApplicationQuartzDelegate
@@ -77,13 +79,19 @@ G_DEFINE_TYPE (GtkApplicationImplQuartz, gtk_application_impl_quartz, GTK_TYPE_A
 
 -(NSApplicationTerminateReply) applicationShouldTerminate:(NSApplication *)sender
 {
-  /* We have no way to give our message other than to pop up a dialog
-   * ourselves, which we should not do since the OS will already show
-   * one when we return NSTerminateNow.
-   *
-   * Just let the OS show the generic message...
-   */
-  return quartz->quit_inhibit == 0 ? NSTerminateNow : NSTerminateCancel;
+  const gchar *quit_action_name = "quit";
+  GActionGroup *action_group = G_ACTION_GROUP (quartz->impl.application);
+
+  if (quartz->quit_inhibit != 0)
+    return NSTerminateCancel;
+
+  if (g_action_group_has_action (action_group, quit_action_name))
+    {
+      g_action_group_activate_action (action_group, quit_action_name, NULL);
+      return NSTerminateCancel;
+    }
+
+  return NSTerminateNow;
 }
 
 -(void)application:(NSApplication *)theApplication openFiles:(NSArray *)filenames
@@ -114,9 +122,108 @@ G_DEFINE_TYPE (GtkApplicationImplQuartz, gtk_application_impl_quartz, GTK_TYPE_A
 
   [theApplication replyToOpenOrPrint:NSApplicationDelegateReplySuccess];
 }
+
+- (BOOL)applicationSupportsSecureRestorableState:(NSApplication *)app
+{
+  return YES;
+}
 @end
 
-/* these exist only for accel handling */
+@interface GtkMacosContentView : GdkMacosView<NSMenuItemValidation>
+
+/* In some cases GTK pops up a native window, such as when opening or
+ * saving a file. We map common actions such as undo, copy, paste, etc.
+ * to selectors, so these actions can be activated in a native window.
+ * As a concequence, we also need to implement them on our own view,
+ * and activate the action to the focused widget.
+ */
+
+- (void) undo:(id)sender;
+- (void) redo:(id)sender;
+
+- (void) cut:(id)sender;
+- (void) copy:(id)sender;
+- (void) paste:(id)sender;
+
+- (void) selectAll:(id)sender;
+@end
+
+@implementation GtkMacosContentView
+
+- (BOOL)validateMenuItem:(NSMenuItem *)menuItem
+{
+  if ([menuItem isKindOfClass:[GNSMenuItem class]])
+    return [((GNSMenuItem *) menuItem) validateMenuItem:menuItem];
+  return NO;
+}
+
+- (void)undo:(id)sender
+{
+  [self maybeActivateAction:"text.undo" sender:sender];
+}
+
+- (void)redo:(id)sender
+{
+  [self maybeActivateAction:"text.redo" sender:sender];
+}
+
+- (void)cut:(id)sender
+{
+  [self maybeActivateAction:"clipboard.cut" sender:sender];
+}
+
+- (void)copy:(id)sender
+{
+  [self maybeActivateAction:"clipboard.copy" sender:sender];
+}
+
+- (void)paste:(id)sender
+{
+  [self maybeActivateAction:"clipboard.paste" sender:sender];
+}
+
+- (void)selectAll:(id)sender
+{
+  [super selectAll:sender];
+  [self maybeActivateAction:"selection.select-all" sender:sender];
+}
+
+-(void)maybeActivateAction:(const char*)actionName sender:(id)sender
+{
+  if ([sender isKindOfClass:[GNSMenuItem class]])
+    [((GNSMenuItem *) sender) didSelectItem:sender];
+  else
+    g_warning ("%s: sender %s is not a GNSMenuItem", actionName, [[sender description] UTF8String]);
+}
+
+@end
+
+static void
+gtk_application_impl_quartz_set_default_accels (GtkApplicationImpl *impl)
+{
+  const char *pref_accel[] = {"<Meta>comma", NULL};
+  const char *hide_others_accel[] = {"<Meta><Alt>h", NULL};
+  const char *hide_accel[] = {"<Meta>h", NULL};
+  const char *quit_accel[] = {"<Meta>q", NULL};
+  const char *undo_accel[] = {"<Meta>z", NULL};
+  const char *redo_accel[] = {"<Meta><Shift>z", NULL};
+  const char *cut_accel[] = {"<Meta>x", NULL};
+  const char *copy_accel[] = {"<Meta>c", NULL};
+  const char *paste_accel[] = {"<Meta>v", NULL};
+  const char *select_all_accel[] = {"<Meta>a", NULL};
+
+  gtk_application_set_accels_for_action (impl->application, "app.preferences", pref_accel);
+  gtk_application_set_accels_for_action (impl->application, "gtkinternal.hide-others", hide_others_accel);
+  gtk_application_set_accels_for_action (impl->application, "gtkinternal.hide", hide_accel);
+  gtk_application_set_accels_for_action (impl->application, "app.quit", quit_accel);
+  gtk_application_set_accels_for_action (impl->application, "text.undo", undo_accel);
+  gtk_application_set_accels_for_action (impl->application, "text.redo", redo_accel);
+  gtk_application_set_accels_for_action (impl->application, "clipboard.cut", cut_accel);
+  gtk_application_set_accels_for_action (impl->application, "clipboard.copy", copy_accel);
+  gtk_application_set_accels_for_action (impl->application, "clipboard.paste", paste_accel);
+  gtk_application_set_accels_for_action (impl->application, "selection.select-all", select_all_accel);
+}
+
 static void
 gtk_application_impl_quartz_hide (GSimpleAction *action,
                                   GVariant      *parameter,
@@ -148,15 +255,35 @@ static GActionEntry gtk_application_impl_quartz_actions[] = {
 };
 
 static void
+gtk_application_impl_quartz_set_app_menu (GtkApplicationImpl *impl,
+                                          GMenuModel         *app_menu)
+{
+  GtkApplicationImplQuartz *quartz = (GtkApplicationImplQuartz *) impl;
+
+  /* If there are any items at all, then the first one is the app menu */
+  if (g_menu_model_get_n_items (G_MENU_MODEL (quartz->combined)))
+    g_menu_remove (quartz->combined, 0);
+
+  if (app_menu)
+    g_menu_prepend_submenu (quartz->combined, "Application", app_menu);
+  else
+    {
+      GMenu *empty;
+
+      /* We must preserve the rule that index 0 is the app menu */
+      empty = g_menu_new ();
+      g_menu_prepend_submenu (quartz->combined, "Application", G_MENU_MODEL (empty));
+      g_object_unref (empty);
+    }
+}
+
+static void
 gtk_application_impl_quartz_startup (GtkApplicationImpl *impl,
                                      gboolean            register_session)
 {
   GtkApplicationImplQuartz *quartz = (GtkApplicationImplQuartz *) impl;
   GSimpleActionGroup *gtkinternal;
-  const char *pref_accel[] = {"<Control>comma", NULL};
-  const char *hide_others_accel[] = {"<Control><Alt>h", NULL};
-  const char *hide_accel[] = {"<Control>h", NULL};
-  const char *quit_accel[] = {"<Control>q", NULL};
+  GMenuModel *menubar;
 
   if (register_session)
     {
@@ -167,11 +294,7 @@ gtk_application_impl_quartz_startup (GtkApplicationImpl *impl,
   quartz->muxer = gtk_action_muxer_new (NULL);
   gtk_action_muxer_set_parent (quartz->muxer, gtk_application_get_action_muxer (impl->application));
 
-  /* Add the default accels */
-  gtk_application_set_accels_for_action (impl->application, "app.preferences", pref_accel);
-  gtk_application_set_accels_for_action (impl->application, "gtkinternal.hide-others", hide_others_accel);
-  gtk_application_set_accels_for_action (impl->application, "gtkinternal.hide", hide_accel);
-  gtk_application_set_accels_for_action (impl->application, "app.quit", quit_accel);
+  gtk_application_impl_quartz_set_default_accels (impl);
 
   /* and put code behind the 'special' accels */
   gtkinternal = g_simple_action_group_new ();
@@ -181,7 +304,36 @@ gtk_application_impl_quartz_startup (GtkApplicationImpl *impl,
   g_object_unref (gtkinternal);
 
   /* now setup the menu */
-  gtk_application_impl_set_menubar (impl, gtk_application_get_menubar (impl->application));
+  if (quartz->standard_app_menu == NULL)
+    {
+      GtkBuilder *builder;
+
+      /* If the user didn't fill in their own menu yet, add ours.
+       *
+       * The fact that we do this here ensures that we will always have the
+       * app menu at index 0 in 'combined'.
+       */
+      builder = gtk_builder_new_from_resource ("/org/gtk/libgtk/ui/gtkapplication-quartz.ui");
+      quartz->standard_app_menu = G_MENU_MODEL (g_object_ref (gtk_builder_get_object (builder, "app-menu")));
+      g_object_unref (builder);
+    }
+
+  gtk_application_impl_quartz_set_app_menu (impl, quartz->standard_app_menu);
+
+  /* This may or may not add an item to 'combined' */
+  menubar = gtk_application_get_menubar (impl->application);
+  if (menubar == NULL)
+    {
+      GtkBuilder *builder;
+
+      /* Provide a fallback menu, so keyboard shortcuts work in native windows too.
+       */
+      builder = gtk_builder_new_from_resource ("/org/gtk/libgtk/ui/gtkapplication-quartz.ui");
+      menubar = G_MENU_MODEL (g_object_ref (gtk_builder_get_object (builder, "default-menu")));
+      g_object_unref (builder);
+    }
+
+  gtk_application_impl_set_menubar (impl, menubar);
 
   /* OK.  Now put it in the menu. */
   gtk_application_impl_quartz_setup_menu (G_MENU_MODEL (quartz->combined), quartz->muxer);
@@ -227,7 +379,7 @@ gtk_application_impl_quartz_active_window_changed (GtkApplicationImpl *impl,
    * Without this, we might hold on to a reference of the window
    * preventing it from getting disposed.
    */
-  if (window != NULL && !g_object_get_data (G_OBJECT (window), "quartz-muxer-umap"))
+  if (window != NULL && !g_object_get_data (G_OBJECT (window), "quartz-muxer-unmap"))
     {
       gulong handler_id = g_signal_connect_object (window,
                                                    "unmap",
@@ -251,30 +403,12 @@ gtk_application_impl_quartz_set_menubar (GtkApplicationImpl *impl,
 {
   GtkApplicationImplQuartz *quartz = (GtkApplicationImplQuartz *) impl;
 
-  /* If we have the menubar, it is a section at index '0' */
-  if (g_menu_model_get_n_items (G_MENU_MODEL (quartz->combined)))
-    g_menu_remove (quartz->combined, 0);
+  /* If we have the menubar, it is a section at index '1' */
+  if (g_menu_model_get_n_items (G_MENU_MODEL (quartz->combined)) > 1)
+    g_menu_remove (quartz->combined, 1);
 
   if (menubar)
     g_menu_append_section (quartz->combined, NULL, menubar);
-  else
-    {
-      // Ensure that we will always have one menu.
-      char app_menu_key[] = "APP_MENU";
-      GMenuModel *app_menu = g_object_get_data (G_OBJECT (impl), app_menu_key);
-      if (app_menu == NULL)
-        {
-          GtkBuilder *builder;
-
-          // If the user didn't fill in their own menu yet, add ours.
-          builder = gtk_builder_new_from_resource ("/org/gtk/libgtk/ui/gtkapplication-quartz.ui");
-          app_menu = G_MENU_MODEL (gtk_builder_get_object (builder, "app-menu"));
-          g_object_set_data_full (G_OBJECT (impl), app_menu_key, g_object_ref (app_menu), g_object_unref);
-          g_object_unref (builder);
-        }
-
-      g_menu_append_submenu (quartz->combined, "Application", app_menu);
-    }
 }
 
 static guint
@@ -286,7 +420,7 @@ gtk_application_impl_quartz_inhibit (GtkApplicationImpl         *impl,
   GtkApplicationImplQuartz *quartz = (GtkApplicationImplQuartz *) impl;
   GtkApplicationQuartzInhibitor *inhibitor;
 
-  inhibitor = g_slice_new (GtkApplicationQuartzInhibitor);
+  inhibitor = g_new (GtkApplicationQuartzInhibitor, 1);
   inhibitor->cookie = ++quartz->next_cookie;
   inhibitor->flags = flags;
   inhibitor->reason = g_strdup (reason);
@@ -343,6 +477,7 @@ gtk_application_impl_quartz_finalize (GObject *object)
   GtkApplicationImplQuartz *quartz = (GtkApplicationImplQuartz *) object;
 
   g_clear_object (&quartz->combined);
+  g_clear_object (&quartz->standard_app_menu);
 
   G_OBJECT_CLASS (gtk_application_impl_quartz_parent_class)->finalize (object);
 }
@@ -355,9 +490,12 @@ gtk_application_impl_quartz_class_init (GtkApplicationImplClass *class)
   class->startup = gtk_application_impl_quartz_startup;
   class->shutdown = gtk_application_impl_quartz_shutdown;
   class->active_window_changed = gtk_application_impl_quartz_active_window_changed;
+  class->set_app_menu = gtk_application_impl_quartz_set_app_menu;
   class->set_menubar = gtk_application_impl_quartz_set_menubar;
   class->inhibit = gtk_application_impl_quartz_inhibit;
   class->uninhibit = gtk_application_impl_quartz_uninhibit;
 
   gobject_class->finalize = gtk_application_impl_quartz_finalize;
+
+  [GdkMacosWindow setContentViewClass:[GtkMacosContentView class]];
 }

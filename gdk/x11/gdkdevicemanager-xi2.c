@@ -39,7 +39,8 @@
 
 #include <string.h>
 
-#ifdef G_ENABLE_DEBUG
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+
 static const char notify_modes[][19] = {
   "NotifyNormal",
   "NotifyGrab",
@@ -57,7 +58,6 @@ static const char notify_details[][23] = {
   "NotifyPointerRoot",
   "NotifyDetailNone"
 };
-#endif
 
 #define HAS_FOCUS(toplevel)                           \
   ((toplevel)->has_focus || (toplevel)->has_pointer_focus)
@@ -226,7 +226,6 @@ translate_valuator_class (GdkDisplay          *display,
     }
 
   _gdk_device_add_axis (device, use, min, max, resolution);
-#ifdef G_ENABLE_DEBUG
   if (GDK_DISPLAY_DEBUG_CHECK (display, INPUT))
     {
       const char *label;
@@ -238,7 +237,6 @@ translate_valuator_class (GdkDisplay          *display,
 
       gdk_debug_message ("\n\taxis: %s %s", label, use == GDK_AXIS_IGNORE ? "(ignored)" : "(used)");
     }
-#endif
 }
 
 static void
@@ -521,11 +519,10 @@ create_device (GdkX11DeviceManagerXI2 *device_manager,
       break;
     }
 
-#ifdef G_ENABLE_DEBUG
   if (GDK_DISPLAY_DEBUG_CHECK (display, INPUT))
     {
       const char *type_names[] = { "logical", "physical", "floating" };
-      const char *source_names[] = { "mouse", "pen", "eraser", "cursor", "keyboard", "direct touch", "indirect touch", "trackpoint", "pad" };
+      const char *source_names[] = { "mouse", "pen", "keyboard", "direct touch", "indirect touch", "trackpoint", "pad" };
       gdk_debug_message ("input device:\n\tname: %s\n\ttype: %s\n\tsource: %s\n\thas cursor: %d\n\ttouches: %d",
                          dev->name,
                          type_names[type],
@@ -533,7 +530,6 @@ create_device (GdkX11DeviceManagerXI2 *device_manager,
                          dev->use == XIMasterPointer,
                          num_touches);
     }
-#endif
 
   if (dev->use != XIMasterKeyboard &&
       dev->use != XIMasterPointer)
@@ -1450,7 +1446,9 @@ _gdk_device_manager_xi2_handle_focus (GdkSurface *surface,
       GdkEvent *event;
 
       event = gdk_focus_event_new (surface, device, focus_in);
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
       gdk_display_put_event (gdk_surface_get_display (surface), event);
+G_GNUC_END_IGNORE_DEPRECATIONS
       gdk_event_unref (event);
     }
 }
@@ -1528,17 +1526,6 @@ gdk_x11_device_manager_xi2_translate_event (GdkEventTranslator *translator,
         GdkTranslatedKey translated;
         GdkTranslatedKey no_lock;
 
-        GDK_DISPLAY_DEBUG (display, EVENTS,
-                           "key %s:\twindow %ld\n"
-                           "\tdevice:%u\n"
-                           "\tsource device:%u\n"
-                           "\tkey number: %u\n",
-                           (ev->evtype == XI_KeyPress) ? "press" : "release",
-                           xev->event,
-                           xev->deviceid,
-                           xev->sourceid,
-                           xev->detail);
-
         state = _gdk_x11_device_xi2_translate_state (&xev->mods, &xev->buttons, &xev->group);
 
         device = g_hash_table_lookup (device_manager->id_table,
@@ -1559,6 +1546,18 @@ gdk_x11_device_manager_xi2_translate_event (GdkEventTranslator *translator,
         state &= ~consumed;
         _gdk_x11_keymap_add_virt_mods (keymap, &state);
         state |= orig_state;
+
+        GDK_DISPLAY_DEBUG (display, EVENTS,
+                           "key %s:\twindow %ld\n"
+                           "\tdevice:%u\n"
+                           "\tsource device:%u\n"
+                           "\tkey number: %u (%s)\n",
+                           (ev->evtype == XI_KeyPress) ? "press" : "release",
+                           xev->event,
+                           xev->deviceid,
+                           xev->sourceid,
+                           xev->detail,
+                           gdk_keyval_name (keyval));
 
         translated.keyval = keyval;
         translated.consumed = consumed;
@@ -1917,7 +1916,6 @@ gdk_x11_device_manager_xi2_translate_event (GdkEventTranslator *translator,
         GdkTouchpadGesturePhase phase;
         double x, y;
 
-#ifdef G_ENABLE_DEBUG
         const char *event_name = "";
         switch (xev->evtype)
           {
@@ -1933,7 +1931,6 @@ gdk_x11_device_manager_xi2_translate_event (GdkEventTranslator *translator,
           default:
             break;
           }
-#endif
 
         GDK_DEBUG (EVENTS, "pinch gesture %s:\twindow %ld\n\tfinger_count: %u%s",
                            event_name,
@@ -1977,7 +1974,6 @@ gdk_x11_device_manager_xi2_translate_event (GdkEventTranslator *translator,
         GdkTouchpadGesturePhase phase;
         double x, y;
 
-#ifdef G_ENABLE_DEBUG
         const char *event_name = "";
         switch (xev->evtype)
           {
@@ -1993,7 +1989,6 @@ gdk_x11_device_manager_xi2_translate_event (GdkEventTranslator *translator,
           default:
             break;
           }
-#endif
 
         GDK_DEBUG (EVENTS, "swipe gesture %s:\twindow %ld\n\tfinger_count: %u%s",
                            event_name,
@@ -2064,19 +2059,10 @@ gdk_x11_device_manager_xi2_translate_event (GdkEventTranslator *translator,
             xev->detail != XINotifyInferior && xev->mode != XINotifyPassiveUngrab &&
             GDK_IS_TOPLEVEL (surface))
           {
-            if (gdk_x11_device_xi2_get_device_type ((GdkX11DeviceXI2 *) device) != GDK_X11_DEVICE_TYPE_LOGICAL)
-              _gdk_device_xi2_reset_scroll_valuators (GDK_X11_DEVICE_XI2 (source_device));
-            else
-              {
-                GList *physical_devices, *l;
+            GList *l;
 
-                physical_devices = gdk_device_list_physical_devices (source_device);
-
-                for (l = physical_devices; l; l = l->next)
-                  _gdk_device_xi2_reset_scroll_valuators (GDK_X11_DEVICE_XI2 (l->data));
-
-                g_list_free (physical_devices);
-              }
+            for (l = device_manager->devices; l; l = l->next)
+              _gdk_device_xi2_reset_scroll_valuators (GDK_X11_DEVICE_XI2 (l->data));
           }
 
         event = gdk_crossing_event_new (ev->evtype == XI_Enter

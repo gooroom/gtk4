@@ -17,11 +17,11 @@
  * Authors: Benjamin Otte <otte@gnome.org>
  */
 
-#ifndef __GDK_MEMORY_TEXTURE_PRIVATE_H__
-#define __GDK_MEMORY_TEXTURE_PRIVATE_H__
+#pragma once
 
 #include "gdkmemorytexture.h"
 
+#include "gdkmemorytexturebuilder.h"
 #include "gdktextureprivate.h"
 
 G_BEGIN_DECLS
@@ -29,18 +29,18 @@ G_BEGIN_DECLS
 #define GDK_MEMORY_GDK_PIXBUF_OPAQUE GDK_MEMORY_R8G8B8
 #define GDK_MEMORY_GDK_PIXBUF_ALPHA GDK_MEMORY_R8G8B8A8
 
-GdkMemoryTexture *      gdk_memory_texture_from_texture     (GdkTexture        *texture,
-                                                             GdkMemoryFormat    format);
+GdkMemoryTexture *      gdk_memory_texture_from_texture     (GdkTexture        *texture);
 GdkTexture *            gdk_memory_texture_new_subtexture   (GdkMemoryTexture  *texture,
                                                              int                x,
                                                              int                y,
                                                              int                width,
                                                              int                height);
 
-const guchar *          gdk_memory_texture_get_data         (GdkMemoryTexture  *self);
-gsize                   gdk_memory_texture_get_stride       (GdkMemoryTexture  *self);
+GdkTexture *            gdk_memory_texture_new_from_builder (GdkMemoryTextureBuilder    *builder);
+
+GBytes *                gdk_memory_texture_get_bytes        (GdkMemoryTexture  *self,
+                                                             gsize             *out_stride);
 
 
 G_END_DECLS
 
-#endif /* __GDK_MEMORY_TEXTURE_PRIVATE_H__ */

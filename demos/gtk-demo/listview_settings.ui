@@ -4,7 +4,7 @@
     <property name="title" translatable="yes">Settings</property>
     <property name="default-width">640</property>
     <property name="default-height">480</property>
-    <child type="titlebar">
+    <property name="titlebar">
       <object class="GtkHeaderBar">
         <child type="end">
           <object class="GtkToggleButton" id="search_button">
@@ -12,14 +12,15 @@
           </object>
         </child>
       </object>
-    </child>
-    <child>
+    </property>
+    <property name="child">
       <object class="GtkPaned">
         <property name="position">300</property>
-        <child>
+        <property name="start-child">
           <object class="GtkScrolledWindow">
-            <child>
+            <property name="child">
               <object class="GtkListView" id="listview">
+                <property name="tab-behavior">item</property>
                 <style>
                   <class name="navigation-sidebar"/>
                 </style>
@@ -52,30 +53,31 @@
                   </object>
                 </property>
               </object>
-            </child>
+            </property>
           </object>
-        </child>
-        <child>
+        </property>
+        <property name="end-child">
           <object class="GtkBox">
             <property name="orientation">vertical</property>
             <child>
               <object class="GtkSearchBar">
                 <property name="search-mode-enabled" bind-source="search_button" bind-property="active" bind-flags="bidirectional"/>
                 <signal name="notify::search-mode-enabled" handler="search_enabled" object="entry"/>
-                <child>
+                <property name="child">
                   <object class="GtkSearchEntry" id="entry">
                     <signal name="search-changed" handler="search_changed"/>
                     <signal name="stop-search" handler="stop_search"/>
                   </object>
-                </child>
+                </property>
               </object>
             </child>
             <child>
               <object class="GtkScrolledWindow">
                 <property name="hexpand">1</property>
                 <property name="vexpand">1</property>
-                <child>
+                <property name="child">
                   <object class="GtkColumnView" id="columnview">
+                    <property name="tab-behavior">cell</property>
                     <style>
                       <class name="data-table"/>
                     </style>
@@ -88,13 +90,13 @@
                             <property name="bytes"><![CDATA[
 <?xml version="1.0" encoding="UTF-8"?>
 <interface>
-  <template class="GtkListItem">
+  <template class="GtkColumnViewCell">
     <property name="child">
       <object class="GtkLabel">
         <property name="xalign">0</property>
         <binding name="label">
           <lookup name="name" type="SettingsKey">
-            <lookup name="item">GtkListItem</lookup>
+            <lookup name="item">GtkColumnViewCell</lookup>
           </lookup>
         </binding>
       </object>
@@ -116,15 +118,15 @@
                             <property name="bytes"><![CDATA[
 <?xml version="1.0" encoding="UTF-8"?>
 <interface>
-  <template class="GtkListItem">
+  <template class="GtkColumnViewCell">
     <property name="child">
       <object class="GtkEditableLabel">
         <binding name="text">
           <lookup name="value" type="SettingsKey">
-            <lookup name="item">GtkListItem</lookup>
+            <lookup name="item">GtkColumnViewCell</lookup>
           </lookup>
         </binding>
-        <signal name="notify::label" handler="item_value_changed"/>
+        <signal name="notify::editing" handler="item_value_changed"/>
       </object>
     </property>
   </template>
@@ -144,13 +146,13 @@
                             <property name="bytes"><![CDATA[
 <?xml version="1.0" encoding="UTF-8"?>
 <interface>
-  <template class="GtkListItem">
+  <template class="GtkColumnViewCell">
     <property name="child">
       <object class="GtkLabel">
         <property name="xalign">0</property>
         <binding name="label">
           <lookup name="type" type="SettingsKey">
-            <lookup name="item">GtkListItem</lookup>
+            <lookup name="item">GtkColumnViewCell</lookup>
           </lookup>
         </binding>
       </object>
@@ -173,13 +175,13 @@
                             <property name="bytes"><![CDATA[
 <?xml version="1.0" encoding="UTF-8"?>
 <interface>
-  <template class="GtkListItem">
+  <template class="GtkColumnViewCell">
     <property name="child">
       <object class="GtkLabel">
         <property name="xalign">0</property>
         <binding name="label">
           <lookup name="default-value" type="SettingsKey">
-            <lookup name="item">GtkListItem</lookup>
+            <lookup name="item">GtkColumnViewCell</lookup>
           </lookup>
         </binding>
       </object>
@@ -203,14 +205,14 @@
                             <property name="bytes"><![CDATA[
 <?xml version="1.0" encoding="UTF-8"?>
 <interface>
-  <template class="GtkListItem">
+  <template class="GtkColumnViewCell">
     <property name="child">
       <object class="GtkLabel">
         <property name="xalign">0</property>
         <property name="wrap">1</property>
         <binding name="label">
           <lookup name="summary" type="SettingsKey">
-            <lookup name="item">GtkListItem</lookup>
+            <lookup name="item">GtkColumnViewCell</lookup>
           </lookup>
         </binding>
       </object>
@@ -234,14 +236,14 @@
                             <property name="bytes"><![CDATA[
 <?xml version="1.0" encoding="UTF-8"?>
 <interface>
-  <template class="GtkListItem">
+  <template class="GtkColumnViewCell">
     <property name="child">
       <object class="GtkLabel">
         <property name="xalign">0</property>
         <property name="wrap">1</property>
         <binding name="label">
           <lookup name="description" type="SettingsKey">
-            <lookup name="item">GtkListItem</lookup>
+            <lookup name="item">GtkColumnViewCell</lookup>
           </lookup>
         </binding>
       </object>
@@ -254,13 +256,13 @@
                       </object>
                     </child>
                   </object>
-                </child>
+                </property>
               </object>
             </child>
           </object>
-        </child>
+        </property>
       </object>
-    </child>
+    </property>
   </object>
   <menu id="header_menu">
     <section>

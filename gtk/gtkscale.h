@@ -22,8 +22,7 @@
  * GTK+ at ftp://ftp.gtk.org/pub/gtk/.
  */
 
-#ifndef __GTK_SCALE_H__
-#define __GTK_SCALE_H__
+#pragma once
 
 
 #if !defined (__GTK_H_INSIDE__) && !defined (GTK_COMPILATION)
@@ -70,6 +69,10 @@ struct _GtkScaleClass
  * @scale: The `GtkScale`
  * @value: The numeric value to format
  * @user_data: (closure): user data
+ *
+ * Function that formats the value of a scale.
+ *
+ * See [method@Gtk.Scale.set_format_value_func].
  *
  * Returns: (not nullable): A newly allocated string describing a textual representation
  *   of the given numerical value.
@@ -135,4 +138,3 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(GtkScale, g_object_unref)
 
 G_END_DECLS
 
-#endif /* __GTK_SCALE_H__ */

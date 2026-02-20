@@ -18,33 +18,16 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
 
-#ifndef __GSK_GL_RENDERER_H__
-#define __GSK_GL_RENDERER_H__
+#pragma once
 
-#include <gsk/gskrenderer.h>
+#ifndef __GI_SCANNER__
+# define WARNING_MSG "#include <gsk/gsk.h> instead of <gsk/gl/gskglrenderer.h> to avoid this warning"
+# ifdef _MSC_VER
+#  pragma message("WARNING: " WARNING_MSG)
+# else
+#  warning WARNING_MSG
+# endif
+# undef WARNING_MSG
+#endif
 
-G_BEGIN_DECLS
-
-#define GSK_TYPE_GL_RENDERER (gsk_gl_renderer_get_type())
-
-#define GSK_GL_RENDERER(obj)                    (G_TYPE_CHECK_INSTANCE_CAST ((obj), GSK_TYPE_GL_RENDERER, GskGLRenderer))
-#define GSK_IS_GL_RENDERER(obj)                 (G_TYPE_CHECK_INSTANCE_TYPE ((obj), GSK_TYPE_GL_RENDERER))
-#define GSK_GL_RENDERER_CLASS(klass)            (G_TYPE_CHECK_CLASS_CAST ((klass), GSK_TYPE_GL_RENDERER, GskGLRendererClass))
-#define GSK_IS_GL_RENDERER_CLASS(klass)         (G_TYPE_CHECK_CLASS_TYPE ((klass), GSK_TYPE_GL_RENDERER))
-#define GSK_GL_RENDERER_GET_CLASS(obj)          (G_TYPE_INSTANCE_GET_CLASS ((obj), GSK_TYPE_GL_RENDERER, GskGLRendererClass))
-
-typedef struct _GskGLRenderer      GskGLRenderer;
-typedef struct _GskGLRendererClass GskGLRendererClass;
-
-GDK_AVAILABLE_IN_4_2
-GType        gsk_gl_renderer_get_type (void) G_GNUC_CONST;
-GDK_AVAILABLE_IN_4_2
-GskRenderer *gsk_gl_renderer_new      (void);
-
-GDK_DEPRECATED_IN_4_4_FOR (gsk_gl_renderer_get_type)
-GType        gsk_ngl_renderer_get_type (void) G_GNUC_CONST;
-GDK_DEPRECATED_IN_4_4_FOR (gsk_gl_renderer_new)
-GskRenderer *gsk_ngl_renderer_new      (void);
-G_END_DECLS
-
-#endif /* __GSK_GL_RENDERER__ */
+#include <gsk/gsk.h>

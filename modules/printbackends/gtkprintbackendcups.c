@@ -45,9 +45,9 @@
 #include <gmodule.h>
 
 #include <gtk/gtk.h>
-#include <gtk/gtkprintbackendprivate.h>
 #include <gtk/gtkunixprint.h>
-#include <gtk/gtkprinterprivate.h>
+#include <gtk/print/gtkprintbackendprivate.h>
+#include <gtk/print/gtkprinterprivate.h>
 #include <gtk/gtkprivate.h>
 
 #include "gtkprintbackendcups.h"
@@ -55,8 +55,9 @@
 
 #include "gtkcupsutils.h"
 #include "gtkcupssecretsutils.h"
+#include "gtkprintbackendutils.h"
 
-#include <gtkprintutils.h>
+#include <gtk/print/gtkprintutilsprivate.h>
 #include "gtkprivate.h"
 
 #ifdef HAVE_COLORD
@@ -88,10 +89,6 @@ typedef struct _GtkPrintBackendCupsClass GtkPrintBackendCupsClass;
 
 #define _CUPS_MAP_ATTR_INT(attr, v, a) {if (!g_ascii_strcasecmp (attr->name, (a))) v = attr->values[0].integer;}
 #define _CUPS_MAP_ATTR_STR(attr, v, a) {if (!g_ascii_strcasecmp (attr->name, (a))) v = attr->values[0].string.text;}
-
-#if !GLIB_CHECK_VERSION (2, 67, 3)
-# define g_memdup2(mem,size)    g_memdup((mem), (size))
-#endif
 
 typedef void (* GtkPrintCupsResponseCallbackFunc) (GtkPrintBackend *print_backend,
                                                    GtkCupsResult   *result,
@@ -246,6 +243,7 @@ static void                 secrets_service_vanished_cb             (GDBusConnec
 
 G_DEFINE_DYNAMIC_TYPE(GtkPrintBackendCups, gtk_print_backend_cups, GTK_TYPE_PRINT_BACKEND)
 
+G_MODULE_EXPORT
 void
 g_io_module_load (GIOModule *module)
 {
@@ -260,11 +258,13 @@ g_io_module_load (GIOModule *module)
                                   10);
 }
 
+G_MODULE_EXPORT
 void
 g_io_module_unload (GIOModule *module)
 {
 }
 
+G_MODULE_EXPORT
 char **
 g_io_module_query (void)
 {
@@ -2034,7 +2034,7 @@ printer_setup_info_free (PrinterSetupInfo *info)
   g_free (info->original_device_uri);
   g_free (info->state_msg);
   g_strfreev (info->covers);
-  g_slice_free (PrinterSetupInfo, info);
+  g_free (info);
 }
 
 static void
@@ -2732,7 +2732,7 @@ cups_request_printer_info_cb (GtkPrintBackendCups *cups_backend,
                               gpointer             user_data)
 {
   RequestPrinterInfoData *data = (RequestPrinterInfoData *) user_data;
-  PrinterSetupInfo       *info = g_slice_new0 (PrinterSetupInfo);
+  PrinterSetupInfo       *info = g_new0 (PrinterSetupInfo, 1);
   GtkPrintBackend        *backend = GTK_PRINT_BACKEND (cups_backend);
   ipp_attribute_t        *attr;
   GtkPrinter             *printer = g_object_ref (GTK_PRINTER (data->printer));
@@ -3022,7 +3022,7 @@ create_temporary_queue (GtkPrintBackendCups *backend,
 static void
 create_cups_printer_from_avahi_data (AvahiConnectionTestData *data)
 {
-  PrinterSetupInfo *info = g_slice_new0 (PrinterSetupInfo);
+  PrinterSetupInfo *info;
   GtkPrinter       *printer;
 
   printer = gtk_print_backend_find_printer (GTK_PRINT_BACKEND (data->backend), data->printer_name);
@@ -3034,6 +3034,7 @@ create_cups_printer_from_avahi_data (AvahiConnectionTestData *data)
       return;
     }
 
+  info = g_new0 (PrinterSetupInfo, 1);
   info->avahi_printer = TRUE;
   info->printer_name = data->printer_name;
   info->printer_uri = data->printer_uri;
@@ -3544,10 +3545,12 @@ avahi_service_browser_new_cb (GObject      *source_object,
     {
       /*
        * The creation of ServiceBrowser fails with G_IO_ERROR_DBUS_ERROR
-       * if Avahi is disabled.
+       * or a GDBusError such as G_DBUS_ERROR_SERVICE_UNKNOWN if Avahi is disabled.
        */
-      if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_DBUS_ERROR) &&
-          !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+      if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_DBUS_ERROR) ||
+          error->domain == G_DBUS_ERROR)
+        g_debug ("%s #%d: %s", g_quark_to_string (error->domain), error->code, error->message);
+      else if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
         g_warning ("%s", error->message);
       g_error_free (error);
     }
@@ -3638,6 +3641,19 @@ avahi_request_printer_list (GtkPrintBackendCups *cups_backend)
   g_bus_get (G_BUS_TYPE_SYSTEM, cups_backend->avahi_cancellable, avahi_create_browsers, cups_backend);
 }
 
+/*
+ * Print backend can be disposed together with all its printers
+ * as a reaction to user stopping enumeration of printers.
+ */
+static void
+backend_finalized_cb (gpointer  data,
+                      GObject  *where_the_object_was)
+{
+  gboolean *backend_finalized = data;
+
+  *backend_finalized = TRUE;
+}
+
 static void
 cups_request_printer_list_cb (GtkPrintBackendCups *cups_backend,
                               GtkCupsResult       *result,
@@ -3650,6 +3666,7 @@ cups_request_printer_list_cb (GtkPrintBackendCups *cups_backend,
   GList *removed_printer_checklist;
   char *remote_default_printer = NULL;
   GList *iter;
+  gboolean backend_finalized = FALSE;
 
   list_has_changed = FALSE;
 
@@ -3682,6 +3699,8 @@ cups_request_printer_list_cb (GtkPrintBackendCups *cups_backend,
    */
   removed_printer_checklist = gtk_print_backend_get_printer_list (backend);
 
+  g_object_weak_ref (G_OBJECT (backend), backend_finalized_cb, &backend_finalized);
+
   response = gtk_cups_result_get_response (result);
   for (attr = ippFirstAttribute (response); attr != NULL;
        attr = ippNextAttribute (response))
@@ -3689,7 +3708,7 @@ cups_request_printer_list_cb (GtkPrintBackendCups *cups_backend,
       GtkPrinter *printer;
       gboolean status_changed = FALSE;
       GList *node;
-      PrinterSetupInfo *info = g_slice_new0 (PrinterSetupInfo);
+      PrinterSetupInfo *info = g_new0 (PrinterSetupInfo, 1);
 
       /* Skip leading attributes until we hit a printer...
        */
@@ -3799,6 +3818,9 @@ cups_request_printer_list_cb (GtkPrintBackendCups *cups_backend,
         {
 	  g_signal_emit_by_name (backend, "printer-added", printer);
 
+          if (backend_finalized)
+            break;
+
 	  gtk_printer_set_is_new (printer, FALSE);
         }
 
@@ -3836,36 +3858,44 @@ cups_request_printer_list_cb (GtkPrintBackendCups *cups_backend,
         break;
     }
 
-  /* look at the removed printers checklist and mark any printer
-     as inactive if it is in the list, emitting a printer_removed signal */
-  if (removed_printer_checklist != NULL)
+  if (!backend_finalized)
     {
-      for (iter = removed_printer_checklist; iter; iter = iter->next)
+      g_object_weak_unref (G_OBJECT (backend), backend_finalized_cb, &backend_finalized);
+
+      /* look at the removed printers checklist and mark any printer
+         as inactive if it is in the list, emitting a printer_removed signal */
+      if (removed_printer_checklist != NULL)
         {
-          if (!GTK_PRINTER_CUPS (iter->data)->avahi_browsed)
+          for (iter = removed_printer_checklist; iter; iter = iter->next)
             {
-              mark_printer_inactive (GTK_PRINTER (iter->data), backend);
-              list_has_changed = TRUE;
+              if (!GTK_PRINTER_CUPS (iter->data)->avahi_browsed)
+                {
+                  mark_printer_inactive (GTK_PRINTER (iter->data), backend);
+                  list_has_changed = TRUE;
+                }
             }
         }
-
-      g_list_free (removed_printer_checklist);
     }
+
+  g_list_free (removed_printer_checklist);
 
 done:
-  if (list_has_changed)
-    g_signal_emit_by_name (backend, "printer-list-changed");
-
-  gtk_print_backend_set_list_done (backend);
-
-  if (!cups_backend->got_default_printer && remote_default_printer != NULL)
+  if (!backend_finalized)
     {
-      set_default_printer (cups_backend, remote_default_printer);
-      g_free (remote_default_printer);
-    }
+      if (list_has_changed)
+        g_signal_emit_by_name (backend, "printer-list-changed");
 
-  if (!cups_backend->got_default_printer && cups_backend->avahi_default_printer != NULL)
-    set_default_printer (cups_backend, cups_backend->avahi_default_printer);
+      gtk_print_backend_set_list_done (backend);
+
+      if (!cups_backend->got_default_printer && remote_default_printer != NULL)
+        {
+          set_default_printer (cups_backend, remote_default_printer);
+          g_free (remote_default_printer);
+        }
+
+      if (!cups_backend->got_default_printer && cups_backend->avahi_default_printer != NULL)
+        set_default_printer (cups_backend, cups_backend->avahi_default_printer);
+    }
 }
 
 static void
@@ -4144,13 +4174,9 @@ cups_request_ppd (GtkPrinter *printer)
                         &ppd_filename,
                         &error);
 
-#ifdef G_ENABLE_DEBUG
   /* If we are debugging printing don't delete the tmp files */
-  if (!(gtk_get_debug_flags () & GTK_DEBUG_PRINTING))
+  if (!GTK_DEBUG_CHECK (PRINTING))
     unlink (ppd_filename);
-#else
-  unlink (ppd_filename);
-#endif /* G_ENABLE_DEBUG */
 
   if (error != NULL)
     {
@@ -4160,6 +4186,7 @@ cups_request_ppd (GtkPrinter *printer)
       httpClose (http);
       g_free (ppd_filename);
       g_free (data);
+      g_free (resource);
 
       g_signal_emit_by_name (printer, "details-acquired", FALSE);
       return FALSE;
@@ -5576,8 +5603,8 @@ setup_ipp_option (const char          *ipp_option_name,
 
       length = g_list_length (ipp_choices);
 
-      choices = g_new0 (char *, length);
-      choices_display = g_new0 (char *, length);
+      choices = g_new0 (char *, length + 1);
+      choices_display = g_new0 (char *, length + 1);
 
       i = 0;
       for (iter = ipp_choices; iter != NULL; iter = iter->next)
@@ -5639,7 +5666,12 @@ cups_printer_get_options (GtkPrinter           *printer,
   /* Translators: These strings name the possible values of the
    * job priority option in the print dialog
    */
-  const char *prio_display[] = {N_("Urgent"), N_("High"), N_("Medium"), N_("Low") };
+  const char *prio_display[] = {
+    NC_("Print job priority", "Urgent"),
+    NC_("Print job priority", "High"),
+    NC_("Print job priority", "Medium"),
+    NC_("Print job priority", "Low")
+  };
   const char *n_up_layout[] = { "lrtb", "lrbt", "rltb", "rlbt", "tblr", "tbrl", "btlr", "btrl" };
   /* Translators: These strings name the possible arrangements of
    * multiple pages on a sheet when printing
@@ -6482,87 +6514,6 @@ foreach_option_get_settings (GtkPrinterOption *option,
     gtk_print_settings_set (settings, "print-at-time", value);
   else if (g_str_has_prefix (option->name, "cups-"))
     gtk_print_settings_set (settings, option->name, value);
-}
-
-static gboolean
-supports_am_pm (void)
-{
-  struct tm tmp_tm = { 0 };
-  char   time[8];
-  int    length;
-
-  length = strftime (time, sizeof (time), "%p", &tmp_tm);
-
-  return length != 0;
-}
-
-/* Converts local time to UTC time. Local time has to be in one of these
- * formats:  HH:MM:SS, HH:MM, HH:MM:SS {am, pm}, HH:MM {am, pm}, HH {am, pm},
- * {am, pm} HH:MM:SS, {am, pm} HH:MM, {am, pm} HH.
- * Returns a newly allocated string holding UTC time in HH:MM:SS format
- * or NULL.
- */
-static char *
-localtime_to_utctime (const char *local_time)
-{
-  const char *formats_0[] = {" %I : %M : %S %p ", " %p %I : %M : %S ",
-                             " %H : %M : %S ",
-                             " %I : %M %p ", " %p %I : %M ",
-                             " %H : %M ",
-                             " %I %p ", " %p %I "};
-  const char *formats_1[] = {" %H : %M : %S ", " %H : %M "};
-  const char *end = NULL;
-  struct tm  *actual_local_time;
-  struct tm  *actual_utc_time;
-  struct tm   local_print_time;
-  struct tm   utc_print_time;
-  struct tm   diff_time;
-  char       *utc_time = NULL;
-  int         i, n;
-
-  if (local_time == NULL || local_time[0] == '\0')
-    return NULL;
-
-  n = supports_am_pm () ? G_N_ELEMENTS (formats_0) : G_N_ELEMENTS (formats_1);
-
-  for (i = 0; i < n; i++)
-    {
-      local_print_time.tm_hour = 0;
-      local_print_time.tm_min  = 0;
-      local_print_time.tm_sec  = 0;
-
-      if (supports_am_pm ())
-        end = strptime (local_time, formats_0[i], &local_print_time);
-      else
-        end = strptime (local_time, formats_1[i], &local_print_time);
-
-      if (end != NULL && end[0] == '\0')
-        break;
-    }
-
-  if (end != NULL && end[0] == '\0')
-    {
-      time_t rawtime;
-      time (&rawtime);
-
-      actual_utc_time = g_memdup2 (gmtime (&rawtime), sizeof (struct tm));
-      actual_local_time = g_memdup2 (localtime (&rawtime), sizeof (struct tm));
-
-      diff_time.tm_hour = actual_utc_time->tm_hour - actual_local_time->tm_hour;
-      diff_time.tm_min  = actual_utc_time->tm_min  - actual_local_time->tm_min;
-      diff_time.tm_sec  = actual_utc_time->tm_sec  - actual_local_time->tm_sec;
-
-      utc_print_time.tm_hour = ((local_print_time.tm_hour + diff_time.tm_hour) + 24) % 24;
-      utc_print_time.tm_min  = ((local_print_time.tm_min  + diff_time.tm_min)  + 60) % 60;
-      utc_print_time.tm_sec  = ((local_print_time.tm_sec  + diff_time.tm_sec)  + 60) % 60;
-
-      utc_time = g_strdup_printf ("%02d:%02d:%02d",
-                                  utc_print_time.tm_hour,
-                                  utc_print_time.tm_min,
-                                  utc_print_time.tm_sec);
-    }
-
-  return utc_time;
 }
 
 static void

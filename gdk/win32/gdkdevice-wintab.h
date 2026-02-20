@@ -15,8 +15,7 @@
  * License along with this library. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef __GDK_DEVICE_WINTAB_H__
-#define __GDK_DEVICE_WINTAB_H__
+#pragma once
 
 #include <gdk/gdkdeviceprivate.h>
 
@@ -61,19 +60,18 @@ struct _GdkDeviceWintabClass
 GType gdk_device_wintab_get_type (void) G_GNUC_CONST;
 
 void         _gdk_device_wintab_translate_axes (GdkDeviceWintab *device,
-                                                GdkSurface       *window,
+                                                GdkSurface      *surface,
                                                 double          *axes,
                                                 double          *x,
                                                 double          *y);
 
 void
 gdk_device_wintab_query_state (GdkDevice        *device,
-                               GdkSurface       *window,
-                               GdkSurface      **child_window,
+                               GdkSurface       *surface,
+                               GdkSurface      **child_surface,
                                double           *win_x,
                                double           *win_y,
                                GdkModifierType  *mask);
 
 G_END_DECLS
 
-#endif /* __GDK_DEVICE_WINTAB_H__ */

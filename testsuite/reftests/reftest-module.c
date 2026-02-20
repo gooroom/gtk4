@@ -45,7 +45,7 @@ reftest_module_new_take (GModule *module,
 
   g_return_val_if_fail (module != NULL, NULL);
 
-  result = g_slice_new0 (ReftestModule);
+  result = g_new0 (ReftestModule, 1);
 
   result->refcount = 1;
   result->filename = filename;
@@ -86,7 +86,9 @@ reftest_module_new (const char *directory,
 
   g_return_val_if_fail (module_name != NULL, NULL);
 
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
   full_path = g_module_build_path (directory, module_name);
+G_GNUC_END_IGNORE_DEPRECATIONS
 
   result = reftest_module_find_existing (full_path);
   if (result)
@@ -135,7 +137,7 @@ reftest_module_unref (ReftestModule *module)
     }
 
   g_free (module->filename);
-  g_slice_free (ReftestModule, module);
+  g_free (module);
 }
 
 GCallback

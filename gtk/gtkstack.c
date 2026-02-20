@@ -39,8 +39,12 @@
 /**
  * GtkStack:
  *
- * `GtkStack` is a container which only shows one of its children
- * at a time.
+ * Shows one of its children at a time.
+ *
+ * <picture>
+ *   <source srcset="stack-dark.png" media="(prefers-color-scheme: dark)">
+ *   <img alt="An example GtkStack" src="stack.png">
+ * </picture>
  *
  * In contrast to `GtkNotebook`, `GtkStack` does not provide a means
  * for users to change the visible child. Instead, a separate widget
@@ -84,7 +88,7 @@
  *
  * # Accessibility
  *
- * `GtkStack` uses the %GTK_ACCESSIBLE_ROLE_TAB_PANEL for the stack
+ * `GtkStack` uses the [enum@Gtk.AccessibleRole.tab_panel] role for the stack
  * pages, which are the accessible parent objects of the child widgets.
  */
 
@@ -122,7 +126,7 @@
 /**
  * GtkStackPage:
  *
- * `GtkStackPage` is an auxiliary class used by `GtkStack`.
+ * An auxiliary class used by `GtkStack`.
  */
 
 /* TODO:
@@ -139,7 +143,7 @@ struct _GtkStackClass {
 };
 
 typedef struct {
-  GList *children;
+  GPtrArray *children;
 
   GtkStackPage *visible_child;
 
@@ -165,9 +169,12 @@ typedef struct {
 } GtkStackPrivate;
 
 static void gtk_stack_buildable_interface_init (GtkBuildableIface *iface);
+static void gtk_stack_accessible_init (GtkAccessibleInterface *iface);
 
 G_DEFINE_TYPE_WITH_CODE (GtkStack, gtk_stack, GTK_TYPE_WIDGET,
                          G_ADD_PRIVATE (GtkStack)
+                         G_IMPLEMENT_INTERFACE (GTK_TYPE_ACCESSIBLE,
+                                                gtk_stack_accessible_init)
                          G_IMPLEMENT_INTERFACE (GTK_TYPE_BUILDABLE,
                                                 gtk_stack_buildable_interface_init))
 enum  {
@@ -209,11 +216,14 @@ struct _GtkStackPage
   char *icon_name;
   GtkWidget *last_focus;
 
+  GtkStackPage *next_page;
+
   GtkATContext *at_context;
 
   guint needs_attention : 1;
   guint visible         : 1;
   guint use_underline   : 1;
+  guint in_destruction  : 1;
 };
 
 typedef struct _GtkStackPageClass GtkStackPageClass;
@@ -230,6 +240,14 @@ gtk_stack_page_accessible_get_at_context (GtkAccessible *accessible)
 {
   GtkStackPage *page = GTK_STACK_PAGE (accessible);
 
+  if (page->in_destruction)
+    {
+      GTK_DEBUG (A11Y, "ATContext for “%s” [%p] accessed during destruction",
+                       G_OBJECT_TYPE_NAME (accessible),
+                       accessible);
+      return NULL;
+    }
+
   if (page->at_context == NULL)
     {
       GtkAccessibleRole role = GTK_ACCESSIBLE_ROLE_TAB_PANEL;
@@ -241,9 +259,11 @@ gtk_stack_page_accessible_get_at_context (GtkAccessible *accessible)
         display = gdk_display_get_default ();
 
       page->at_context = gtk_at_context_create (role, accessible, display);
+      if (page->at_context == NULL)
+        return NULL;
     }
 
-  return page->at_context;
+  return g_object_ref (page->at_context);
 }
 
 static gboolean
@@ -253,11 +273,65 @@ gtk_stack_page_accessible_get_platform_state (GtkAccessible              *self,
   return FALSE;
 }
 
+static GtkAccessible *
+gtk_stack_page_accessible_get_accessible_parent (GtkAccessible *accessible)
+{
+  GtkStackPage *page = GTK_STACK_PAGE (accessible);
+  GtkWidget *parent;
+
+  if (page->widget == NULL)
+    return NULL;
+
+  parent = _gtk_widget_get_parent (page->widget);
+
+  return GTK_ACCESSIBLE (g_object_ref (parent));
+}
+
+static GtkAccessible *
+gtk_stack_page_accessible_get_first_accessible_child (GtkAccessible *accessible)
+{
+  GtkStackPage *page = GTK_STACK_PAGE (accessible);
+
+  if (page->widget == NULL)
+    return NULL;
+
+  return GTK_ACCESSIBLE (g_object_ref (page->widget));
+}
+
+static GtkAccessible *
+gtk_stack_page_accessible_get_next_accessible_sibling (GtkAccessible *accessible)
+{
+  GtkStackPage *page = GTK_STACK_PAGE (accessible);
+
+  if (page->next_page == NULL)
+    return NULL;
+
+  return GTK_ACCESSIBLE (g_object_ref (page->next_page));
+}
+
+static gboolean
+gtk_stack_page_accessible_get_bounds (GtkAccessible *accessible,
+                                      int           *x,
+                                      int           *y,
+                                      int           *width,
+                                      int           *height)
+{
+  GtkStackPage *page = GTK_STACK_PAGE (accessible);
+  if (page->widget != NULL)
+    return gtk_accessible_get_bounds (GTK_ACCESSIBLE (page->widget), x, y, width, height);
+  else
+    return FALSE;
+}
+
 static void
 gtk_stack_page_accessible_init (GtkAccessibleInterface *iface)
 {
   iface->get_at_context = gtk_stack_page_accessible_get_at_context;
   iface->get_platform_state = gtk_stack_page_accessible_get_platform_state;
+  iface->get_accessible_parent = gtk_stack_page_accessible_get_accessible_parent;
+  iface->get_first_accessible_child = gtk_stack_page_accessible_get_first_accessible_child;
+  iface->get_next_accessible_sibling = gtk_stack_page_accessible_get_next_accessible_sibling;
+  iface->get_bounds = gtk_stack_page_accessible_get_bounds;
 }
 
 G_DEFINE_TYPE_WITH_CODE (GtkStackPage, gtk_stack_page, G_TYPE_OBJECT,
@@ -284,8 +358,6 @@ gtk_stack_page_finalize (GObject *object)
     g_object_remove_weak_pointer (G_OBJECT (page->last_focus),
                                   (gpointer *)&page->last_focus);
 
-  g_clear_object (&page->at_context);
-
   G_OBJECT_CLASS (gtk_stack_page_parent_class)->finalize (object);
 }
 
@@ -294,8 +366,9 @@ gtk_stack_page_dispose (GObject *object)
 {
   GtkStackPage *page = GTK_STACK_PAGE (object);
 
-  if (page->at_context != NULL)
-    gtk_at_context_unrealize (page->at_context);
+  page->in_destruction = TRUE;
+
+  g_clear_object (&page->at_context);
 
   G_OBJECT_CLASS (gtk_stack_page_parent_class)->dispose (object);
 }
@@ -360,6 +433,9 @@ gtk_stack_page_set_property (GObject      *object,
     {
     case CHILD_PROP_CHILD:
       g_set_object (&info->widget, g_value_get_object (value));
+      gtk_accessible_set_accessible_parent (GTK_ACCESSIBLE (info->widget),
+                                            GTK_ACCESSIBLE (info),
+                                            NULL);
       break;
 
     case CHILD_PROP_NAME:
@@ -420,7 +496,7 @@ gtk_stack_page_class_init (GtkStackPageClass *class)
   object_class->constructed = gtk_stack_page_constructed;
 
   /**
-   * GtkStackPage:child: (attributes org.gtk.Property.get=gtk_stack_page_get_child)
+   * GtkStackPage:child:
    *
    * The child that this page is for.
    */
@@ -430,7 +506,7 @@ gtk_stack_page_class_init (GtkStackPageClass *class)
                          GTK_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY);
 
   /**
-   * GtkStackPage:name: (attributes org.gtk.Property.get=gtk_stack_page_get_name org.gtk.Property.set=gtk_stack_page_set_name)
+   * GtkStackPage:name:
    *
    * The name of the child page.
    */
@@ -440,7 +516,7 @@ gtk_stack_page_class_init (GtkStackPageClass *class)
                          GTK_PARAM_READWRITE);
 
   /**
-   * GtkStackPage:title: (attributes org.gtk.Property.get=gtk_stack_page_get_title org.gtk.Property.set=gtk_stack_page_set_title)
+   * GtkStackPage:title:
    *
    * The title of the child page.
    */
@@ -450,7 +526,7 @@ gtk_stack_page_class_init (GtkStackPageClass *class)
                          GTK_PARAM_READWRITE);
 
   /**
-   * GtkStackPage:icon-name: (attributes org.gtk.Property.get=gtk_stack_page_get_icon_name org.gtk.Property.set=gtk_stack_page_set_icon_name)
+   * GtkStackPage:icon-name:
    *
    * The icon name of the child page.
    */
@@ -460,7 +536,7 @@ gtk_stack_page_class_init (GtkStackPageClass *class)
                          GTK_PARAM_READWRITE);
 
   /**
-   * GtkStackPage:needs-attention: (attributes org.gtk.Property.get=gtk_stack_page_get_needs_attention org.gtk.Property.set=gtk_stack_page_set_needs_attention)
+   * GtkStackPage:needs-attention:
    *
    * Whether the page requires the user attention.
    *
@@ -474,7 +550,7 @@ gtk_stack_page_class_init (GtkStackPageClass *class)
                          GTK_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkStackPage:visible: (attributes org.gtk.Property.get=gtk_stack_page_get_visible org.gtk.Property.set=gtk_stack_page_set_visible)
+   * GtkStackPage:visible:
    *
    * Whether this page is visible.
    */
@@ -484,7 +560,7 @@ gtk_stack_page_class_init (GtkStackPageClass *class)
                          GTK_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkStackPage:use-underline: (attributes org.gtk.Property.get=gtk_stack_page_get_use_underline org.gtk.Property.set=gtk_stack_page_set_use_underline)
+   * GtkStackPage:use-underline:
    *
    * If set, an underline in the title indicates a mnemonic.
    */
@@ -534,7 +610,7 @@ gtk_stack_pages_get_n_items (GListModel *model)
   GtkStackPages *pages = GTK_STACK_PAGES (model);
   GtkStackPrivate *priv = gtk_stack_get_instance_private (pages->stack);
 
-  return g_list_length (priv->children);
+  return priv->children->len;
 }
 
 static gpointer
@@ -545,10 +621,10 @@ gtk_stack_pages_get_item (GListModel *model,
   GtkStackPrivate *priv = gtk_stack_get_instance_private (pages->stack);
   GtkStackPage *page;
 
-  page = g_list_nth_data (priv->children, position);
-
-  if (!page)
+  if (position >= priv->children->len)
     return NULL;
+
+  page = g_ptr_array_index (priv->children, position);
 
   return g_object_ref (page);
 }
@@ -569,9 +645,12 @@ gtk_stack_pages_is_selected (GtkSelectionModel *model,
   GtkStackPrivate *priv = gtk_stack_get_instance_private (pages->stack);
   GtkStackPage *page;
 
-  page = g_list_nth_data (priv->children, position);
+  if (position >= priv->children->len)
+    return FALSE;
 
-  return page && page == priv->visible_child;
+  page = g_ptr_array_index (priv->children, position);
+
+  return page == priv->visible_child;
 }
 
 static void set_visible_child (GtkStack               *stack,
@@ -588,7 +667,10 @@ gtk_stack_pages_select_item (GtkSelectionModel *model,
   GtkStackPrivate *priv = gtk_stack_get_instance_private (pages->stack);
   GtkStackPage *page;
 
-  page = g_list_nth_data (priv->children, position);
+  if (position >= priv->children->len)
+    return FALSE;
+
+  page = g_ptr_array_index (priv->children, position);
 
   set_visible_child (pages->stack, page, priv->transition_type, priv->transition_duration);
 
@@ -728,6 +810,25 @@ gtk_stack_buildable_interface_init (GtkBuildableIface *iface)
   iface->add_child = gtk_stack_buildable_add_child;
 }
 
+static GtkAccessible *
+gtk_stack_accessible_get_first_accessible_child (GtkAccessible *accessible)
+{
+  GtkStack *stack = GTK_STACK (accessible);
+  GtkStackPrivate *priv = gtk_stack_get_instance_private (stack);
+  GtkAccessible *page_accessible = NULL;
+
+  if (priv->children->len > 0)
+    page_accessible = GTK_ACCESSIBLE (g_object_ref (g_ptr_array_index (priv->children, 0)));
+
+  return page_accessible;
+}
+
+static void
+gtk_stack_accessible_init (GtkAccessibleInterface *iface)
+{
+  iface->get_first_accessible_child = gtk_stack_accessible_get_first_accessible_child;
+}
+
 static void stack_remove (GtkStack  *stack,
                           GtkWidget *child,
                           gboolean   in_dispose);
@@ -738,7 +839,7 @@ gtk_stack_dispose (GObject *obj)
   GtkStack *stack = GTK_STACK (obj);
   GtkStackPrivate *priv = gtk_stack_get_instance_private (stack);
   GtkWidget *child;
-  guint n_pages = g_list_length (priv->children);
+  guint n_pages = priv->children->len;
 
   while ((child = gtk_widget_get_first_child (GTK_WIDGET (stack))))
     stack_remove (stack, child, TRUE);
@@ -762,6 +863,8 @@ gtk_stack_finalize (GObject *obj)
     g_object_remove_weak_pointer (G_OBJECT (priv->pages), (gpointer *)&priv->pages);
 
   gtk_stack_unschedule_ticks (stack);
+
+  g_ptr_array_free (priv->children, TRUE);
 
   G_OBJECT_CLASS (gtk_stack_parent_class)->finalize (obj);
 }
@@ -864,7 +967,7 @@ gtk_stack_class_init (GtkStackClass *klass)
   widget_class->get_request_mode = gtk_stack_get_request_mode;
 
   /**
-   * GtkStack:hhomogeneous: (attributes org.gtk.Property.get=gtk_stack_get_hhomogeneous org.gtk.Property.set=gtk_stack_set_hhomogeneous)
+   * GtkStack:hhomogeneous:
    *
    * %TRUE if the stack allocates the same width for all children.
    */
@@ -874,7 +977,7 @@ gtk_stack_class_init (GtkStackClass *klass)
                             GTK_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkStack:vhomogeneous: (attributes org.gtk.Property.get=gtk_stack_get_vhomogeneous org.gtk.Property.set=gtk_stack_set_vhomogeneous)
+   * GtkStack:vhomogeneous:
    *
    * %TRUE if the stack allocates the same height for all children.
    */
@@ -884,7 +987,7 @@ gtk_stack_class_init (GtkStackClass *klass)
                             GTK_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkStack:visible-child: (attributes org.gtk.Property.get=gtk_stack_get_visible_child org.gtk.Property.set=gtk_stack_set_visible_child)
+   * GtkStack:visible-child:
    *
    * The widget currently visible in the stack.
    */
@@ -894,7 +997,7 @@ gtk_stack_class_init (GtkStackClass *klass)
                            GTK_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkStack:visible-child-name: (attributes org.gtk.Property.get=gtk_stack_get_visible_child_name org.gtk.Poperty.set=gtk_stack_set_visible_child_name)
+   * GtkStack:visible-child-name:
    *
    * The name of the widget currently visible in the stack.
    */
@@ -904,7 +1007,7 @@ gtk_stack_class_init (GtkStackClass *klass)
                            GTK_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkStack:transition-duration: (attributes org.gtk.Property.get=gtk_stack_get_transition_duration org.gtk.Property.set=gtk_stack_set_transition_duration)
+   * GtkStack:transition-duration:
    *
    * The animation duration, in milliseconds.
    */
@@ -914,7 +1017,7 @@ gtk_stack_class_init (GtkStackClass *klass)
                          GTK_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkStack:transition-type: (attributes org.gtk.Property.get=gtk_stack_get_transition_type org.gtk.Property.set=gtk_stack_set_transition_type)
+   * GtkStack:transition-type:
    *
    * The type of animation used to transition.
    */
@@ -924,7 +1027,7 @@ gtk_stack_class_init (GtkStackClass *klass)
                          GTK_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkStack:transition-running: (attributes org.gtk.Property.get=gtk_stack_get_transition_running)
+   * GtkStack:transition-running:
    *
    * Whether or not the transition is currently running.
    */
@@ -934,7 +1037,7 @@ gtk_stack_class_init (GtkStackClass *klass)
                             GTK_PARAM_READABLE);
 
   /**
-   * GtkStack:interpolate-size: (attributes org.gtk.Property.get=gtk_stack_get_interpolate_size org.gtk.Property.set=gtk_stack_set_interpolate_size)
+   * GtkStack:interpolate-size:
    *
    * Whether or not the size should smoothly change during the transition.
    */
@@ -944,7 +1047,7 @@ gtk_stack_class_init (GtkStackClass *klass)
                             GTK_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkStack:pages: (attributes org.gtk.Property.get=gtk_stack_get_pages)
+   * GtkStack:pages:
    *
    * A selection model with the stack pages.
    */
@@ -978,11 +1081,11 @@ find_child_info_for_widget (GtkStack  *stack,
 {
   GtkStackPrivate *priv = gtk_stack_get_instance_private (stack);
   GtkStackPage *info;
-  GList *l;
+  guint idx;
 
-  for (l = priv->children; l != NULL; l = l->next)
+  for (idx = 0; idx < priv->children->len; idx++)
     {
-      info = l->data;
+      info = g_ptr_array_index (priv->children, idx);
       if (info->widget == child)
         return info;
     }
@@ -1297,7 +1400,7 @@ set_visible_child (GtkStack               *stack,
   GtkStackPrivate *priv = gtk_stack_get_instance_private (stack);
   GtkStackPage *info;
   GtkWidget *widget = GTK_WIDGET (stack);
-  GList *l;
+  guint idx;
   GtkWidget *focus;
   gboolean contains_focus = FALSE;
   guint old_pos = GTK_INVALID_LIST_POSITION;
@@ -1312,9 +1415,9 @@ set_visible_child (GtkStack               *stack,
   /* If none, pick first visible */
   if (child_info == NULL)
     {
-      for (l = priv->children; l != NULL; l = l->next)
+      for (idx = 0; idx < priv->children->len; idx++)
         {
-          info = l->data;
+          info = g_ptr_array_index (priv->children, idx);
           if (gtk_widget_get_visible (info->widget))
             {
               child_info = info;
@@ -1329,9 +1432,9 @@ set_visible_child (GtkStack               *stack,
   if (priv->pages)
     {
       guint position;
-      for (l = priv->children, position = 0; l != NULL; l = l->next, position++)
+      for (idx = 0, position = 0; idx < priv->children->len; idx++, position++)
         {
-          info = l->data;
+          info = g_ptr_array_index (priv->children, idx);
           if (info == priv->visible_child)
             old_pos = position;
           else if (info == child_info)
@@ -1399,14 +1502,14 @@ set_visible_child (GtkStack               *stack,
   else if (is_direction_dependent_transition (transition_type))
     {
       gboolean i_first = FALSE;
-      for (l = priv->children; l != NULL; l = l->next)
+      for (idx = 0; idx < priv->children->len; idx++)
         {
-	  if (child_info == l->data)
+	  if (child_info == g_ptr_array_index (priv->children, idx))
 	    {
 	      i_first = TRUE;
 	      break;
 	    }
-	  if (priv->last_visible_child == l->data)
+	  if (priv->last_visible_child == g_ptr_array_index (priv->children, idx))
 	    break;
         }
 
@@ -1575,15 +1678,15 @@ gtk_stack_add_page (GtkStack     *stack,
                     GtkStackPage *child_info)
 {
   GtkStackPrivate *priv = gtk_stack_get_instance_private (stack);
-  GList *l;
+  guint idx;
 
   g_return_if_fail (child_info->widget != NULL);
 
   if (child_info->name)
     {
-      for (l = priv->children; l != NULL; l = l->next)
+      for (idx = 0; idx < priv->children->len; idx++)
         {
-          GtkStackPage *info = l->data;
+          GtkStackPage *info = g_ptr_array_index (priv->children, idx);
           if (info->name &&
               g_strcmp0 (info->name, child_info->name) == 0)
             {
@@ -1593,14 +1696,26 @@ gtk_stack_add_page (GtkStack     *stack,
         }
     }
 
-  priv->children = g_list_append (priv->children, g_object_ref (child_info));
+
+  if (priv->children->len > 0)
+    {
+      GtkStackPage *prev_last = g_ptr_array_index (priv->children, priv->children->len - 1);
+
+      prev_last->next_page = child_info;
+    }
+  else
+    {
+      child_info->next_page = NULL;
+    }
+
+  g_ptr_array_add (priv->children, g_object_ref (child_info));
 
   gtk_widget_set_child_visible (child_info->widget, FALSE);
   gtk_widget_set_parent (child_info->widget, GTK_WIDGET (stack));
 
   if (priv->pages)
     {
-      g_list_model_items_changed (G_LIST_MODEL (priv->pages), g_list_length (priv->children) - 1, 0, 1);
+      g_list_model_items_changed (G_LIST_MODEL (priv->pages), priv->children->len - 1, 0, 1);
       g_object_notify_by_pspec (G_OBJECT (priv->pages), pages_properties[PAGES_PROP_N_ITEMS]);
     }
 
@@ -1644,7 +1759,17 @@ stack_remove (GtkStack  *stack,
 
   g_clear_object (&child_info->widget);
 
-  priv->children = g_list_remove (priv->children, child_info);
+    g_ptr_array_remove (priv->children, child_info);
+
+  for (guint prev_idx = 0; prev_idx < priv->children->len; prev_idx++)
+    {
+      GtkStackPage *prev_page = g_ptr_array_index (priv->children, prev_idx);
+      if (prev_page->next_page == child_info)
+        {
+          prev_page->next_page = child_info->next_page;
+          break;
+        }
+    }
 
   g_object_unref (child_info);
 
@@ -1666,16 +1791,15 @@ gtk_stack_remove (GtkStack  *stack,
                   GtkWidget *child)
 {
   GtkStackPrivate *priv = gtk_stack_get_instance_private (stack);
-  GList *l;
   guint position;
 
   g_return_if_fail (GTK_IS_STACK (stack));
   g_return_if_fail (GTK_IS_WIDGET (child));
   g_return_if_fail (gtk_widget_get_parent (child) == GTK_WIDGET (stack));
 
-  for (l = priv->children, position = 0; l; l = l->next, position++)
+  for (position = 0; position < priv->children->len; position++)
     {
-      GtkStackPage *page = l->data;
+      GtkStackPage *page = g_ptr_array_index (priv->children, position);
       if (page->widget == child)
         break;
     }
@@ -1723,14 +1847,14 @@ gtk_stack_get_child_by_name (GtkStack    *stack,
 {
   GtkStackPrivate *priv = gtk_stack_get_instance_private (stack);
   GtkStackPage *info;
-  GList *l;
+  guint idx;
 
   g_return_val_if_fail (GTK_IS_STACK (stack), NULL);
   g_return_val_if_fail (name != NULL, NULL);
 
-  for (l = priv->children; l != NULL; l = l->next)
+  for (idx = 0; idx < priv->children->len; idx++)
     {
-      info = l->data;
+      info = g_ptr_array_index (priv->children, idx);
       if (info->name && strcmp (info->name, name) == 0)
         return info->widget;
     }
@@ -1739,7 +1863,7 @@ gtk_stack_get_child_by_name (GtkStack    *stack,
 }
 
 /**
- * gtk_stack_page_get_child: (attributes org.gtk.Method.get_property=child)
+ * gtk_stack_page_get_child:
  * @self: a `GtkStackPage`
  *
  * Returns the stack child to which @self belongs.
@@ -1753,7 +1877,7 @@ gtk_stack_page_get_child (GtkStackPage *self)
 }
 
 /**
- * gtk_stack_set_hhomogeneous: (attributes org.gtk.Method.set_property=hhomogeneous)
+ * gtk_stack_set_hhomogeneous:
  * @stack: a `GtkStack`
  * @hhomogeneous: %TRUE to make @stack horizontally homogeneous
  *
@@ -1785,7 +1909,7 @@ gtk_stack_set_hhomogeneous (GtkStack *stack,
 }
 
 /**
- * gtk_stack_get_hhomogeneous: (attributes org.gtk.Method.get_property=hhomogeneous)
+ * gtk_stack_get_hhomogeneous:
  * @stack: a `GtkStack`
  *
  * Gets whether @stack is horizontally homogeneous.
@@ -1803,7 +1927,7 @@ gtk_stack_get_hhomogeneous (GtkStack *stack)
 }
 
 /**
- * gtk_stack_set_vhomogeneous: (attributes org.gtk.Method.set_property=vhomogeneous)
+ * gtk_stack_set_vhomogeneous:
  * @stack: a `GtkStack`
  * @vhomogeneous: %TRUE to make @stack vertically homogeneous
  *
@@ -1835,7 +1959,7 @@ gtk_stack_set_vhomogeneous (GtkStack *stack,
 }
 
 /**
- * gtk_stack_get_vhomogeneous: (attributes org.gtk.Method.get_property=vhomogeneous)
+ * gtk_stack_get_vhomogeneous:
  * @stack: a `GtkStack`
  *
  * Gets whether @stack is vertically homogeneous.
@@ -1853,7 +1977,7 @@ gtk_stack_get_vhomogeneous (GtkStack *stack)
 }
 
 /**
- * gtk_stack_get_transition_duration: (attributes org.gtk.Method.get_property=transition-duration)
+ * gtk_stack_get_transition_duration:
  * @stack: a `GtkStack`
  *
  * Returns the amount of time (in milliseconds) that
@@ -1872,7 +1996,7 @@ gtk_stack_get_transition_duration (GtkStack *stack)
 }
 
 /**
- * gtk_stack_set_transition_duration: (attributes org.gtk.Method.set_property=transition-duration)
+ * gtk_stack_set_transition_duration:
  * @stack: a `GtkStack`
  * @duration: the new duration, in milliseconds
  *
@@ -1896,7 +2020,7 @@ gtk_stack_set_transition_duration (GtkStack *stack,
 }
 
 /**
- * gtk_stack_get_transition_type: (attributes org.gtk.Method.get_property=transition-type)
+ * gtk_stack_get_transition_type:
  * @stack: a `GtkStack`
  *
  * Gets the type of animation that will be used
@@ -1915,7 +2039,7 @@ gtk_stack_get_transition_type (GtkStack *stack)
 }
 
 /**
- * gtk_stack_set_transition_type: (attributes org.gtk.Method.set_property=transition-type)
+ * gtk_stack_set_transition_type:
  * @stack: a `GtkStack`
  * @transition: the new transition type
  *
@@ -1945,7 +2069,7 @@ gtk_stack_set_transition_type (GtkStack              *stack,
 }
 
 /**
- * gtk_stack_get_transition_running: (attributes org.gtk.Method.get_property=transition-running)
+ * gtk_stack_get_transition_running:
  * @stack: a `GtkStack`
  *
  * Returns whether the @stack is currently in a transition from one page to
@@ -1964,7 +2088,7 @@ gtk_stack_get_transition_running (GtkStack *stack)
 }
 
 /**
- * gtk_stack_set_interpolate_size: (attributes org.gtk.Method.set_property=interpolate-size)
+ * gtk_stack_set_interpolate_size:
  * @stack: A `GtkStack`
  * @interpolate_size: the new value
  *
@@ -1994,7 +2118,7 @@ gtk_stack_set_interpolate_size (GtkStack *stack,
 }
 
 /**
- * gtk_stack_get_interpolate_size: (attributes org.gtk.Method.get_property=interpolate-size)
+ * gtk_stack_get_interpolate_size:
  * @stack: A `GtkStack`
  *
  * Returns whether the `GtkStack` is set up to interpolate between
@@ -2014,7 +2138,7 @@ gtk_stack_get_interpolate_size (GtkStack *stack)
 
 
 /**
- * gtk_stack_get_visible_child: (attributes org.gtk.Method.get_property=visible-child)
+ * gtk_stack_get_visible_child:
  * @stack: a `GtkStack`
  *
  * Gets the currently visible child of @stack.
@@ -2034,7 +2158,7 @@ gtk_stack_get_visible_child (GtkStack *stack)
 }
 
 /**
- * gtk_stack_get_visible_child_name: (attributes org.gtk.Method.get_property=visible-child-name)
+ * gtk_stack_get_visible_child_name:
  * @stack: a `GtkStack`
  *
  * Returns the name of the currently visible child of @stack.
@@ -2058,7 +2182,7 @@ gtk_stack_get_visible_child_name (GtkStack *stack)
 }
 
 /**
- * gtk_stack_set_visible_child: (attributes org.gtk.Method.set_property=visible-child)
+ * gtk_stack_set_visible_child:
  * @stack: a `GtkStack`
  * @child: a child of @stack
  *
@@ -2097,7 +2221,7 @@ gtk_stack_set_visible_child (GtkStack  *stack,
 }
 
 /**
- * gtk_stack_set_visible_child_name: (attributes org.gtk.Method.set_property=visible-child-name)
+ * gtk_stack_set_visible_child_name:
  * @stack: a `GtkStack`
  * @name: the name of the child to make visible
  *
@@ -2141,7 +2265,7 @@ gtk_stack_set_visible_child_full (GtkStack               *stack,
 {
   GtkStackPrivate *priv = gtk_stack_get_instance_private (stack);
   GtkStackPage *child_info, *info;
-  GList *l;
+  guint idx;
 
   g_return_if_fail (GTK_IS_STACK (stack));
 
@@ -2149,9 +2273,9 @@ gtk_stack_set_visible_child_full (GtkStack               *stack,
     return;
 
   child_info = NULL;
-  for (l = priv->children; l != NULL; l = l->next)
+  for (idx = 0; idx < priv->children->len; idx++)
     {
-      info = l->data;
+      info = g_ptr_array_index (priv->children, idx);
       if (info->name != NULL &&
           strcmp (info->name, name) == 0)
         {
@@ -2180,13 +2304,13 @@ gtk_stack_compute_expand (GtkWidget *widget,
   gboolean hexpand, vexpand;
   GtkStackPage *child_info;
   GtkWidget *child;
-  GList *l;
+  guint idx;
 
   hexpand = FALSE;
   vexpand = FALSE;
-  for (l = priv->children; l != NULL; l = l->next)
+  for (idx = 0; idx < priv->children->len; idx++)
     {
-      child_info = l->data;
+      child_info = g_ptr_array_index (priv->children, idx);
       child = child_info->widget;
 
       if (!hexpand &&
@@ -2208,8 +2332,29 @@ gtk_stack_compute_expand (GtkWidget *widget,
 static GtkSizeRequestMode
 gtk_stack_get_request_mode (GtkWidget *widget)
 {
+  GtkStack *stack = GTK_STACK (widget);
+  GtkStackPrivate *priv = gtk_stack_get_instance_private (stack);
   GtkWidget *w;
   int wfh = 0, hfw = 0;
+
+  if (!priv->homogeneous[GTK_ORIENTATION_VERTICAL] &&
+      !priv->homogeneous[GTK_ORIENTATION_HORIZONTAL])
+    {
+      GtkSizeRequestMode lv_mode;
+
+      /* Only the visible child, and perhaps the last visible child
+       * during a transition, matter.  Attempt to return constant-size
+       * when we can.  */
+      if (priv->last_visible_child)
+        lv_mode = gtk_widget_get_request_mode (priv->last_visible_child->widget);
+      else
+        lv_mode = GTK_SIZE_REQUEST_CONSTANT_SIZE;
+
+      if (lv_mode == GTK_SIZE_REQUEST_CONSTANT_SIZE && priv->visible_child)
+        return gtk_widget_get_request_mode (priv->visible_child->widget);
+      else
+        return lv_mode;
+    }
 
   for (w = gtk_widget_get_first_child (widget);
        w != NULL;
@@ -2534,6 +2679,58 @@ gtk_stack_snapshot (GtkWidget   *widget,
 }
 
 static void
+adjust_child_allocation (GtkWidget     *child,
+                         GtkAllocation *allocation)
+{
+  int min, width, height;
+  GtkAlign align;
+
+  if (gtk_widget_get_request_mode (child) == GTK_SIZE_REQUEST_WIDTH_FOR_HEIGHT)
+    {
+      gtk_widget_measure (child, GTK_ORIENTATION_VERTICAL, -1,
+                          &min, NULL, NULL, NULL);
+      height = MAX (allocation->height, min);
+      gtk_widget_measure (child, GTK_ORIENTATION_HORIZONTAL, height,
+                          &min, NULL, NULL, NULL);
+      width = MAX (allocation->width, min);
+    }
+  else /* GTK_SIZE_REQUEST_HEIGHT_FOR_WIDTH or CONSTANT_SIZE */
+    {
+      gtk_widget_measure (child, GTK_ORIENTATION_HORIZONTAL, -1,
+                          &min, NULL, NULL, NULL);
+      width = MAX (allocation->width, min);
+      gtk_widget_measure (child, GTK_ORIENTATION_VERTICAL, width,
+                          &min, NULL, NULL, NULL);
+      height = MAX (allocation->height, min);
+    }
+
+  if (width > allocation->width)
+    {
+      GtkTextDirection direction = _gtk_widget_get_direction (child);
+      align = gtk_widget_get_halign (child);
+
+      if (align == GTK_ALIGN_CENTER || align == GTK_ALIGN_FILL)
+        allocation->x -= (width - allocation->width) / 2;
+      else if (align == (direction == GTK_TEXT_DIR_RTL ? GTK_ALIGN_START : GTK_ALIGN_END))
+        allocation->x -= (width - allocation->width);
+
+      allocation->width = width;
+    }
+
+  if (height > allocation->height)
+    {
+      align = gtk_widget_get_valign (child);
+
+      if (align == GTK_ALIGN_CENTER || align == GTK_ALIGN_FILL)
+        allocation->y -= (height - allocation->height) / 2;
+      else if (align == GTK_ALIGN_END)
+        allocation->y -= (height - allocation->height);
+
+      allocation->height = height;
+    }
+}
+
+static void
 gtk_stack_size_allocate (GtkWidget *widget,
                          int        width,
                          int        height,
@@ -2545,20 +2742,12 @@ gtk_stack_size_allocate (GtkWidget *widget,
 
   if (priv->last_visible_child)
     {
-      int child_width, child_height;
-      int min, nat;
-
-      gtk_widget_measure (priv->last_visible_child->widget, GTK_ORIENTATION_HORIZONTAL,
-                          -1,
-                          &min, &nat, NULL, NULL);
-      child_width = MAX (min, width);
-      gtk_widget_measure (priv->last_visible_child->widget, GTK_ORIENTATION_VERTICAL,
-                          child_width,
-                          &min, &nat, NULL, NULL);
-      child_height = MAX (min, height);
+      child_allocation = (GtkAllocation) {0, 0, width, height};
+      adjust_child_allocation (priv->last_visible_child->widget,
+                               &child_allocation);
 
       gtk_widget_size_allocate (priv->last_visible_child->widget,
-                                &(GtkAllocation) { 0, 0, child_width, child_height }, -1);
+                                &child_allocation, -1);
     }
 
   child_allocation.x = get_bin_window_x (stack);
@@ -2568,42 +2757,34 @@ gtk_stack_size_allocate (GtkWidget *widget,
 
   if (priv->visible_child)
     {
-      int min_width;
-      int min_height;
-
-      gtk_widget_measure (priv->visible_child->widget, GTK_ORIENTATION_HORIZONTAL,
-                          height, &min_width, NULL, NULL, NULL);
-      child_allocation.width = MAX (child_allocation.width, min_width);
-
-      gtk_widget_measure (priv->visible_child->widget, GTK_ORIENTATION_VERTICAL,
-                          child_allocation.width, &min_height, NULL, NULL, NULL);
-      child_allocation.height = MAX (child_allocation.height, min_height);
-
-      if (child_allocation.width > width)
-        {
-          GtkAlign halign = gtk_widget_get_halign (priv->visible_child->widget);
-
-          if (halign == GTK_ALIGN_CENTER || halign == GTK_ALIGN_FILL)
-            child_allocation.x = (width - child_allocation.width) / 2;
-          else if (halign == GTK_ALIGN_END)
-            child_allocation.x = (width - child_allocation.width);
-        }
-
-      if (child_allocation.height > height)
-        {
-          GtkAlign valign = gtk_widget_get_valign (priv->visible_child->widget);
-
-          if (valign == GTK_ALIGN_CENTER || valign == GTK_ALIGN_FILL)
-            child_allocation.y = (height - child_allocation.height) / 2;
-          else if (valign == GTK_ALIGN_END)
-            child_allocation.y = (height - child_allocation.height);
-        }
+      adjust_child_allocation (priv->visible_child->widget,
+                               &child_allocation);
 
       gtk_widget_size_allocate (priv->visible_child->widget, &child_allocation, -1);
     }
 }
 
-#define LERP(a, b, t) ((a) + (((b) - (a)) * (1.0 - (t))))
+static inline double
+lerp (int    a,
+      int    b,
+      double progress)
+{
+  return a * (1.0 - progress) + b * progress;
+}
+
+/*
+ * Given lerp (a, b, progress) -> r, find b. In other words: we know what size
+ * we're interpolating *from*, the current size, and the current interpolation
+ * progress; guess which size we're interpolating *to*.
+ */
+static inline double
+inverse_lerp (int    a,
+              int    r,
+              double progress)
+{
+  return (r - a * (1.0 - progress)) / progress;
+}
+
 static void
 gtk_stack_measure (GtkWidget      *widget,
                    GtkOrientation  orientation,
@@ -2617,51 +2798,104 @@ gtk_stack_measure (GtkWidget      *widget,
   GtkStackPrivate *priv = gtk_stack_get_instance_private (stack);
   GtkStackPage *child_info;
   GtkWidget *child;
-  int child_min, child_nat;
-  GList *l;
+  guint idx;
+  int child_min, child_nat, child_for_size;
+  int last_size, last_opposite_size;
+  double t;
+
+  if (priv->interpolate_size && priv->last_visible_child)
+    {
+      t = gtk_progress_tracker_get_ease_out_cubic (&priv->tracker, FALSE);
+
+      if (orientation == GTK_ORIENTATION_HORIZONTAL)
+        {
+          last_size = priv->last_visible_widget_width;
+          last_opposite_size = priv->last_visible_widget_height;
+        }
+      else
+        {
+          last_size = priv->last_visible_widget_height;
+          last_opposite_size = priv->last_visible_widget_width;
+        }
+
+      /* Work out which for_size we want to pass for measuring our children */
+      if (for_size == -1 || for_size == last_opposite_size ||
+          priv->homogeneous[OPPOSITE_ORIENTATION(orientation)])
+        child_for_size = for_size;
+      else if (t <= 0.0)
+        /* We're going to return last_size anyway */
+        child_for_size = -1;
+      else
+        {
+          double d = inverse_lerp (last_opposite_size, for_size, t);
+          /* inverse_lerp is numerically unstable due to its use of floating-
+           * point division, potentially by a very small value when progress is
+           * close to zero. So we sanity check the return value.
+           */
+          if (isnan (d) || isinf (d) || d < 0 || d >= G_MAXINT)
+            child_for_size = -1;
+          else
+            child_for_size = floor (d);
+        }
+    }
+  else
+    {
+      t = 1.0;
+      last_size = 0;
+      child_for_size = for_size;
+    }
 
   *minimum = 0;
   *natural = 0;
 
-  for (l = priv->children; l != NULL; l = l->next)
+  for (idx = 0; idx < priv->children->len; idx++)
     {
-      child_info = l->data;
+      child_info = g_ptr_array_index (priv->children, idx);
       child = child_info->widget;
 
       if (!priv->homogeneous[orientation] &&
           priv->visible_child != child_info)
         continue;
+      if (!gtk_widget_get_visible (child))
+        continue;
 
-      if (gtk_widget_get_visible (child))
+      if (!priv->homogeneous[OPPOSITE_ORIENTATION(orientation)] && priv->visible_child != child_info)
         {
-          if (!priv->homogeneous[OPPOSITE_ORIENTATION(orientation)] && priv->visible_child != child_info)
-            {
-              int min_for_size;
+          int measure_for_size;
 
-              gtk_widget_measure (child, OPPOSITE_ORIENTATION (orientation), -1, &min_for_size, NULL, NULL, NULL);
-
-              gtk_widget_measure (child, orientation, MAX (min_for_size, for_size), &child_min, &child_nat, NULL, NULL);
-            }
+          /* Make sure to measure at least for the minimum size */
+          if (child_for_size == -1)
+            measure_for_size = -1;
           else
-            gtk_widget_measure (child, orientation, for_size, &child_min, &child_nat, NULL, NULL);
+            {
+              gtk_widget_measure (child, OPPOSITE_ORIENTATION (orientation),
+                                  -1,
+                                  &measure_for_size, NULL,
+                                  NULL, NULL);
+              measure_for_size = MAX (measure_for_size, child_for_size);
+            }
 
-          *minimum = MAX (*minimum, child_min);
-          *natural = MAX (*natural, child_nat);
+          gtk_widget_measure (child, orientation,
+                              measure_for_size,
+                              &child_min, &child_nat,
+                              NULL, NULL);
         }
-    }
-
-  if (priv->last_visible_child != NULL && !priv->homogeneous[orientation])
-    {
-      double t = priv->interpolate_size ? gtk_progress_tracker_get_ease_out_cubic (&priv->tracker, FALSE) : 1.0;
-      int last_size;
-
-      if (orientation == GTK_ORIENTATION_HORIZONTAL)
-        last_size = priv->last_visible_widget_width;
       else
-        last_size = priv->last_visible_widget_height;
+        gtk_widget_measure (child, orientation,
+                            child_for_size,
+                            &child_min, &child_nat,
+                            NULL, NULL);
 
-      *minimum = LERP (*minimum, last_size, t);
-      *natural = LERP (*natural, last_size, t);
+      *minimum = MAX (*minimum, child_min);
+      *natural = MAX (*natural, child_nat);
+  }
+
+  if (priv->last_visible_child != NULL &&
+      priv->interpolate_size &&
+      !priv->homogeneous[orientation])
+    {
+      *minimum = ceil (lerp (last_size, *minimum, t));
+      *natural = ceil (lerp (last_size, *natural, t));
     }
 }
 
@@ -2674,10 +2908,11 @@ gtk_stack_init (GtkStack *stack)
   priv->homogeneous[GTK_ORIENTATION_HORIZONTAL] = TRUE;
   priv->transition_duration = 200;
   priv->transition_type = GTK_STACK_TRANSITION_TYPE_NONE;
+  priv->children = g_ptr_array_new();
 }
 
 /**
- * gtk_stack_get_pages: (attributes org.gtk.Method.get_property=pages)
+ * gtk_stack_get_pages:
  * @stack: a `GtkStack`
  *
  * Returns a `GListModel` that contains the pages of the stack.
@@ -2705,7 +2940,7 @@ gtk_stack_get_pages (GtkStack *stack)
 }
 
 /**
- * gtk_stack_page_get_visible: (attributes org.gtk.Method.get_property=visible)
+ * gtk_stack_page_get_visible:
  * @self: a `GtkStackPage`
  *
  * Returns whether @page is visible in its `GtkStack`.
@@ -2724,7 +2959,7 @@ gtk_stack_page_get_visible (GtkStackPage *self)
 }
 
 /**
- * gtk_stack_page_set_visible: (attributes org.gtk.Method.set_property=visible)
+ * gtk_stack_page_set_visible:
  * @self: a `GtkStackPage`
  * @visible: The new property value
  *
@@ -2750,7 +2985,7 @@ gtk_stack_page_set_visible (GtkStackPage *self,
 }
 
 /**
- * gtk_stack_page_get_needs_attention: (attributes org.gtk.Method.get_property=needs-attention)
+ * gtk_stack_page_get_needs_attention:
  * @self: a `GtkStackPage`
  *
  * Returns whether the page is marked as “needs attention”.
@@ -2765,7 +3000,7 @@ gtk_stack_page_get_needs_attention (GtkStackPage *self)
 }
 
 /**
- * gtk_stack_page_set_needs_attention: (attributes org.gtk.Method.set_property=needs-attention)
+ * gtk_stack_page_set_needs_attention:
  * @self: a `GtkStackPage`
  * @setting: the new value to set
  *
@@ -2785,7 +3020,7 @@ gtk_stack_page_set_needs_attention (GtkStackPage *self,
 }
 
 /**
- * gtk_stack_page_get_use_underline: (attributes org.gtk.Method.get_property=use-underline)
+ * gtk_stack_page_get_use_underline:
  * @self: a `GtkStackPage`
  *
  * Gets whether underlines in the page title indicate mnemonics.
@@ -2799,7 +3034,7 @@ gtk_stack_page_get_use_underline (GtkStackPage *self)
 }
 
 /**
- * gtk_stack_page_set_use_underline: (attributes org.gtk.Method.set_property=use-underline)
+ * gtk_stack_page_set_use_underline:
  * @self: a `GtkStackPage`
  * @setting: the new value to set
  *
@@ -2820,7 +3055,7 @@ gtk_stack_page_set_use_underline (GtkStackPage *self,
 
 
 /**
- * gtk_stack_page_get_name: (attributes org.gtk.Method.get_property=name)
+ * gtk_stack_page_get_name:
  * @self: a `GtkStackPage`
  *
  * Returns the name of the page.
@@ -2836,7 +3071,7 @@ gtk_stack_page_get_name (GtkStackPage *self)
 }
 
 /**
- * gtk_stack_page_set_name: (attributes org.gtk.Method.set_property=name)
+ * gtk_stack_page_set_name:
  * @self: a `GtkStackPage`
  * @setting: (transfer none): the new value to set
  *
@@ -2855,14 +3090,14 @@ gtk_stack_page_set_name (GtkStackPage *self,
       gtk_widget_get_parent (self->widget) &&
       GTK_IS_STACK (gtk_widget_get_parent (self->widget)))
     {
-      GList *l;
+      guint idx;
 
       stack = GTK_STACK (gtk_widget_get_parent (self->widget));
       priv = gtk_stack_get_instance_private (stack);
 
-      for (l = priv->children; l != NULL; l = l->next)
+      for (idx = 0; idx < priv->children->len; idx++)
         {
-          GtkStackPage *info2 = l->data;
+          GtkStackPage *info2 = g_ptr_array_index (priv->children, idx);
           if (self == info2)
             continue;
 
@@ -2887,7 +3122,7 @@ gtk_stack_page_set_name (GtkStackPage *self,
 }
 
 /**
- * gtk_stack_page_get_title: (attributes org.gtk.Method.get_property=title)
+ * gtk_stack_page_get_title:
  * @self: a `GtkStackPage`
  *
  * Gets the page title.
@@ -2903,7 +3138,7 @@ gtk_stack_page_get_title (GtkStackPage *self)
 }
 
 /**
- * gtk_stack_page_set_title: (attributes org.gtk.Method.set_property=title)
+ * gtk_stack_page_set_title:
  * @self: a `GtkStackPage`
  * @setting: (transfer none): the new value to set
  *
@@ -2928,7 +3163,7 @@ gtk_stack_page_set_title (GtkStackPage *self,
 }
 
 /**
- * gtk_stack_page_get_icon_name: (attributes org.gtk.Method.get_property=icon-name)
+ * gtk_stack_page_get_icon_name:
  * @self: a `GtkStackPage`
  *
  * Returns the icon name of the page.
@@ -2944,7 +3179,7 @@ gtk_stack_page_get_icon_name (GtkStackPage *self)
 }
 
 /**
- * gtk_stack_page_set_icon_name: (attributes org.gtk.Method.set_property=icon-name)
+ * gtk_stack_page_set_icon_name:
  * @self: a `GtkStackPage`
  * @setting: (transfer none): the new value to set
  *

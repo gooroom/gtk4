@@ -28,8 +28,7 @@
 /**
  * GdkDevice:
  *
- * The `GdkDevice` object represents an input device, such
- * as a keyboard, a mouse, or a touchpad.
+ * Represents an input device, such as a keyboard, mouse or touchpad.
  *
  * See the [class@Gdk.Seat] documentation for more information
  * about the various kinds of devices, and their relationships.
@@ -88,6 +87,9 @@ enum {
   PROP_NUM_LOCK_STATE,
   PROP_SCROLL_LOCK_STATE,
   PROP_MODIFIER_STATE,
+  PROP_LAYOUT_NAMES,
+  PROP_ACTIVE_LAYOUT_INDEX,
+
   LAST_PROP
 };
 
@@ -104,7 +106,7 @@ gdk_device_class_init (GdkDeviceClass *klass)
   object_class->get_property = gdk_device_get_property;
 
   /**
-   * GdkDevice:display: (attributes org.gtk.Property.get=gdk_device_get_display)
+   * GdkDevice:display:
    *
    * The `GdkDisplay` the `GdkDevice` pertains to.
    */
@@ -114,7 +116,7 @@ gdk_device_class_init (GdkDeviceClass *klass)
                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY | G_PARAM_STATIC_STRINGS);
 
   /**
-   * GdkDevice:name: (attributes org.gtk.Property.get=gdk_device_get_name)
+   * GdkDevice:name:
    *
    * The device name.
    */
@@ -125,7 +127,7 @@ gdk_device_class_init (GdkDeviceClass *klass)
                            G_PARAM_STATIC_STRINGS);
 
   /**
-   * GdkDevice:source: (attributes org.gtk.Property.get=gdk_device_get_source)
+   * GdkDevice:source:
    *
    * Source type for the device.
    */
@@ -137,7 +139,7 @@ gdk_device_class_init (GdkDeviceClass *klass)
                          G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GdkDevice:has-cursor: (attributes org.gtk.Property.get=gdk_device_get_has_cursor)
+   * GdkDevice:has-cursor:
    *
    * Whether the device is represented by a cursor on the screen.
    */
@@ -159,7 +161,7 @@ gdk_device_class_init (GdkDeviceClass *klass)
                          G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
 
   /**
-   * GdkDevice:vendor-id: (attributes org.gtk.Property.get=gdk_device_get_vendor_id)
+   * GdkDevice:vendor-id:
    *
    * Vendor ID of this device.
    *
@@ -172,7 +174,7 @@ gdk_device_class_init (GdkDeviceClass *klass)
                            G_PARAM_STATIC_STRINGS);
 
   /**
-   * GdkDevice:product-id: (attributes org.gtk.Property.get=gdk_device_get_product_id)
+   * GdkDevice:product-id:
    *
    * Product ID of this device.
    *
@@ -185,7 +187,7 @@ gdk_device_class_init (GdkDeviceClass *klass)
                            G_PARAM_STATIC_STRINGS);
 
   /**
-   * GdkDevice:seat: (attributes org.gtk.Property.get=gdk_device_get_seat)
+   * GdkDevice:seat:
    *
    * `GdkSeat` of this device.
    */
@@ -196,7 +198,7 @@ gdk_device_class_init (GdkDeviceClass *klass)
                            G_PARAM_STATIC_STRINGS);
 
   /**
-   * GdkDevice:num-touches: (attributes org.gtk.Property.get=gdk_device_get_num_touches)
+   * GdkDevice:num-touches:
    *
    * The maximal number of concurrent touches on a touch device.
    *
@@ -211,7 +213,7 @@ gdk_device_class_init (GdkDeviceClass *klass)
                          G_PARAM_STATIC_STRINGS);
 
   /**
-   * GdkDevice:tool: (attributes org.gtk.Property.get=gdk_device_get_device_tool)
+   * GdkDevice:tool: (getter get_device_tool)
    *
    * The `GdkDeviceTool` that is currently used with this device.
    */
@@ -221,7 +223,7 @@ gdk_device_class_init (GdkDeviceClass *klass)
                          G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
 
   /**
-   * GdkDevice:direction: (attributes org.gtk.Property.get=gdk_device_get_direction)
+   * GdkDevice:direction:
    *
    * The direction of the current layout.
    *
@@ -233,7 +235,7 @@ gdk_device_class_init (GdkDeviceClass *klass)
                          G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
 
   /**
-   * GdkDevice:has-bidi-layouts: (attributes org.gtk.Property.get=gdk_device_has_bidi_layouts)
+   * GdkDevice:has-bidi-layouts:
    *
    * Whether the device has both right-to-left and left-to-right layouts.
    *
@@ -245,7 +247,7 @@ gdk_device_class_init (GdkDeviceClass *klass)
                             G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
 
   /**
-   * GdkDevice:caps-lock-state: (attributes org.gtk.Property.get=gdk_device_get_caps_lock_state)
+   * GdkDevice:caps-lock-state:
    *
    * Whether Caps Lock is on.
    *
@@ -257,7 +259,7 @@ gdk_device_class_init (GdkDeviceClass *klass)
                             G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
 
   /**
-   * GdkDevice:num-lock-state: (attributes org.gtk.Property.get=gdk_device_get_num_lock_state)
+   * GdkDevice:num-lock-state:
    *
    * Whether Num Lock is on.
    *
@@ -269,7 +271,7 @@ gdk_device_class_init (GdkDeviceClass *klass)
                             G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
 
   /**
-   * GdkDevice:scroll-lock-state: (attributes org.gtk.Property.get=gdk_device_get_scroll_lock_state)
+   * GdkDevice:scroll-lock-state:
    *
    * Whether Scroll Lock is on.
    *
@@ -281,7 +283,7 @@ gdk_device_class_init (GdkDeviceClass *klass)
                             G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
 
   /**
-   * GdkDevice:modifier-state: (attributes org.gtk.Property.get=gdk_device_get_modifier_state)
+   * GdkDevice:modifier-state:
    *
    * The current modifier state of the device.
    *
@@ -289,7 +291,38 @@ gdk_device_class_init (GdkDeviceClass *klass)
    */
   device_props[PROP_MODIFIER_STATE] =
       g_param_spec_flags ("modifier-state", NULL, NULL,
-                          GDK_TYPE_MODIFIER_TYPE, 0,
+                          GDK_TYPE_MODIFIER_TYPE,
+                          GDK_NO_MODIFIER_MASK,
+                          G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+
+  /**
+   * GdkDevice:active-layout-index:
+   *
+   * The index of the keyboard active layout of a `GdkDevice`.
+   *
+   * Will be -1 if there is no valid active layout.
+   *
+   * This is only relevant for keyboard devices.
+   *
+   * Since: 4.18
+   */
+  device_props[PROP_ACTIVE_LAYOUT_INDEX] =
+      g_param_spec_int ("active-layout-index", NULL, NULL,
+                        -1, G_MAXINT, 0,
+                        G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+
+  /**
+   * GdkDevice:layout-names:
+   *
+   * The names of the keyboard layouts of a `GdkDevice`.
+   *
+   * This is only relevant for keyboard devices.
+   *
+   * Since: 4.18
+   */
+  device_props[PROP_LAYOUT_NAMES] =
+      g_param_spec_boxed ("layout-names", NULL, NULL,
+                          G_TYPE_STRV,
                           G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
 
   g_object_class_install_properties (object_class, LAST_PROP, device_props);
@@ -478,6 +511,13 @@ gdk_device_get_property (GObject    *object,
     case PROP_MODIFIER_STATE:
       g_value_set_flags (value, gdk_device_get_modifier_state (device));
       break;
+    case PROP_ACTIVE_LAYOUT_INDEX:
+      g_value_set_int (value, gdk_device_get_active_layout_index (device));
+      break;
+    case PROP_LAYOUT_NAMES:
+      g_value_set_boxed (value, gdk_device_get_layout_names (device));
+      break;
+
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
       break;
@@ -539,7 +579,7 @@ gdk_device_get_name (GdkDevice *device)
 }
 
 /**
- * gdk_device_get_has_cursor: (attributes org.gtk.Method.get_property=has-cursor)
+ * gdk_device_get_has_cursor:
  * @device: a `GdkDevice`
  *
  * Determines whether the pointer follows device motion.
@@ -558,7 +598,7 @@ gdk_device_get_has_cursor (GdkDevice *device)
 }
 
 /**
- * gdk_device_get_source: (attributes org.gtk.Method.get_property=source)
+ * gdk_device_get_source:
  * @device: a `GdkDevice`
  *
  * Determines the type of the device.
@@ -598,7 +638,7 @@ gdk_device_get_axis_use (GdkDevice *device,
 }
 
 /**
- * gdk_device_get_display: (attributes org.gtk.Method.get_property=display)
+ * gdk_device_get_display:
  * @device: a `GdkDevice`
  *
  * Returns the `GdkDisplay` to which @device pertains.
@@ -943,7 +983,7 @@ _gdk_device_translate_surface_coord (GdkDevice *device,
 
   /*
    * Some drivers incorrectly report the resolution of the device
-   * as zero (in partiular linuxwacom < 0.5.3 with usb tablets).
+   * as zero (in particular linuxwacom < 0.5.3 with usb tablets).
    * This causes the device_aspect to become NaN and totally
    * breaks windowed mode.  If this is the case, the best we can
    * do is to assume the resolution is non-zero is equal in both
@@ -1081,7 +1121,7 @@ _gdk_device_surface_at_position (GdkDevice       *device,
 }
 
 /**
- * gdk_device_get_vendor_id: (attributes org.gtk.Method.get_property=vendor-id)
+ * gdk_device_get_vendor_id:
  * @device: a physical `GdkDevice`
  *
  * Returns the vendor ID of this device.
@@ -1123,7 +1163,7 @@ gdk_device_get_vendor_id (GdkDevice *device)
 }
 
 /**
- * gdk_device_get_product_id: (attributes org.gtk.Method.get_property=product-id)
+ * gdk_device_get_product_id:
  * @device: a physical `GdkDevice`
  *
  * Returns the product ID of this device.
@@ -1156,7 +1196,7 @@ gdk_device_set_seat (GdkDevice *device,
 }
 
 /**
- * gdk_device_get_seat: (attributes org.gtk.Method.get_property=seat)
+ * gdk_device_get_seat:
  * @device: A `GdkDevice`
  *
  * Returns the `GdkSeat` the device belongs to.
@@ -1201,7 +1241,7 @@ gdk_device_get_num_touches (GdkDevice *device)
 }
 
 /**
- * gdk_device_get_device_tool: (attributes org.gtk.Method.get_property=tool)
+ * gdk_device_get_device_tool: (get-property tool)
  * @device: a `GdkDevice`
  *
  * Retrieves the current tool for @device.
@@ -1217,7 +1257,7 @@ gdk_device_get_device_tool (GdkDevice *device)
 }
 
 /**
- * gdk_device_get_caps_lock_state: (attributes org.gtk.Method.get_property=caps-lock-state)
+ * gdk_device_get_caps_lock_state:
  * @device: a `GdkDevice`
  *
  * Retrieves whether the Caps Lock modifier of the keyboard is locked.
@@ -1238,7 +1278,7 @@ gdk_device_get_caps_lock_state (GdkDevice *device)
 }
 
 /**
- * gdk_device_get_num_lock_state: (attributes org.gtk.Method.get_property=num-lock-state)
+ * gdk_device_get_num_lock_state:
  * @device: a ``GdkDevice`
  *
  * Retrieves whether the Num Lock modifier of the keyboard is locked.
@@ -1259,7 +1299,7 @@ gdk_device_get_num_lock_state (GdkDevice *device)
 }
 
 /**
- * gdk_device_get_scroll_lock_state: (attributes org.gtk.Method.get_property=scroll-lock-state)
+ * gdk_device_get_scroll_lock_state:
  * @device: a `GdkDevice`
  *
  * Retrieves whether the Scroll Lock modifier of the keyboard is locked.
@@ -1280,7 +1320,7 @@ gdk_device_get_scroll_lock_state (GdkDevice *device)
 }
 
 /**
- * gdk_device_get_modifier_state: (attributes org.gtk.Method.get_property=modifier-state)
+ * gdk_device_get_modifier_state:
  * @device: a `GdkDevice`
  *
  * Retrieves the current modifier state of the keyboard.
@@ -1301,7 +1341,57 @@ gdk_device_get_modifier_state (GdkDevice *device)
 }
 
 /**
- * gdk_device_get_direction: (attributes org.gtk.Method.get_property=direction)
+ * gdk_device_get_active_layout_index:
+ * @device: a `GdkDevice`
+ *
+ * Retrieves the index of the active layout of the keyboard.
+ *
+ * If there is no valid active layout for the `GdkDevice`, this function will
+ * return -1;
+ *
+ * This is only relevant for keyboard devices.
+ *
+ * Returns: The layout index of the active layout or -1.
+ *
+ * Since: 4.18
+ */
+gint
+gdk_device_get_active_layout_index (GdkDevice *device)
+{
+  GdkKeymap *keymap = gdk_display_get_keymap (device->display);
+
+  if (device->source == GDK_SOURCE_KEYBOARD)
+    return gdk_keymap_get_active_layout_index (keymap);
+
+  return -1;
+}
+
+/**
+ * gdk_device_get_layout_names:
+ * @device: a `GdkDevice`
+ *
+ * Retrieves the names of the layouts of the keyboard.
+ *
+ * This is only relevant for keyboard devices.
+ *
+ * Returns: (transfer full) (nullable) (array zero-terminated=1):
+ *   %NULL-terminated array of strings of layouts,
+ *
+ * Since: 4.18
+ */
+char **
+gdk_device_get_layout_names (GdkDevice *device)
+{
+  GdkKeymap *keymap = gdk_display_get_keymap (device->display);
+
+  if (device->source == GDK_SOURCE_KEYBOARD)
+    return gdk_keymap_get_layout_names (keymap);
+
+  return NULL;
+}
+
+/**
+ * gdk_device_get_direction:
  * @device: a `GdkDevice`
  *
  * Returns the direction of effective layout of the keyboard.
@@ -1327,7 +1417,7 @@ gdk_device_get_direction (GdkDevice *device)
 }
 
 /**
- * gdk_device_has_bidi_layouts: (attributes org.gtk.Method.get_property=has-bidi-layouts)
+ * gdk_device_has_bidi_layouts:
  * @device: a `GdkDevice`
  *
  * Determines if layouts for both right-to-left and

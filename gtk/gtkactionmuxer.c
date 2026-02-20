@@ -27,6 +27,8 @@
 #include "gtkmarshalers.h"
 #include "gtkwidgetprivate.h"
 #include "gsettings-mapping.h"
+#include "gtkdebug.h"
+#include "gtkprivate.h"
 
 #include <string.h>
 
@@ -230,6 +232,8 @@ gtk_action_muxer_list_actions (GtkActionMuxer *muxer,
   GHashTable *actions;
   char **keys;
 
+  g_return_val_if_fail (GTK_IS_ACTION_MUXER (muxer), NULL);
+
   actions = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
 
   for ( ; muxer != NULL; muxer = muxer->parent)
@@ -320,6 +324,9 @@ gtk_action_muxer_get_group (GtkActionMuxer *muxer,
                             const char     *group_name)
 {
   Group *group;
+
+  if (!muxer->groups)
+    return NULL;
 
   group = g_hash_table_lookup (muxer->groups, group_name);
   if (group)
@@ -438,23 +445,26 @@ notify_observers_added (GtkActionMuxer *muxer,
       gboolean enabled;
       GVariant *state;
       GSList *node;
+      GSList *action_watchers;
 
-      if (!action->watchers)
+      action_watchers = action ? action->watchers : NULL;
+
+      if (!action_watchers)
         continue;
 
-      for (node = action ? action->watchers : NULL; node; node = node->next)
+      for (node = action_watchers; node; node = node->next)
         gtk_action_observer_primary_accel_changed (node->data, GTK_ACTION_OBSERVABLE (muxer),
                                                    action_name, NULL);
 
       gtk_action_observable_register_observer (GTK_ACTION_OBSERVABLE (parent), action_name, GTK_ACTION_OBSERVER (muxer));
 
-      if (!action_muxer_query_action (parent, action_name,
+      if (!action_muxer_query_action (muxer, action_name,
                                       &enabled, &parameter_type,
                                       NULL, NULL, &state,
                                       TRUE))
         continue;
 
-      for (node = action->watchers; node; node = node->next)
+      for (node = action_watchers; node; node = node->next)
         {
           gtk_action_observer_action_added (node->data,
                                             GTK_ACTION_OBSERVABLE (muxer),
@@ -846,9 +856,15 @@ gtk_action_muxer_activate_action (GtkActionMuxer *muxer,
               if (!_gtk_bitmask_get (muxer->widget_actions_disabled, position))
                 {
                   if (action->activate)
-                    action->activate (muxer->widget, action->name, parameter);
+                    {
+                      GTK_DEBUG (ACTIONS, "%s: activate action", action->name);
+                      action->activate (muxer->widget, action->name, parameter);
+                    }
                   else if (action->pspec)
-                    prop_action_activate (muxer->widget, action, parameter);
+                    {
+                      GTK_DEBUG (ACTIONS, "%s: activate prop action", action->pspec->name);
+                      prop_action_activate (muxer->widget, action, parameter);
+                    }
                 }
 
               return;
@@ -953,7 +969,7 @@ gtk_action_muxer_register_observer (GtkActionObservable *observable,
 
   if (action == NULL)
     {
-      action = g_slice_new (Action);
+      action = g_new (Action, 1);
       action->muxer = muxer;
       action->fullname = g_strdup (name);
       action->watchers = NULL;
@@ -1015,7 +1031,7 @@ gtk_action_muxer_free_group (gpointer data)
   g_object_unref (group->group);
   g_free (group->prefix);
 
-  g_slice_free (Group, group);
+  g_free (group);
 }
 
 static void
@@ -1030,7 +1046,7 @@ gtk_action_muxer_free_action (gpointer data)
   g_slist_free (action->watchers);
   g_free (action->fullname);
 
-  g_slice_free (Action, action);
+  g_free (action);
 }
 
 static void
@@ -1268,7 +1284,7 @@ gtk_action_muxer_insert (GtkActionMuxer *muxer,
   if (!muxer->groups)
     muxer->groups = g_hash_table_new_full (g_str_hash, g_str_equal, NULL, gtk_action_muxer_free_group);
 
-  group = g_slice_new0 (Group);
+  group = g_new0 (Group, 1);
   group->muxer = muxer;
   group->group = g_object_ref (action_group);
   group->prefix = g_strdup (prefix);

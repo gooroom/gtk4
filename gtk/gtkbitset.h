@@ -18,8 +18,7 @@
  */
 
 
-#ifndef __GTK_BITSET_H__
-#define __GTK_BITSET_H__
+#pragma once
 
 #if !defined (__GTK_H_INSIDE__) && !defined (GTK_COMPILATION)
 #error "Only <gtk/gtk.h> can be included directly."
@@ -134,8 +133,9 @@ void                    gtk_bitset_splice                       (GtkBitset      
 /**
  * GtkBitsetIter:
  *
- * An opaque, stack-allocated struct for iterating
- * over the elements of a `GtkBitset`.
+ * Iterates over the elements of a [struct@Gtk.Bitset].
+ *
+ * `GtkBitSetIter is an opaque, stack-allocated struct.
  *
  * Before a `GtkBitsetIter` can be used, it needs to be initialized with
  * [func@Gtk.BitsetIter.init_first], [func@Gtk.BitsetIter.init_last]
@@ -178,4 +178,3 @@ gboolean                gtk_bitset_iter_is_valid                (const GtkBitset
 
 G_END_DECLS
 
-#endif /* __GTK_BITSET_H__ */

@@ -21,8 +21,7 @@
 /**
  * GtkATContext:
  *
- * `GtkATContext` is an abstract class provided by GTK to communicate to
- * platform-specific assistive technologies API.
+ * Communicates with platform-specific assistive technologies API.
  *
  * Each platform supported by GTK implements a `GtkATContext` subclass, and
  * is responsible for updating the accessible state in response to state
@@ -40,6 +39,18 @@
 #include "gtktestatcontextprivate.h"
 #include "gtktypebuiltins.h"
 
+#include "gtkbutton.h"
+#include "gtktogglebutton.h"
+#include "gtkmenubutton.h"
+#include "gtkdropdown.h"
+#include "gtkcolordialogbutton.h"
+#include "gtkfontdialogbutton.h"
+#include "gtkscalebutton.h"
+#include "print/gtkprinteroptionwidgetprivate.h"
+
+#ifdef HAVE_ACCESSKIT
+#include "a11y/gtkaccesskitcontextprivate.h"
+#endif
 #if defined(GDK_WINDOWING_X11) || defined(GDK_WINDOWING_WAYLAND)
 #include "a11y/gtkatspicontextprivate.h"
 #endif
@@ -66,6 +77,9 @@ static GParamSpec *obj_props[N_PROPS];
 
 static guint obj_signals[LAST_SIGNAL];
 
+static char *gtk_at_context_get_description_internal (GtkATContext*self, gboolean check_duplicates);
+static char *gtk_at_context_get_name_internal (GtkATContext*self, gboolean check_duplicates);
+
 static void
 gtk_at_context_finalize (GObject *gobject)
 {
@@ -85,6 +99,20 @@ gtk_at_context_dispose (GObject *gobject)
 
   gtk_at_context_unrealize (self);
 
+  if (self->accessible_parent != NULL)
+    {
+      g_object_remove_weak_pointer (G_OBJECT (self->accessible_parent),
+                                    (gpointer *) &self->accessible_parent);
+      self->accessible_parent = NULL;
+    }
+
+  if (self->next_accessible_sibling != NULL)
+    {
+      g_object_remove_weak_pointer (G_OBJECT (self->next_accessible_sibling),
+                                    (gpointer *) &self->next_accessible_sibling);
+      self->next_accessible_sibling = NULL;
+    }
+
   G_OBJECT_CLASS (gtk_at_context_parent_class)->dispose (gobject);
 }
 
@@ -99,10 +127,7 @@ gtk_at_context_set_property (GObject      *gobject,
   switch (prop_id)
     {
     case PROP_ACCESSIBLE_ROLE:
-      if (!self->realized)
-        self->accessible_role = g_value_get_enum (value);
-      else
-        g_critical ("The accessible role cannot be set on a realized AT context");
+      gtk_at_context_set_accessible_role (self, g_value_get_enum (value));
       break;
 
     case PROP_ACCESSIBLE:
@@ -185,6 +210,24 @@ gtk_at_context_real_unrealize (GtkATContext *self)
 }
 
 static void
+gtk_at_context_real_update_caret_position (GtkATContext *self)
+{
+}
+
+static void
+gtk_at_context_real_update_selection_bound (GtkATContext *self)
+{
+}
+
+static void
+gtk_at_context_real_update_text_contents (GtkATContext *self,
+                                          GtkAccessibleTextContentChange change,
+                                          unsigned int start,
+                                          unsigned int end)
+{
+}
+
+static void
 gtk_at_context_class_init (GtkATContextClass *klass)
 {
   GObjectClass *gobject_class = G_OBJECT_CLASS (klass);
@@ -200,9 +243,12 @@ gtk_at_context_class_init (GtkATContextClass *klass)
   klass->platform_change = gtk_at_context_real_platform_change;
   klass->bounds_change = gtk_at_context_real_bounds_change;
   klass->child_change = gtk_at_context_real_child_change;
+  klass->update_caret_position = gtk_at_context_real_update_caret_position;
+  klass->update_selection_bound = gtk_at_context_real_update_selection_bound;
+  klass->update_text_contents = gtk_at_context_real_update_text_contents;
 
   /**
-   * GtkATContext:accessible-role: (attributes org.gtk.Property.get=gtk_at_context_get_accessible_role)
+   * GtkATContext:accessible-role:
    *
    * The accessible role used by the AT context.
    *
@@ -218,7 +264,7 @@ gtk_at_context_class_init (GtkATContextClass *klass)
                        G_PARAM_STATIC_STRINGS);
 
   /**
-   * GtkATContext:accessible: (attributes org.gtk.Property.get=gtk_at_context_get_accessible)
+   * GtkATContext:accessible:
    *
    * The `GtkAccessible` that created the `GtkATContext` instance.
    */
@@ -261,7 +307,7 @@ gtk_at_context_class_init (GtkATContextClass *klass)
 }
 
 #define N_PROPERTIES    (GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT + 1)
-#define N_RELATIONS     (GTK_ACCESSIBLE_RELATION_SET_SIZE + 1)
+#define N_RELATIONS     (GTK_ACCESSIBLE_RELATION_FLOW_FROM + 1)
 #define N_STATES        (GTK_ACCESSIBLE_STATE_SELECTED + 1)
 
 static const char *property_attrs[] = {
@@ -284,6 +330,7 @@ static const char *property_attrs[] = {
   [GTK_ACCESSIBLE_PROPERTY_VALUE_MIN]           = "valuemin",
   [GTK_ACCESSIBLE_PROPERTY_VALUE_NOW]           = "valuenow",
   [GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT]          = "valuetext",
+  [GTK_ACCESSIBLE_PROPERTY_HELP_TEXT]           = "helptext",
 };
 
 /*< private >
@@ -298,7 +345,7 @@ const char *
 gtk_accessible_property_get_attribute_name (GtkAccessibleProperty property)
 {
   g_return_val_if_fail (property >= GTK_ACCESSIBLE_PROPERTY_AUTOCOMPLETE &&
-                        property <= GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT,
+                        property <= GTK_ACCESSIBLE_PROPERTY_HELP_TEXT,
                         "<none>");
 
   return property_attrs[property];
@@ -323,6 +370,12 @@ static const char *relation_attrs[] = {
   [GTK_ACCESSIBLE_RELATION_ROW_INDEX_TEXT]      = "rowindextext",
   [GTK_ACCESSIBLE_RELATION_ROW_SPAN]            = "rowspan",
   [GTK_ACCESSIBLE_RELATION_SET_SIZE]            = "setsize",
+  [GTK_ACCESSIBLE_RELATION_LABEL_FOR]           = "labelfor",
+  [GTK_ACCESSIBLE_RELATION_DESCRIPTION_FOR]     = "descriptionfor",
+  [GTK_ACCESSIBLE_RELATION_CONTROLLED_BY]       = "controlledby",
+  [GTK_ACCESSIBLE_RELATION_DETAILS_FOR]         = "detailsfor",
+  [GTK_ACCESSIBLE_RELATION_ERROR_MESSAGE_FOR]   = "errormessagefor",
+  [GTK_ACCESSIBLE_RELATION_FLOW_FROM]           = "flowfrom",
 };
 
 /*< private >
@@ -337,7 +390,7 @@ const char *
 gtk_accessible_relation_get_attribute_name (GtkAccessibleRelation relation)
 {
   g_return_val_if_fail (relation >= GTK_ACCESSIBLE_RELATION_ACTIVE_DESCENDANT &&
-                        relation <= GTK_ACCESSIBLE_RELATION_SET_SIZE,
+                        relation <= GTK_ACCESSIBLE_RELATION_FLOW_FROM,
                         "<none>");
 
   return relation_attrs[relation];
@@ -352,6 +405,7 @@ static const char *state_attrs[] = {
   [GTK_ACCESSIBLE_STATE_INVALID]        = "invalid",
   [GTK_ACCESSIBLE_STATE_PRESSED]        = "pressed",
   [GTK_ACCESSIBLE_STATE_SELECTED]       = "selected",
+  [GTK_ACCESSIBLE_STATE_VISITED] = "visited",
 };
 
 /*< private >
@@ -392,7 +446,7 @@ gtk_at_context_init (GtkATContext *self)
 }
 
 /**
- * gtk_at_context_get_accessible: (attributes org.gtk.Method.get_property=accessible)
+ * gtk_at_context_get_accessible:
  * @self: a `GtkATContext`
  *
  * Retrieves the `GtkAccessible` using this context.
@@ -432,7 +486,7 @@ gtk_at_context_set_accessible_role (GtkATContext      *self,
 }
 
 /**
- * gtk_at_context_get_accessible_role: (attributes org.gtk.Method.get_property=accessible-role)
+ * gtk_at_context_get_accessible_role:
  * @self: a `GtkATContext`
  *
  * Retrieves the accessible role of this context.
@@ -445,6 +499,132 @@ gtk_at_context_get_accessible_role (GtkATContext *self)
   g_return_val_if_fail (GTK_IS_AT_CONTEXT (self), GTK_ACCESSIBLE_ROLE_NONE);
 
   return self->accessible_role;
+}
+
+/*< private >
+ * gtk_at_context_get_accessible_parent:
+ * @self: a `GtkAtContext`
+ *
+ * Retrieves the parent accessible object of the given `GtkAtContext`.
+ *
+ * Returns: (nullable) (transfer none): the parent accessible object, or `NULL` if not set.
+ */
+GtkAccessible *
+gtk_at_context_get_accessible_parent (GtkATContext *self)
+{
+  g_return_val_if_fail (GTK_IS_AT_CONTEXT (self), NULL);
+
+  return self->accessible_parent;
+}
+
+
+static GtkATContext * get_parent_context (GtkATContext *self);
+
+static inline void
+maybe_realize_context (GtkATContext *self)
+{
+  if (GTK_IS_WIDGET (self->accessible))
+    {
+      GtkATContext *parent_context = get_parent_context (self);
+
+      if (parent_context && parent_context->realized)
+        gtk_at_context_realize (self);
+
+      g_clear_object (&parent_context);
+    }
+  else
+    {
+      GtkAccessible *accessible_parent;
+
+      gtk_at_context_realize (self);
+
+      accessible_parent = self->accessible_parent;
+      while (accessible_parent && !GTK_IS_WIDGET (accessible_parent))
+        {
+          GtkATContext *parent_context = gtk_accessible_get_at_context (accessible_parent);
+
+          if (!parent_context)
+            break;
+
+          gtk_at_context_realize (parent_context);
+          accessible_parent = parent_context->accessible_parent;
+
+          g_clear_object (&parent_context);
+        }
+    }
+}
+
+/*< private >
+ * gtk_at_context_set_accessible_parent:
+ * @self: a `GtkAtContext`
+ * @parent: (nullable): the parent `GtkAccessible` to set
+ *
+ * Sets the parent accessible object of the given `GtkAtContext`.
+ */
+void
+gtk_at_context_set_accessible_parent (GtkATContext *self,
+                                      GtkAccessible *parent)
+{
+  g_return_if_fail (GTK_IS_AT_CONTEXT (self));
+
+  if (self->accessible_parent != parent)
+    {
+      if (self->accessible_parent != NULL)
+        g_object_remove_weak_pointer (G_OBJECT (self->accessible_parent),
+                                      (gpointer *) &self->accessible_parent);
+
+      self->accessible_parent = parent;
+      if (self->accessible_parent != NULL)
+        {
+          g_object_add_weak_pointer (G_OBJECT (self->accessible_parent),
+                                     (gpointer *) &self->accessible_parent);
+
+          maybe_realize_context (self);
+        }
+    }
+}
+
+/*< private >
+ * gtk_at_context_get_next_accessible_sibling:
+ * @self: a `GtkAtContext`
+ *
+ * Retrieves the next accessible sibling of the given `GtkAtContext`.
+ *
+ * Returns: (nullable) (transfer none): the next accessible sibling.
+ */
+GtkAccessible *
+gtk_at_context_get_next_accessible_sibling (GtkATContext *self)
+{
+  g_return_val_if_fail (GTK_IS_AT_CONTEXT (self), NULL);
+
+  return self->next_accessible_sibling;
+}
+
+/*< private >
+ * gtk_at_context_set_next_accessible_sibling:
+ * @self: a `GtkAtContext`
+ * @sibling: (nullable): the next accessible sibling
+ *
+ * Sets the next accessible sibling object of the given `GtkAtContext`.
+ */
+void
+gtk_at_context_set_next_accessible_sibling (GtkATContext *self,
+                                            GtkAccessible *sibling)
+{
+  g_return_if_fail (GTK_IS_AT_CONTEXT (self));
+
+  if (self->next_accessible_sibling != sibling)
+    {
+      if (self->next_accessible_sibling != NULL)
+        g_object_remove_weak_pointer (G_OBJECT (self->next_accessible_sibling),
+                                      (gpointer *) &self->next_accessible_sibling);
+
+      self->next_accessible_sibling = sibling;
+
+      if (self->next_accessible_sibling != NULL)
+        g_object_add_weak_pointer (G_OBJECT (self->next_accessible_sibling),
+                                   (gpointer *) &self->next_accessible_sibling);
+    }
 }
 
 /*< private >
@@ -498,14 +678,13 @@ static const struct {
                                      GtkAccessible    *accessible,
                                      GdkDisplay       *display);
 } a11y_backends[] = {
-#if defined(GDK_WINDOWING_WAYLAND)
-  { "AT-SPI (Wayland)", "atspi", gtk_at_spi_create_context },
+#if defined(GDK_WINDOWING_WAYLAND) || defined(GDK_WINDOWING_X11)
+  { "AT-SPI", "atspi", gtk_at_spi_create_context },
 #endif
-#if defined(GDK_WINDOWING_X11)
-  { "AT-SPI (X11)", "atspi", gtk_at_spi_create_context },
+#ifdef HAVE_ACCESSKIT
+  { "AccessKit", "accesskit", gtk_accesskit_create_context },
 #endif
   { "Test", "test", gtk_test_at_context_new },
-  { NULL, NULL, NULL },
 };
 
 /**
@@ -528,6 +707,7 @@ gtk_at_context_create (GtkAccessibleRole  accessible_role,
                        GdkDisplay        *display)
 {
   static const char *gtk_a11y_env;
+  GtkATContext *res = NULL;
 
   if (gtk_a11y_env == NULL)
     {
@@ -538,13 +718,19 @@ gtk_at_context_create (GtkAccessibleRole  accessible_role,
       if (g_ascii_strcasecmp (gtk_a11y_env, "help") == 0)
         {
           g_print ("Supported arguments for GTK_A11Y environment variable:\n");
-
-#if defined(GDK_WINDOWING_X11) || defined(GDK_WINDOWING_WAYLAND)
-          g_print ("   atspi - Use the AT-SPI accessibility backend\n");
+#ifdef HAVE_ACCESSKIT
+          g_print ("   accesskit - Use the AccessKit accessibility backend\n");
+#else
+          g_print ("   accesskit - Disabled during GTK build\n");
 #endif
-          g_print ("    test - Use the test accessibility backend\n");
-          g_print ("    none - Disable the accessibility backend\n");
-          g_print ("    help - Print this help\n\n");
+#if defined(GDK_WINDOWING_X11) || defined(GDK_WINDOWING_WAYLAND)
+          g_print ("       atspi - Use the AT-SPI accessibility backend\n");
+#else
+          g_print ("       atspi - Not available on this platform\n");
+#endif
+          g_print ("        test - Use the test accessibility backend\n");
+          g_print ("        none - Disable the accessibility backend\n");
+          g_print ("        help - Print this help\n\n");
           g_print ("Other arguments will cause a warning and be ignored.\n");
 
           gtk_a11y_env = "0";
@@ -555,12 +741,9 @@ gtk_at_context_create (GtkAccessibleRole  accessible_role,
   if (g_ascii_strcasecmp (gtk_a11y_env, "none") == 0)
     return NULL;
 
-  GtkATContext *res = NULL;
-
-  for (guint i = 0; i < G_N_ELEMENTS (a11y_backends); i++)
+  for (size_t i = 0; i < G_N_ELEMENTS (a11y_backends); i++)
     {
-      if (a11y_backends[i].name == NULL)
-        break;
+      g_assert (a11y_backends[i].name != NULL);
 
       if (a11y_backends[i].create_context != NULL &&
           (*gtk_a11y_env == '0' || g_ascii_strcasecmp (a11y_backends[i].env_name, gtk_a11y_env) == 0))
@@ -795,7 +978,7 @@ gtk_at_context_set_accessible_property (GtkATContext          *self,
   else
     res = gtk_accessible_attribute_set_remove (self->properties, property);
 
-  if (res)
+  if (res && self->realized)
     self->updated_properties |= (1 << property);
 }
 
@@ -835,6 +1018,98 @@ gtk_at_context_get_accessible_property (GtkATContext          *self,
   return gtk_accessible_attribute_set_get_value (self->properties, property);
 }
 
+static void
+append_to_accessible_relation (GtkATContext          *self,
+                               GtkAccessibleRelation  relation,
+                               GtkAccessible         *accessible)
+{
+  g_return_if_fail (GTK_IS_AT_CONTEXT (self));
+  GtkAccessibleValue *target_value;
+
+  if (gtk_accessible_attribute_set_contains (self->relations, relation))
+    {
+      target_value = gtk_accessible_value_ref (gtk_accessible_attribute_set_get_value (self->relations, relation));
+    }
+  else
+    {
+      target_value = gtk_reference_list_accessible_value_new (NULL);
+      gtk_accessible_attribute_set_add (self->relations, relation, target_value);
+    }
+
+  gtk_reference_list_accessible_value_append (target_value, accessible);
+
+  gtk_accessible_value_unref (target_value);
+
+  self->updated_relations |= (1 << relation);
+}
+
+static void
+remove_from_accessible_relation (GtkATContext          *self,
+                                 GtkAccessibleRelation  relation,
+                                 GtkAccessible         *accessible)
+{
+  g_return_if_fail (GTK_IS_AT_CONTEXT (self));
+  GtkAccessibleValue * target_value;
+
+  if (!gtk_accessible_attribute_set_contains (self->relations, relation))
+    return;
+
+  target_value = gtk_accessible_attribute_set_get_value (self->relations, relation);
+  gtk_reference_list_accessible_value_remove (target_value, accessible);
+
+  self->updated_relations |= (1 << relation);
+}
+
+static void
+update_reverse_relation (GtkATContext *self, GtkAccessibleRelation relation, GtkAccessibleValue *value)
+{
+  struct {
+    GtkAccessibleRelation rel;
+    GtkAccessibleRelation reverse_rel;
+  } reverse_rels_map[] = {
+    { GTK_ACCESSIBLE_RELATION_LABELLED_BY, GTK_ACCESSIBLE_RELATION_LABEL_FOR },
+    { GTK_ACCESSIBLE_RELATION_DESCRIBED_BY, GTK_ACCESSIBLE_RELATION_DESCRIPTION_FOR },
+    { GTK_ACCESSIBLE_RELATION_CONTROLS, GTK_ACCESSIBLE_RELATION_CONTROLLED_BY },
+    { GTK_ACCESSIBLE_RELATION_DETAILS, GTK_ACCESSIBLE_RELATION_DETAILS_FOR },
+    { GTK_ACCESSIBLE_RELATION_ERROR_MESSAGE, GTK_ACCESSIBLE_RELATION_ERROR_MESSAGE_FOR },
+    { GTK_ACCESSIBLE_RELATION_FLOW_TO, GTK_ACCESSIBLE_RELATION_FLOW_FROM },
+  };
+
+  GList *l;
+  GtkATContext *related_context;
+  for (int i = 0; i < G_N_ELEMENTS (reverse_rels_map); i++)
+    {
+      if (relation == reverse_rels_map[i].rel)
+        {
+          if (value)
+            {
+              for (l = gtk_reference_list_accessible_value_get (value); l; l = l->next)
+                {
+                  related_context = gtk_accessible_get_at_context (l->data);
+                  append_to_accessible_relation (related_context, reverse_rels_map[i].reverse_rel, self->accessible);
+                  g_clear_object (&related_context);
+                }
+            }
+          else
+            {
+              if (gtk_accessible_attribute_set_contains (self->relations, relation))
+                {
+                  GtkAccessibleValue *val = gtk_accessible_attribute_set_get_value (self->relations, relation);
+                  for (l = gtk_reference_list_accessible_value_get (val); l; l = l->next)
+                    {
+                      related_context = gtk_accessible_get_at_context (l->data);
+                      if (!related_context)
+                        continue;
+                      remove_from_accessible_relation (related_context, reverse_rels_map[i].reverse_rel, self->accessible);
+                      g_clear_object (&related_context);
+                    }
+                }
+            }
+          break;
+        }
+    }
+}
+
 /*< private >
  * gtk_at_context_set_accessible_relation:
  * @self: a `GtkATContext`
@@ -857,6 +1132,11 @@ gtk_at_context_set_accessible_relation (GtkATContext          *self,
 
   gboolean res = FALSE;
 
+  /* We update the reverse relation first, so we can still access
+  * the current value if we're removing it.
+  */
+  update_reverse_relation (self, relation, value);
+
   if (value != NULL)
     res = gtk_accessible_attribute_set_add (self->relations, relation, value);
   else
@@ -864,6 +1144,7 @@ gtk_at_context_set_accessible_relation (GtkATContext          *self,
 
   if (res)
     self->updated_relations |= (1 << relation);
+
 }
 
 /*< private >
@@ -902,180 +1183,431 @@ gtk_at_context_get_accessible_relation (GtkATContext          *self,
   return gtk_accessible_attribute_set_get_value (self->relations, relation);
 }
 
-static gboolean
-is_structural_role (GtkAccessibleRole role)
-{
-  /* Keep the switch small while avoiding the compiler warning for
-   * unhandled enumeration values
-   */
-  switch ((int) role)
-    {
-    case GTK_ACCESSIBLE_ROLE_FORM:
-    case GTK_ACCESSIBLE_ROLE_GROUP:
-    case GTK_ACCESSIBLE_ROLE_GENERIC:
-    case GTK_ACCESSIBLE_ROLE_LANDMARK:
-    case GTK_ACCESSIBLE_ROLE_LIST_ITEM:
-    case GTK_ACCESSIBLE_ROLE_REGION:
-    case GTK_ACCESSIBLE_ROLE_SEARCH:
-    case GTK_ACCESSIBLE_ROLE_SEPARATOR:
-      return TRUE;
+/* See ARIA 5.2.8.4, 5.2.8.5 and 5.2.8.6 for the prohibited, from author
+ * and from content parts, and the table in
+ * https://www.w3.org/WAI/ARIA/apg/practices/names-and-descriptions/
+ * for the recommended / not recommended parts. We've made a few changes
+ * to the recommendations:
+ * - We don't recommend against labelling listitems, sincd GtkListView
+ *   will put the focus on listitems sometimes.
+ * - We don't recommend tab lists being labelled, since GtkNotebook does
+ *   not have a practical way of doing that.
+ */
 
-    default:
-      break;
+#define NAME_FROM_AUTHOR  (1 << 6)
+#define NAME_FROM_CONTENT (1 << 7)
+
+static guint8 naming[] = {
+  [GTK_ACCESSIBLE_ROLE_ALERT] = NAME_FROM_AUTHOR,
+  [GTK_ACCESSIBLE_ROLE_ALERT_DIALOG] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_APPLICATION] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_ARTICLE] = NAME_FROM_AUTHOR,
+  [GTK_ACCESSIBLE_ROLE_BANNER] = GTK_ACCESSIBLE_NAME_PROHIBITED,
+  [GTK_ACCESSIBLE_ROLE_BLOCK_QUOTE] = NAME_FROM_AUTHOR,
+  [GTK_ACCESSIBLE_ROLE_BUTTON] = NAME_FROM_AUTHOR|NAME_FROM_CONTENT|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_CAPTION] = GTK_ACCESSIBLE_NAME_PROHIBITED,
+  [GTK_ACCESSIBLE_ROLE_CELL] = NAME_FROM_AUTHOR|NAME_FROM_CONTENT,
+  [GTK_ACCESSIBLE_ROLE_CHECKBOX] = NAME_FROM_AUTHOR|NAME_FROM_CONTENT|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_COLUMN_HEADER] = NAME_FROM_AUTHOR|NAME_FROM_CONTENT|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_COMBO_BOX] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_COMMAND] = GTK_ACCESSIBLE_NAME_PROHIBITED,
+  [GTK_ACCESSIBLE_ROLE_COMMENT] = NAME_FROM_AUTHOR|NAME_FROM_CONTENT,
+  [GTK_ACCESSIBLE_ROLE_COMPOSITE] = GTK_ACCESSIBLE_NAME_PROHIBITED,
+  [GTK_ACCESSIBLE_ROLE_DIALOG] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_DOCUMENT] = NAME_FROM_AUTHOR,
+  [GTK_ACCESSIBLE_ROLE_FEED] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_RECOMMENDED,
+  [GTK_ACCESSIBLE_ROLE_FORM] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_GENERIC] = GTK_ACCESSIBLE_NAME_PROHIBITED,
+  [GTK_ACCESSIBLE_ROLE_GRID] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_GRID_CELL] = NAME_FROM_AUTHOR|NAME_FROM_CONTENT,
+  [GTK_ACCESSIBLE_ROLE_GROUP] = NAME_FROM_AUTHOR,
+  [GTK_ACCESSIBLE_ROLE_HEADING] = NAME_FROM_AUTHOR|NAME_FROM_CONTENT|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_IMG] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_INPUT] = GTK_ACCESSIBLE_NAME_PROHIBITED,
+  [GTK_ACCESSIBLE_ROLE_LABEL] = NAME_FROM_AUTHOR|NAME_FROM_CONTENT,
+  [GTK_ACCESSIBLE_ROLE_LANDMARK] = GTK_ACCESSIBLE_NAME_PROHIBITED,
+  [GTK_ACCESSIBLE_ROLE_LEGEND] = GTK_ACCESSIBLE_NAME_PROHIBITED,
+  [GTK_ACCESSIBLE_ROLE_LINK] = NAME_FROM_AUTHOR|NAME_FROM_CONTENT|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_LIST] = NAME_FROM_AUTHOR,
+  [GTK_ACCESSIBLE_ROLE_LIST_BOX] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_LIST_ITEM] = NAME_FROM_AUTHOR,
+  [GTK_ACCESSIBLE_ROLE_LOG] = NAME_FROM_AUTHOR,
+  [GTK_ACCESSIBLE_ROLE_MAIN] = NAME_FROM_AUTHOR,
+  [GTK_ACCESSIBLE_ROLE_MARQUEE] = NAME_FROM_AUTHOR,
+  [GTK_ACCESSIBLE_ROLE_MATH] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_RECOMMENDED,
+  [GTK_ACCESSIBLE_ROLE_METER] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_MENU] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_RECOMMENDED,
+  [GTK_ACCESSIBLE_ROLE_MENU_BAR] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_RECOMMENDED,
+  [GTK_ACCESSIBLE_ROLE_MENU_ITEM] = NAME_FROM_AUTHOR|NAME_FROM_CONTENT|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_MENU_ITEM_CHECKBOX] = NAME_FROM_AUTHOR|NAME_FROM_CONTENT|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_MENU_ITEM_RADIO] = NAME_FROM_AUTHOR|NAME_FROM_CONTENT|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_NAVIGATION] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_RECOMMENDED,
+  [GTK_ACCESSIBLE_ROLE_NONE] = GTK_ACCESSIBLE_NAME_PROHIBITED,
+  [GTK_ACCESSIBLE_ROLE_NOTE] = NAME_FROM_AUTHOR,
+  [GTK_ACCESSIBLE_ROLE_OPTION] = NAME_FROM_AUTHOR|NAME_FROM_CONTENT|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_PARAGRAPH] = GTK_ACCESSIBLE_NAME_PROHIBITED,
+  [GTK_ACCESSIBLE_ROLE_PRESENTATION] = GTK_ACCESSIBLE_NAME_PROHIBITED,
+  [GTK_ACCESSIBLE_ROLE_PROGRESS_BAR] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_RADIO] = NAME_FROM_AUTHOR|NAME_FROM_CONTENT|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_RADIO_GROUP] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_RANGE] = GTK_ACCESSIBLE_NAME_PROHIBITED,
+  [GTK_ACCESSIBLE_ROLE_REGION] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_ROW] = NAME_FROM_AUTHOR|NAME_FROM_CONTENT,
+  [GTK_ACCESSIBLE_ROLE_ROW_GROUP] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_NOT_RECOMMENDED,
+  [GTK_ACCESSIBLE_ROLE_ROW_HEADER] = NAME_FROM_AUTHOR|NAME_FROM_CONTENT|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_SCROLLBAR] = NAME_FROM_AUTHOR,
+  [GTK_ACCESSIBLE_ROLE_SEARCH] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_RECOMMENDED,
+  [GTK_ACCESSIBLE_ROLE_SEARCH_BOX] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_SECTION] = GTK_ACCESSIBLE_NAME_PROHIBITED,
+  [GTK_ACCESSIBLE_ROLE_SECTION_HEAD] = GTK_ACCESSIBLE_NAME_PROHIBITED,
+  [GTK_ACCESSIBLE_ROLE_SELECT] = GTK_ACCESSIBLE_NAME_PROHIBITED,
+  [GTK_ACCESSIBLE_ROLE_SEPARATOR] = NAME_FROM_AUTHOR,
+  [GTK_ACCESSIBLE_ROLE_SLIDER] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_SPIN_BUTTON] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_STATUS] = GTK_ACCESSIBLE_NAME_PROHIBITED,
+  [GTK_ACCESSIBLE_ROLE_STRUCTURE] = GTK_ACCESSIBLE_NAME_PROHIBITED,
+  [GTK_ACCESSIBLE_ROLE_SWITCH] = NAME_FROM_AUTHOR|NAME_FROM_CONTENT|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_TAB] = NAME_FROM_AUTHOR|NAME_FROM_CONTENT|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_TABLE] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_TAB_LIST] = NAME_FROM_AUTHOR,
+  [GTK_ACCESSIBLE_ROLE_TAB_PANEL] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_TERMINAL] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_TEXT_BOX] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_TIME] = GTK_ACCESSIBLE_NAME_PROHIBITED,
+  [GTK_ACCESSIBLE_ROLE_TIMER] = NAME_FROM_AUTHOR,
+  [GTK_ACCESSIBLE_ROLE_TOGGLE_BUTTON] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_TOOLBAR] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_RECOMMENDED,
+  [GTK_ACCESSIBLE_ROLE_TOOLTIP] = NAME_FROM_AUTHOR|NAME_FROM_CONTENT,
+  [GTK_ACCESSIBLE_ROLE_TREE] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_TREE_GRID] = NAME_FROM_AUTHOR|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_TREE_ITEM] = NAME_FROM_AUTHOR|NAME_FROM_CONTENT|GTK_ACCESSIBLE_NAME_REQUIRED,
+  [GTK_ACCESSIBLE_ROLE_WIDGET] = NAME_FROM_AUTHOR|NAME_FROM_CONTENT,
+  [GTK_ACCESSIBLE_ROLE_WINDOW] = NAME_FROM_AUTHOR,
+};
+
+/* < private >
+ * gtk_accessible_role_supports_name_from_author:
+ * @role: a `GtkAccessibleRole`
+ *
+ * Returns whether this role supports setting the label and description
+ * properties or the labelled-by and described-by relations.
+ *
+ * Returns: %TRUE if the role allows labelling
+ */
+gboolean
+gtk_accessible_role_supports_name_from_author (GtkAccessibleRole role)
+{
+  return (naming[role] & NAME_FROM_AUTHOR) != 0;
+}
+
+/* < private >
+ * gtk_accessible_role_supports_name_from_content:
+ * @role: a `GtkAccessibleRole`
+ *
+ * Returns whether this role will use content of child widgets such
+ * as labels for its accessible name and description if no explicit
+ * labels are provided.
+ *
+ * Returns: %TRUE if the role content naming
+ */
+gboolean
+gtk_accessible_role_supports_name_from_content (GtkAccessibleRole role)
+{
+  return (naming[role] & NAME_FROM_CONTENT) != 0;
+}
+
+/* < private >
+ * gtk_accessible_role_get_nameing:
+ * @role: a `GtkAccessibleRole`
+ *
+ * Returns naming information for this role.
+ *
+ * Returns: information about naming requirements for the role
+ */
+GtkAccessibleNaming
+gtk_accessible_role_get_naming (GtkAccessibleRole role)
+{
+  return (GtkAccessibleNaming) (naming[role] & ~(NAME_FROM_AUTHOR|NAME_FROM_CONTENT));
+}
+
+gboolean
+gtk_at_context_is_nested_button (GtkATContext *self)
+{
+  GtkAccessible *accessible;
+  GtkWidget *widget, *parent;
+
+  accessible = gtk_at_context_get_accessible (self);
+
+  if (!GTK_IS_WIDGET (accessible))
+    return FALSE;
+
+  widget = GTK_WIDGET (accessible);
+  parent = gtk_widget_get_parent (widget);
+
+  if ((GTK_IS_TOGGLE_BUTTON (widget) && GTK_IS_DROP_DOWN (parent)) ||
+      (GTK_IS_TOGGLE_BUTTON (widget) && GTK_IS_MENU_BUTTON (parent)) ||
+      (GTK_IS_BUTTON (widget) && GTK_IS_COLOR_DIALOG_BUTTON (parent)) ||
+      (GTK_IS_BUTTON (widget) && GTK_IS_FONT_DIALOG_BUTTON (parent)) ||
+      (GTK_IS_BUTTON (widget) && GTK_IS_SCALE_BUTTON (parent))
+#ifdef G_OS_UNIX
+      || (GTK_IS_PRINTER_OPTION_WIDGET (parent) &&
+          (GTK_IS_CHECK_BUTTON (widget) ||
+           GTK_IS_DROP_DOWN (widget) ||
+           GTK_IS_ENTRY (widget) ||
+           GTK_IS_IMAGE (widget) ||
+           GTK_IS_LABEL (widget) ||
+           GTK_IS_BUTTON (widget)))
+#endif
+      )
+    return TRUE;
+
+  return FALSE;
+}
+
+static GtkATContext *
+get_parent_context (GtkATContext *self)
+{
+  GtkAccessible *accessible, *parent;
+
+  accessible = gtk_at_context_get_accessible (self);
+  parent = gtk_accessible_get_accessible_parent (accessible);
+  if (parent)
+    {
+      GtkATContext *context = gtk_accessible_get_at_context (parent);
+      g_object_unref (parent);
+      return context;
+    }
+
+  return g_object_ref (self);
+}
+
+static inline gboolean
+not_just_space (const char *text)
+{
+  for (const char *p = text; *p; p = g_utf8_next_char (p))
+    {
+      if (!g_unichar_isspace (g_utf8_get_char (p)))
+        return TRUE;
     }
 
   return FALSE;
 }
 
-/* See the WAI-ARIA § 4.3, "Accessible Name and Description Computation" */
-static void
-gtk_at_context_get_name_accumulate (GtkATContext *self,
-                                    GPtrArray    *names,
-                                    gboolean      recurse)
+static inline void
+append_with_space (GString    *str,
+                   const char *text)
 {
-  GtkAccessibleValue *value = NULL;
-
-  if (gtk_accessible_attribute_set_contains (self->properties, GTK_ACCESSIBLE_PROPERTY_LABEL))
-    {
-      value = gtk_accessible_attribute_set_get_value (self->properties, GTK_ACCESSIBLE_PROPERTY_LABEL);
-
-      g_ptr_array_add (names, (char *) gtk_string_accessible_value_get (value));
-    }
-
-  if (recurse && gtk_accessible_attribute_set_contains (self->relations, GTK_ACCESSIBLE_RELATION_LABELLED_BY))
-    {
-      value = gtk_accessible_attribute_set_get_value (self->relations, GTK_ACCESSIBLE_RELATION_LABELLED_BY);
-
-      GList *list = gtk_reference_list_accessible_value_get (value);
-
-      for (GList *l = list; l != NULL; l = l->next)
-        {
-          GtkAccessible *rel = GTK_ACCESSIBLE (l->data);
-          GtkATContext *rel_context = gtk_accessible_get_at_context (rel);
-
-          gtk_at_context_get_name_accumulate (rel_context, names, FALSE);
-        }
-    }
-
-  GtkAccessibleRole role = gtk_at_context_get_accessible_role (self);
-
-  switch ((int) role)
-    {
-    case GTK_ACCESSIBLE_ROLE_RANGE:
-      {
-        int range_attrs[] = {
-          GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT,
-          GTK_ACCESSIBLE_PROPERTY_VALUE_NOW,
-        };
-
-        value = NULL;
-        for (int i = 0; i < G_N_ELEMENTS (range_attrs); i++)
-          {
-            if (gtk_accessible_attribute_set_contains (self->properties, range_attrs[i]))
-              {
-                value = gtk_accessible_attribute_set_get_value (self->properties, range_attrs[i]);
-                break;
-              }
-          }
-
-        if (value != NULL)
-          g_ptr_array_add (names, (char *) gtk_string_accessible_value_get (value));
-      }
-      break;
-
-    default:
-      break;
-    }
-
-  /* If there is no label or labelled-by attribute, hidden elements
-   * have no name
-   */
-  if (gtk_accessible_attribute_set_contains (self->states, GTK_ACCESSIBLE_STATE_HIDDEN))
-    {
-      value = gtk_accessible_attribute_set_get_value (self->states, GTK_ACCESSIBLE_STATE_HIDDEN);
-
-      if (gtk_boolean_accessible_value_get (value))
-        return;
-    }
-
-  /* This fallback is in place only for unlabelled elements */
-  if (names->len != 0)
-    return;
-
-  /* Ignore structural elements, namely: generic containers */
-  if (self->accessible != NULL && !is_structural_role (role))
-    g_ptr_array_add (names, (char *)G_OBJECT_TYPE_NAME (self->accessible));
+  if (str->len > 0)
+    g_string_append (str, " ");
+  g_string_append (str, text);
 }
 
+/* See the WAI-ARIA § 4.3, "Accessible Name and Description Computation",
+ * and https://www.w3.org/TR/accname-1.2/
+ */
+
 static void
-gtk_at_context_get_description_accumulate (GtkATContext *self,
-                                           GPtrArray    *labels,
-                                           gboolean      recurse)
+gtk_at_context_get_text_accumulate (GtkATContext          *self,
+                                    GPtrArray             *nodes,
+                                    GString               *res,
+                                    GtkAccessibleProperty  property,
+                                    GtkAccessibleRelation  relation,
+                                    gboolean               is_ref,
+                                    gboolean               is_child,
+                                    gboolean               check_duplicates)
 {
   GtkAccessibleValue *value = NULL;
 
-  if (gtk_accessible_attribute_set_contains (self->properties, GTK_ACCESSIBLE_PROPERTY_DESCRIPTION))
+  /* Step 2.A */
+  if (!is_ref)
     {
-      value = gtk_accessible_attribute_set_get_value (self->properties, GTK_ACCESSIBLE_PROPERTY_DESCRIPTION);
-
-      g_ptr_array_add (labels, (char *) gtk_string_accessible_value_get (value));
-    }
-
-  if (recurse && gtk_accessible_attribute_set_contains (self->relations, GTK_ACCESSIBLE_RELATION_DESCRIBED_BY))
-    {
-      value = gtk_accessible_attribute_set_get_value (self->relations, GTK_ACCESSIBLE_RELATION_DESCRIBED_BY);
-
-      GList *list = gtk_reference_list_accessible_value_get (value);
-
-      for (GList *l = list; l != NULL; l = l->next)
+      if (gtk_accessible_attribute_set_contains (self->states, GTK_ACCESSIBLE_STATE_HIDDEN))
         {
-          GtkAccessible *rel = GTK_ACCESSIBLE (l->data);
-          GtkATContext *rel_context = gtk_accessible_get_at_context (rel);
+          value = gtk_accessible_attribute_set_get_value (self->states, GTK_ACCESSIBLE_STATE_HIDDEN);
 
-          gtk_at_context_get_description_accumulate (rel_context, labels, FALSE);
+          if (gtk_boolean_accessible_value_get (value))
+            return;
         }
     }
 
-  GtkAccessibleRole role = gtk_at_context_get_accessible_role (self);
-
-  switch ((int) role)
+  if (gtk_accessible_role_supports_name_from_author (self->accessible_role))
     {
-    case GTK_ACCESSIBLE_ROLE_RANGE:
-      {
-        int range_attrs[] = {
-          GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT,
-          GTK_ACCESSIBLE_PROPERTY_VALUE_NOW,
-        };
+      /* Step 2.B */
+      if (!is_ref && gtk_accessible_attribute_set_contains (self->relations, relation))
+        {
+          value = gtk_accessible_attribute_set_get_value (self->relations, relation);
 
-        value = NULL;
-        for (int i = 0; i < G_N_ELEMENTS (range_attrs); i++)
-          {
-            if (gtk_accessible_attribute_set_contains (self->properties, range_attrs[i]))
-              {
-                value = gtk_accessible_attribute_set_get_value (self->properties, range_attrs[i]);
-                break;
-              }
+          GList *list = gtk_reference_list_accessible_value_get (value);
+
+          for (GList *l = list; l != NULL; l = l->next)
+            {
+              GtkAccessible *rel = GTK_ACCESSIBLE (l->data);
+              if (!g_ptr_array_find (nodes, rel, NULL))
+                {
+                  GtkATContext *rel_context = gtk_accessible_get_at_context (rel);
+
+                  g_ptr_array_add (nodes, rel);
+                  gtk_at_context_get_text_accumulate (rel_context, nodes, res, property, relation, TRUE, FALSE, check_duplicates);
+
+                  g_object_unref (rel_context);
+                }
+            }
+
+          return;
+        }
+
+      /* Step 2.C */
+      if (gtk_accessible_attribute_set_contains (self->properties, property))
+        {
+          value = gtk_accessible_attribute_set_get_value (self->properties, property);
+
+          char *str = (char *) gtk_string_accessible_value_get (value);
+          if (str[0] != '\0')
+            {
+              append_with_space (res, gtk_string_accessible_value_get (value));
+              return;
+            }
+        }
+    }
+
+  /* Step 2.E */
+  if ((property == GTK_ACCESSIBLE_PROPERTY_LABEL && is_child) || (relation == GTK_ACCESSIBLE_RELATION_LABELLED_BY && is_ref))
+    {
+      if (self->accessible_role == GTK_ACCESSIBLE_ROLE_TEXT_BOX)
+        {
+          if (GTK_IS_EDITABLE (self->accessible))
+            {
+              const char *text = gtk_editable_get_text (GTK_EDITABLE (self->accessible));
+            if (text && not_just_space (text))
+              append_with_space (res, text);
           }
-
-        if (value != NULL)
-          g_ptr_array_add (labels, (char *) gtk_string_accessible_value_get (value));
-      }
-      break;
-
-    default:
-      break;
-    }
-
-  /* If there is no description or described-by attribute, hidden elements
-   * have no description
-   */
-  if (gtk_accessible_attribute_set_contains (self->states, GTK_ACCESSIBLE_STATE_HIDDEN))
-    {
-      value = gtk_accessible_attribute_set_get_value (self->states, GTK_ACCESSIBLE_STATE_HIDDEN);
-
-      if (gtk_boolean_accessible_value_get (value))
         return;
+      }
+      else if (gtk_accessible_role_is_range_subclass (self->accessible_role))
+        {
+          if (gtk_accessible_attribute_set_contains (self->properties, GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT))
+            {
+              value = gtk_accessible_attribute_set_get_value (self->properties, GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT);
+              append_with_space (res, gtk_string_accessible_value_get (value));
+            }
+          else if (gtk_accessible_attribute_set_contains (self->properties, GTK_ACCESSIBLE_PROPERTY_VALUE_NOW))
+            {
+              value = gtk_accessible_attribute_set_get_value (self->properties, GTK_ACCESSIBLE_PROPERTY_VALUE_NOW);
+              if (res->len > 0)
+                g_string_append (res, " ");
+              g_string_append_printf (res, "%g", gtk_number_accessible_value_get (value));
+            }
+
+          return;
+        }
+      }
+
+  /* Step 2.F */
+  if (gtk_accessible_role_supports_name_from_content (self->accessible_role) || is_ref || is_child)
+    {
+      if (GTK_IS_WIDGET (self->accessible))
+        {
+          GString *s = g_string_new ("");
+
+          for (GtkWidget *child = gtk_widget_get_first_child (GTK_WIDGET (self->accessible));
+               child != NULL;
+               child = gtk_widget_get_next_sibling (child))
+            {
+              GtkAccessible *rel = GTK_ACCESSIBLE (child);
+              GtkATContext *rel_context = gtk_accessible_get_at_context (rel);
+
+              gtk_at_context_get_text_accumulate (rel_context, nodes, s, property, relation, FALSE, TRUE, check_duplicates);
+
+              g_object_unref (rel_context);
+            }
+
+           if (s->len > 0)
+             {
+               append_with_space (res, s->str);
+               g_string_free (s, TRUE);
+               return;
+             }
+
+           g_string_free (s, TRUE);
+        }
     }
+
+  /* Step 2.I */
+  if (GTK_IS_WIDGET (self->accessible))
+    {
+      const char *text = gtk_widget_get_tooltip_text (GTK_WIDGET (self->accessible));
+      if (text && not_just_space (text))
+        {
+          gboolean append = !check_duplicates;
+
+          if (!append)
+            {
+              char *description = gtk_at_context_get_description_internal (self, FALSE);
+              char *name = gtk_at_context_get_name_internal (self, FALSE);
+
+              append =
+                (property == GTK_ACCESSIBLE_PROPERTY_LABEL && strcmp (text, description) != 0) ||
+                (property == GTK_ACCESSIBLE_PROPERTY_DESCRIPTION && strcmp (text, name) != 0);
+
+              g_free (description);
+              g_free (name);
+            }
+
+          if (append)
+            append_with_space (res, text);
+        }
+    }
+}
+
+static char *
+gtk_at_context_get_text (GtkATContext          *self,
+                         GtkAccessibleProperty  property,
+                         GtkAccessibleRelation  relation,
+gboolean              check_duplicates)
+{
+  GtkATContext *parent = NULL;
+
+  g_return_val_if_fail (GTK_IS_AT_CONTEXT (self), NULL);
+
+  /* Step 1 */
+  if (gtk_accessible_role_get_naming (self->accessible_role) == GTK_ACCESSIBLE_NAME_PROHIBITED)
+    return g_strdup ("");
+
+  /* We special case this here since it is a common pattern:
+   * We have a 'wrapper' object, like a GtkDropdown which
+   * contains a toggle button. The dropdown appears in the
+   * ui file and carries all the a11y attributes, but the
+   * focus ends up on the toggle button.
+   */
+  if (gtk_at_context_is_nested_button (self))
+    {
+      parent = get_parent_context (self);
+      self = parent;
+      if (gtk_at_context_is_nested_button (self))
+        {
+          parent = get_parent_context (parent);
+          g_object_unref (self);
+          self = parent;
+        }
+    }
+
+  GPtrArray *nodes = g_ptr_array_new ();
+  GString *res = g_string_new ("");
+
+  /* Step 2 */
+  gtk_at_context_get_text_accumulate (self, nodes, res, property, relation, FALSE, FALSE, check_duplicates);
+
+  g_ptr_array_unref (nodes);
+
+  g_clear_object (&parent);
+
+  return g_string_free (res, FALSE);
+}
+
+static char *
+gtk_at_context_get_name_internal (GtkATContext *self, gboolean check_duplicates)
+{
+  return gtk_at_context_get_text (self, GTK_ACCESSIBLE_PROPERTY_LABEL, GTK_ACCESSIBLE_RELATION_LABELLED_BY, check_duplicates);
 }
 
 /*< private >
@@ -1091,30 +1623,18 @@ gtk_at_context_get_description_accumulate (GtkATContext *self,
 char *
 gtk_at_context_get_name (GtkATContext *self)
 {
-  g_return_val_if_fail (GTK_IS_AT_CONTEXT (self), NULL);
+  /*
+  * We intentionally don't check for duplicates here, as the name
+  * is more important, and we want the tooltip as the name
+  * if everything else fails.
+  */
+  return gtk_at_context_get_name_internal (self, FALSE);
+}
 
-  GPtrArray *names = g_ptr_array_new ();
-
-  gtk_at_context_get_name_accumulate (self, names, TRUE);
-
-  if (names->len == 0)
-    {
-      g_ptr_array_unref (names);
-      return g_strdup ("");
-    }
-
-  GString *res = g_string_new ("");
-  g_string_append (res, g_ptr_array_index (names, 0));
-
-  for (guint i = 1; i < names->len; i++)
-    {
-      g_string_append (res, " ");
-      g_string_append (res, g_ptr_array_index (names, i));
-    }
-
-  g_ptr_array_unref (names);
-
-  return g_string_free (res, FALSE);
+static char *
+gtk_at_context_get_description_internal (GtkATContext *self, gboolean check_duplicates)
+{
+  return gtk_at_context_get_text (self, GTK_ACCESSIBLE_PROPERTY_DESCRIPTION, GTK_ACCESSIBLE_RELATION_DESCRIBED_BY, check_duplicates);
 }
 
 /*< private >
@@ -1130,30 +1650,7 @@ gtk_at_context_get_name (GtkATContext *self)
 char *
 gtk_at_context_get_description (GtkATContext *self)
 {
-  g_return_val_if_fail (GTK_IS_AT_CONTEXT (self), NULL);
-
-  GPtrArray *names = g_ptr_array_new ();
-
-  gtk_at_context_get_description_accumulate (self, names, TRUE);
-
-  if (names->len == 0)
-    {
-      g_ptr_array_unref (names);
-      return g_strdup ("");
-    }
-
-  GString *res = g_string_new ("");
-  g_string_append (res, g_ptr_array_index (names, 0));
-
-  for (guint i = 1; i < names->len; i++)
-    {
-      g_string_append (res, " ");
-      g_string_append (res, g_ptr_array_index (names, i));
-    }
-
-  g_ptr_array_unref (names);
-
-  return g_string_free (res, FALSE);
+  return gtk_at_context_get_description_internal (self, TRUE);
 }
 
 void
@@ -1183,4 +1680,45 @@ gtk_at_context_child_changed (GtkATContext             *self,
     return;
 
   GTK_AT_CONTEXT_GET_CLASS (self)->child_change (self, change, child);
+}
+
+void
+gtk_at_context_announce (GtkATContext                      *self,
+                         const char                        *message,
+                         GtkAccessibleAnnouncementPriority  priority)
+{
+  if (!self->realized)
+    return;
+
+  GTK_AT_CONTEXT_GET_CLASS (self)->announce (self, message, priority);
+}
+
+void
+gtk_at_context_update_caret_position (GtkATContext *self)
+{
+  if (!self->realized)
+    return;
+
+  GTK_AT_CONTEXT_GET_CLASS (self)->update_caret_position (self);
+}
+
+void
+gtk_at_context_update_selection_bound (GtkATContext *self)
+{
+  if (!self->realized)
+    return;
+
+  GTK_AT_CONTEXT_GET_CLASS (self)->update_selection_bound (self);
+}
+
+void
+gtk_at_context_update_text_contents (GtkATContext *self,
+                                     GtkAccessibleTextContentChange change,
+                                     unsigned int start,
+                                     unsigned int end)
+{
+  if (!self->realized)
+    return;
+
+  GTK_AT_CONTEXT_GET_CLASS (self)->update_text_contents (self, change, start, end);
 }

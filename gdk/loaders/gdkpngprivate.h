@@ -15,8 +15,7 @@
  * License along with this library. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef __GDK_PNG_PRIVATE_H__
-#define __GDK_PNG_PRIVATE_H__
+#pragma once
 
 #include "gdktexture.h"
 #include <gio/gio.h>
@@ -24,6 +23,7 @@
 #define PNG_SIGNATURE "\x89PNG"
 
 GdkTexture *gdk_load_png        (GBytes         *bytes,
+                                 GHashTable     *options,
                                  GError        **error);
 
 GBytes     *gdk_save_png        (GdkTexture     *texture);
@@ -40,4 +40,3 @@ gdk_is_png (GBytes *bytes)
          memcmp (data, PNG_SIGNATURE, strlen (PNG_SIGNATURE)) == 0;
 }
 
-#endif

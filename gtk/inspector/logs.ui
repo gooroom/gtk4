@@ -1,7 +1,7 @@
 <interface domain="gtk40">
   <template class="GtkInspectorLogs" parent="GtkWidget">
     <child>
-      <object class="GtkBox">
+      <object class="GtkBox" id="box">
         <property name="margin-start">20</property>
         <property name="margin-end">20</property>
         <property name="margin-top">20</property>
@@ -18,9 +18,7 @@
                 <property name="label">GDK</property>
                 <property name="margin-bottom">10</property>
                 <property name="xalign">0</property>
-                <attributes>
-                  <attribute name="weight" value="bold"></attribute>
-                </attributes>
+                <property name="attributes">0 -1 weight bold</property>
               </object>
             </child>
             <child>
@@ -89,6 +87,18 @@
                 <signal name="toggled" handler="flag_toggled"/>
               </object>
             </child>
+            <child>
+              <object class="GtkCheckButton" id="dmabuf">
+                <property name="label">Dmabuf</property>
+                <signal name="toggled" handler="flag_toggled"/>
+              </object>
+            </child>
+            <child>
+              <object class="GtkCheckButton" id="offload">
+                <property name="label">Offload</property>
+                <signal name="toggled" handler="flag_toggled"/>
+              </object>
+            </child>
           </object>
         </child>
         <child>
@@ -99,9 +109,7 @@
                 <property name="label">GSK</property>
                 <property name="margin-bottom">10</property>
                 <property name="xalign">0</property>
-                <attributes>
-                  <attribute name="weight" value="bold"></attribute>
-                </attributes>
+                <property name="attributes">0 -1 weight bold</property>
               </object>
             </child>
             <child>
@@ -113,12 +121,6 @@
             <child>
               <object class="GtkCheckButton" id="cairo">
                 <property name="label">Cairo</property>
-                <signal name="toggled" handler="flag_toggled"/>
-              </object>
-            </child>
-            <child>
-              <object class="GtkCheckButton" id="opengl_gsk">
-                <property name="label">OpenGL</property>
                 <signal name="toggled" handler="flag_toggled"/>
               </object>
             </child>
@@ -135,14 +137,14 @@
               </object>
             </child>
             <child>
-              <object class="GtkCheckButton" id="surface">
-                <property name="label">Surface</property>
+              <object class="GtkCheckButton" id="cache">
+                <property name="label">Cache</property>
                 <signal name="toggled" handler="flag_toggled"/>
               </object>
             </child>
             <child>
-              <object class="GtkCheckButton" id="glyphcache">
-                <property name="label">Glyph Cache</property>
+              <object class="GtkCheckButton" id="verbose">
+                <property name="label">Verbose</property>
                 <signal name="toggled" handler="flag_toggled"/>
               </object>
             </child>
@@ -156,9 +158,7 @@
                 <property name="label">GTK</property>
                 <property name="margin-bottom">10</property>
                 <property name="xalign">0</property>
-                <attributes>
-                  <attribute name="weight" value="bold"></attribute>
-                </attributes>
+                <property name="attributes">0 -1 weight bold</property>
               </object>
             </child>
             <child>

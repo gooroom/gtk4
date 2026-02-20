@@ -49,7 +49,6 @@
             </child>
             <child>
               <object class="GtkBox">
-                <property name="can_focus">0</property>
                 <property name="valign">center</property>
                 <property name="hexpand">1</property>
                 <property name="vexpand">0</property>
@@ -91,9 +90,8 @@
         </child>
         <child>
           <object class="GtkBox">
-            <property name="halign">center</property>
             <property name="orientation">vertical</property>
-            <property name="can_focus">0</property>
+            <property name="halign">center</property>
             <property name="vexpand">1</property>
             <child>
               <object class="GtkButton">
@@ -281,7 +279,7 @@
                 <property name="label" translatable="1">FB</property>
                 <property name="focusable">1</property>
                 <property name="receives_default">1</property>
-                <property name="valign">baseline</property>
+                <property name="valign">baseline-fill</property>
               </object>
             </child>
             <child>
@@ -299,7 +297,7 @@
                 <property name="label" translatable="1">FEB</property>
                 <property name="focusable">1</property>
                 <property name="receives_default">1</property>
-                <property name="valign">baseline</property>
+                <property name="valign">baseline-fill</property>
               </object>
             </child>
           </object>
@@ -465,7 +463,7 @@
                 <property name="label" translatable="1">FB</property>
                 <property name="focusable">1</property>
                 <property name="receives_default">1</property>
-                <property name="valign">baseline</property>
+                <property name="valign">baseline-fill</property>
                 <property name="vexpand">0</property>
               </object>
             </child>
@@ -483,7 +481,7 @@
                 <property name="label" translatable="1">FEB</property>
                 <property name="focusable">1</property>
                 <property name="receives_default">1</property>
-                <property name="valign">baseline</property>
+                <property name="valign">baseline-fill</property>
                 <property name="vexpand">1</property>
               </object>
             </child>
@@ -650,7 +648,7 @@
                 <property name="label" translatable="1">FB</property>
                 <property name="focusable">1</property>
                 <property name="receives_default">1</property>
-                <property name="valign">baseline</property>
+                <property name="valign">baseline-fill</property>
                 <property name="vexpand">1</property>
               </object>
             </child>
@@ -668,10 +666,81 @@
                 <property name="label" translatable="1">FEB</property>
                 <property name="focusable">1</property>
                 <property name="receives_default">1</property>
-                <property name="valign">baseline</property>
+                <property name="valign">baseline-fill</property>
                 <property name="vexpand">1</property>
               </object>
             </child>
+          </object>
+        </child>
+        <child>
+          <object class="GtkCenterBox">
+            <property name="orientation">vertical</property>
+            <property name="start-widget">
+              <object class="GtkBox">
+                <property name="orientation">vertical</property>
+                <child>
+                  <object class="GtkButton">
+                    <property name="valign">center</property>
+                    <property name="label" translatable="1">start 0</property>
+                    <property name="focusable">1</property>
+                    <property name="receives_default">1</property>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkButton">
+                    <property name="valign">center</property>
+                    <property name="label" translatable="1">start 1</property>
+                    <property name="focusable">1</property>
+                    <property name="receives_default">1</property>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkButton">
+                    <property name="valign">center</property>
+                    <property name="label" translatable="1">start 2</property>
+                    <property name="focusable">1</property>
+                    <property name="receives_default">1</property>
+                  </object>
+                </child>
+              </object>
+            </property>
+            <property name="center-widget">
+              <object class="GtkButton">
+                <property name="valign">center</property>
+                <property name="label" translatable="1">center</property>
+                <property name="focusable">1</property>
+                <property name="receives_default">1</property>
+              </object>
+            </property>
+            <property name="end-widget">
+              <object class="GtkBox">
+                <property name="orientation">vertical</property>
+                <child>
+                  <object class="GtkButton">
+                    <property name="valign">center</property>
+                    <property name="label" translatable="1">end 2</property>
+                    <property name="focusable">1</property>
+                    <property name="receives_default">1</property>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkButton">
+                    <property name="valign">center</property>
+                    <property name="label" translatable="1">end 1</property>
+                    <property name="focusable">1</property>
+                    <property name="receives_default">1</property>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkButton">
+                    <property name="valign">center</property>
+                    <property name="label" translatable="1">end 0</property>
+                    <property name="focusable">1</property>
+                    <property name="receives_default">1</property>
+                  </object>
+                </child>
+              </object>
+            </property>
           </object>
         </child>
       </object>

@@ -26,49 +26,90 @@
 
 #include "gtklabelprivate.h"
 
+#include "gtkaccessibletextprivate.h"
 #include "gtkbuildable.h"
+#include "gtkbuilderprivate.h"
+#include "gtkcsscolorvalueprivate.h"
+#include "gtkdragsourceprivate.h"
+#include "gtkdragicon.h"
 #include "gtkeventcontrollermotion.h"
 #include "gtkeventcontrollerfocus.h"
+#include "gtkfilelauncher.h"
 #include "gtkgesturedrag.h"
 #include "gtkgestureclick.h"
 #include "gtkgesturesingle.h"
-#include <glib/gi18n-lib.h>
+#include "gtkjoinedmenuprivate.h"
 #include "gtkmarshalers.h"
+#include "gtknative.h"
 #include "gtknotebook.h"
-#include "gtkpango.h"
+#include "gtkpangoprivate.h"
+#include "gtkpopovermenu.h"
 #include "gtkprivate.h"
+#include "gtkrenderbackgroundprivate.h"
+#include "gtkrenderborderprivate.h"
+#include "gtkrenderlayoutprivate.h"
 #include "gtkshortcut.h"
 #include "gtkshortcutcontroller.h"
 #include "gtkshortcuttrigger.h"
-#include "gtkshow.h"
 #include "gtksnapshot.h"
-#include "gtkstylecontextprivate.h"
-#include "gtktextutil.h"
+#include "gtktextutilprivate.h"
 #include "gtktooltip.h"
 #include "gtktypebuiltins.h"
+#include "gtkurilauncher.h"
 #include "gtkwidgetprivate.h"
-#include "gtkpopovermenu.h"
-#include "gtknative.h"
-#include "gtkdragsourceprivate.h"
-#include "gtkdragicon.h"
-#include "gtkcsscolorvalueprivate.h"
-#include "gtkjoinedmenuprivate.h"
 
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <glib/gi18n-lib.h>
 
 /**
  * GtkLabel:
  *
- * The `GtkLabel` widget displays a small amount of text.
+ * Displays a small amount of text.
  *
- * As the name implies, most labels are used to label another widget
- * such as a [class@Button].
+ * Most labels are used to label another widget (such as an [class@Entry]).
  *
- * ![An example GtkLabel](label.png)
+ * <picture>
+ *   <source srcset="label-dark.png" media="(prefers-color-scheme: dark)">
+ *   <img alt="An example GtkLabel" src="label.png">
+ * </picture>
  *
- * # CSS nodes
+ * ## Shortcuts and Gestures
+ *
+ * `GtkLabel` supports the following keyboard shortcuts, when the cursor is
+ * visible:
+ *
+ * - <kbd>Shift</kbd>+<kbd>F10</kbd> or <kbd>Menu</kbd> opens the context menu.
+ * - <kbd>Ctrl</kbd>+<kbd>A</kbd> or <kbd>Ctrl</kbd>+<kbd>&sol;</kbd>
+ *   selects all.
+ * - <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> or
+ *   <kbd>Ctrl</kbd>+<kbd>&bsol;</kbd> unselects all.
+ *
+ * Additionally, the following signals have default keybindings:
+ *
+ * - [signal@Gtk.Label::activate-current-link]
+ * - [signal@Gtk.Label::copy-clipboard]
+ * - [signal@Gtk.Label::move-cursor]
+ *
+ * ## Actions
+ *
+ * `GtkLabel` defines a set of built-in actions:
+ *
+ * - `clipboard.copy` copies the text to the clipboard.
+ * - `clipboard.cut` doesn't do anything, since text in labels can't be deleted.
+ * - `clipboard.paste` doesn't do anything, since text in labels can't be
+ *   edited.
+ * - `link.open` opens the link, when activated on a link inside the label.
+ * - `link.copy` copies the link to the clipboard, when activated on a link
+ *   inside the label.
+ * - `menu.popup` opens the context menu.
+ * - `selection.delete` doesn't do anything, since text in labels can't be
+ *   deleted.
+ * - `selection.select-all` selects all of the text, if the label allows
+ *   selection.
+ *
+ * ## CSS nodes
  *
  * ```
  * label
@@ -89,15 +130,16 @@
  * carry the link or visited state depending on whether they have been
  * visited. In this case, label node also gets a .link style class.
  *
- * # GtkLabel as GtkBuildable
+ * ## GtkLabel as GtkBuildable
  *
  * The GtkLabel implementation of the GtkBuildable interface supports a
- * custom <attributes> element, which supports any number of <attribute>
- * elements. The <attribute> element has attributes named “name“, “value“,
+ * custom `<attributes>` element, which supports any number of `<attribute>`
+ * elements. The `<attribute>` element has attributes named “name“, “value“,
  * “start“ and “end“ and allows you to specify [struct@Pango.Attribute]
  * values for this label.
  *
  * An example of a UI definition fragment specifying Pango attributes:
+ *
  * ```xml
  * <object class="GtkLabel">
  *   <attributes>
@@ -113,11 +155,11 @@
  * sense with translatable attributes. Use markup embedded in the translatable
  * content instead.
  *
- * # Accessibility
+ * ## Accessibility
  *
- * `GtkLabel` uses the %GTK_ACCESSIBLE_ROLE_LABEL role.
+ * `GtkLabel` uses the [enum@Gtk.AccessibleRole.label] role.
  *
- * # Mnemonics
+ * ## Mnemonics
  *
  * Labels may contain “mnemonics”. Mnemonics are underlined characters in the
  * label, used for keyboard navigation. Mnemonics are created by providing a
@@ -128,8 +170,9 @@
  * Mnemonics automatically activate any activatable widget the label is
  * inside, such as a [class@Gtk.Button]; if the label is not inside the
  * mnemonic’s target widget, you have to tell the label about the target
- * using [class@Gtk.Label.set_mnemonic_widget]. Here’s a simple example where
- * the label is inside a button:
+ * using [method@Gtk.Label.set_mnemonic_widget].
+ *
+ * Here’s a simple example where the label is inside a button:
  *
  * ```c
  * // Pressing Alt+H will activate this button
@@ -157,11 +200,10 @@
  * gtk_label_set_mnemonic_widget (GTK_LABEL (label), entry);
  * ```
  *
- * # Markup (styled text)
+ * ## Markup (styled text)
  *
- * To make it easy to format text in a label (changing colors,
- * fonts, etc.), label text can be provided in a simple
- * markup format:
+ * To make it easy to format text in a label (changing colors, fonts, etc.),
+ * label text can be provided in a simple markup format:
  *
  * Here’s how to create a label with a small font:
  * ```c
@@ -172,29 +214,29 @@
  * (See the Pango manual for complete documentation] of available
  * tags, [func@Pango.parse_markup])
  *
- * The markup passed to gtk_label_set_markup() must be valid; for example,
- * literal <, > and & characters must be escaped as &lt;, &gt;, and &amp;.
+ * The markup passed to [method@Gtk.Label.set_markup] must be valid XML; for example,
+ * literal `<`, `>` and `&` characters must be escaped as `&lt;`, `&gt;`, and `&amp;`.
  * If you pass text obtained from the user, file, or a network to
  * [method@Gtk.Label.set_markup], you’ll want to escape it with
- * g_markup_escape_text() or g_markup_printf_escaped().
+ * [func@GLib.markup_escape_text] or [func@GLib.markup_printf_escaped].
  *
  * Markup strings are just a convenient way to set the [struct@Pango.AttrList]
  * on a label; [method@Gtk.Label.set_attributes] may be a simpler way to set
  * attributes in some cases. Be careful though; [struct@Pango.AttrList] tends
  * to cause internationalization problems, unless you’re applying attributes
  * to the entire string (i.e. unless you set the range of each attribute
- * to [0, %G_MAXINT)). The reason is that specifying the start_index and
- * end_index for a [struct@Pango.Attribute] requires knowledge of the exact
+ * to [0, `G_MAXINT`)). The reason is that specifying the `start_index` and
+ * `end_index` for a [struct@Pango.Attribute] requires knowledge of the exact
  * string being displayed, so translations will cause problems.
  *
- * # Selectable labels
+ * ## Selectable labels
  *
  * Labels can be made selectable with [method@Gtk.Label.set_selectable].
- * Selectable labels allow the user to copy the label contents to
- * the clipboard. Only labels that contain useful-to-copy information
- * — such as error messages — should be made selectable.
+ * Selectable labels allow the user to copy the label contents to the
+ * clipboard. Only labels that contain useful-to-copy information — such
+ * as error messages — should be made selectable.
  *
- * # Text layout
+ * ## Text layout
  *
  * A label can contain any number of paragraphs, but will have
  * performance problems if it contains more than a small number.
@@ -217,21 +259,21 @@
  * is used as the natural width. Even if max-width-chars specified, wrapping
  * labels will be rewrapped to use all of the available width.
  *
- * # Links
+ * ## Links
  *
  * GTK supports markup for clickable hyperlinks in addition to regular Pango
- * markup. The markup for links is borrowed from HTML, using the `<a>` with
- * “href“, “title“ and “class“ attributes. GTK renders links similar to the
- * way they appear in web browsers, with colored, underlined text. The “title“
- * attribute is displayed as a tooltip on the link. The “class“ attribute is
- * used as style class on the CSS node for the link.
+ * markup. The markup for links is borrowed from HTML, using the `<a>` tag
+ * with “href“, “title“ and “class“ attributes. GTK renders links similar to
+ * the way they appear in web browsers, with colored, underlined text. The
+ * “title“ attribute is displayed as a tooltip on the link. The “class“
+ * attribute is used as style class on the CSS node for the link.
  *
- * An example looks like this:
+ * An example of inline links looks like this:
  *
  * ```c
  * const char *text =
- * "Go to the"
- * "<a href=\"http://www.gtk.org title=\"&lt;i&gt;Our&lt;/i&gt; website\">"
+ * "Go to the "
+ * "<a href=\"https://www.gtk.org\" title=\"&lt;i&gt;Our&lt;/i&gt; website\">"
  * "GTK website</a> for more...";
  * GtkWidget *label = gtk_label_new (NULL);
  * gtk_label_set_markup (GTK_LABEL (label), text);
@@ -312,7 +354,7 @@ struct _GtkLabelClass
  * to ensure that pressing inside a link and releasing outside of it
  * does not activate the link.
  *
- * Links are rendered with the %GTK_STATE_FLAG_LINK/%GTK_STATE_FLAG_VISITED
+ * Links are rendered with the GTK_STATE_FLAG_LINK/GTK_STATE_FLAG_VISITED
  * state flags. When the mouse pointer is over a link, the pointer is changed
  * to indicate the link.
  *
@@ -414,6 +456,7 @@ static void gtk_label_do_popup                   (GtkLabel      *self,
                                                   double         y);
 static void gtk_label_ensure_select_info  (GtkLabel *self);
 static void gtk_label_clear_select_info   (GtkLabel *self);
+static void gtk_label_clear_provider_info (GtkLabel *self);
 static void gtk_label_clear_layout        (GtkLabel *self);
 static void gtk_label_ensure_layout       (GtkLabel *self);
 static void gtk_label_select_region_index (GtkLabel *self,
@@ -424,18 +467,22 @@ static void gtk_label_update_active_link  (GtkWidget *widget,
                                            double     y);
 static void     gtk_label_setup_mnemonic    (GtkLabel          *self);
 
-static void     gtk_label_buildable_interface_init   (GtkBuildableIface  *iface);
 /* For selectable labels: */
 static void gtk_label_move_cursor        (GtkLabel        *self,
                                           GtkMovementStep  step,
                                           int              count,
                                           gboolean         extend_selection);
 
+static void     gtk_label_buildable_interface_init   (GtkBuildableIface  *iface);
 static GtkBuildableIface *buildable_parent_iface = NULL;
+
+static void     gtk_label_accessible_text_init (GtkAccessibleTextInterface *iface);
 
 G_DEFINE_TYPE_WITH_CODE (GtkLabel, gtk_label, GTK_TYPE_WIDGET,
                          G_IMPLEMENT_INTERFACE (GTK_TYPE_BUILDABLE,
-                                                gtk_label_buildable_interface_init))
+                                                gtk_label_buildable_interface_init)
+                         G_IMPLEMENT_INTERFACE (GTK_TYPE_ACCESSIBLE_TEXT,
+                                                gtk_label_accessible_text_init))
 
 static void
 add_move_binding (GtkWidgetClass *widget_class,
@@ -659,7 +706,9 @@ gtk_label_buildable_custom_tag_start (GtkBuildable       *buildable,
     {
       GtkPangoAttributeParserData *parser_data;
 
-      parser_data = g_slice_new0 (GtkPangoAttributeParserData);
+      gtk_buildable_tag_deprecation_warning (buildable, builder, "attributes", "attributes");
+
+      parser_data = g_new0 (GtkPangoAttributeParserData, 1);
       parser_data->builder = g_object_ref (builder);
       parser_data->object = (GObject *) g_object_ref (buildable);
       *parser = pango_parser;
@@ -691,7 +740,7 @@ gtk_label_buildable_custom_finished (GtkBuildable *buildable,
 
       g_object_unref (data->object);
       g_object_unref (data->builder);
-      g_slice_free (GtkPangoAttributeParserData, data);
+      g_free (data);
     }
 }
 
@@ -828,13 +877,24 @@ gtk_label_update_layout_attributes (GtkLabel      *self,
               g_slist_free (attributes);
             }
 
-          link_color = gtk_css_color_value_get_rgba (style->core->color);
-          attr = pango_attr_foreground_new (link_color->red * 65535,
-                                            link_color->green * 65535,
-                                            link_color->blue * 65535);
+          link_color = gtk_css_color_value_get_rgba (style->used->color);
+
+          attr = pango_attr_foreground_new (CLAMP (link_color->red * 65535. + 0.5, 0, 65535),
+                                            CLAMP (link_color->green * 65535. + 0.5, 0, 65535),
+                                            CLAMP (link_color->blue * 65535. + 0.5, 0, 65535));
+
           attr->start_index = link->start;
           attr->end_index = link->end;
           pango_attr_list_insert (attrs, attr);
+
+          if (link_color->alpha < 0.999)
+            {
+              attr = pango_attr_foreground_alpha_new (CLAMP (link_color->alpha * 65535. + 0.5, 0, 65535));
+
+              attr->start_index = link->start;
+              attr->end_index = link->end;
+              pango_attr_list_insert (attrs, attr);
+            }
 
           pango_attr_list_unref (link_attrs);
         }
@@ -965,16 +1025,16 @@ nope:
 /**
  * gtk_label_get_measuring_layout:
  * @self: the label
- * @existing_layout: %NULL or an existing layout already in use.
- * @width: the width to measure with in pango units, or -1 for infinite
+ * @existing_layout: an existing layout already in use
+ * @width: the width to measure with, in Pango units, or -1 for infinite
  *
  * Gets a layout that can be used for measuring sizes.
  *
- * The returned layout will be identical to the label’s layout except for
- * the layout’s width, which will be set to @width. Do not modify the
- * returned layout.
+ * The returned layout will be identical to the label’s layout except
+ * for the layout’s width, which will be set to @width. Do not modify
+ * the returned layout.
  *
- * Returns: a new reference to a pango layout
+ * Returns: a Pango layout
  */
 static PangoLayout *
 gtk_label_get_measuring_layout (GtkLabel    *self,
@@ -1199,7 +1259,7 @@ my_pango_layout_get_width_for_height (PangoLayout *layout,
       else if (text_height > for_height)
         min = mid + 1;
       else
-        max = mid;
+        max = text_width;
     }
 
   return min * PANGO_SCALE;
@@ -1258,20 +1318,14 @@ get_width_for_height (GtkLabel *self,
         }
 
       /* then, do minimum width */
-      if (self->ellipsize != PANGO_ELLIPSIZE_NONE)
-        {
-          g_object_unref (layout);
-          layout = gtk_label_get_measuring_layout (self, NULL, MAX (minimum_default, 0));
-          pango_layout_get_size (layout, minimum_width, NULL);
-          *minimum_width = MAX (*minimum_width, minimum_default);
-        }
-      else if (self->natural_wrap_mode == GTK_NATURAL_WRAP_INHERIT)
+      if (self->natural_wrap_mode == GTK_NATURAL_WRAP_INHERIT && self->ellipsize == PANGO_ELLIPSIZE_NONE)
         {
           *minimum_width = *natural_width;
         }
       else
         {
           pango_layout_set_wrap (layout, self->wrap_mode);
+          pango_layout_set_ellipsize (layout, self->ellipsize);
           *minimum_width = my_pango_layout_get_width_for_height (layout, height, min, *natural_width);
         }
     }
@@ -1308,10 +1362,10 @@ gtk_label_measure (GtkWidget      *widget,
     *natural_baseline = PANGO_PIXELS_CEIL (*natural_baseline);
 }
 
-static void
-get_layout_location (GtkLabel  *self,
-                     int       *xp,
-                     int       *yp)
+void
+gtk_label_get_layout_location (GtkLabel  *self,
+                               float     *xp,
+                               float     *yp)
 {
   GtkWidget *widget = GTK_WIDGET (self);
   const int widget_width = gtk_widget_get_width (widget);
@@ -1319,10 +1373,12 @@ get_layout_location (GtkLabel  *self,
   PangoRectangle logical;
   float xalign;
   int baseline;
-  int x, y;
+  float x, y;
 
   g_assert (xp);
   g_assert (yp);
+
+  gtk_label_ensure_layout (self);
 
   xalign = self->xalign;
 
@@ -1332,7 +1388,7 @@ get_layout_location (GtkLabel  *self,
   pango_layout_get_pixel_extents (self->layout, NULL, &logical);
   x = floor ((xalign * (widget_width - logical.width)) - logical.x);
 
-  baseline = gtk_widget_get_allocated_baseline (widget);
+  baseline = gtk_widget_get_baseline (widget);
   if (baseline != -1)
     {
       int layout_baseline = pango_layout_get_baseline (self->layout) / PANGO_SCALE;
@@ -1378,19 +1434,20 @@ gtk_label_snapshot (GtkWidget   *widget,
 {
   GtkLabel *self = GTK_LABEL (widget);
   GtkLabelSelectionInfo *info;
-  GtkStyleContext *context;
-  int lx, ly;
+  GtkCssStyle *style;
+  float lx, ly;
   int width, height;
+  GtkCssBoxes boxes;
 
   if (!self->text || (*self->text == '\0'))
     return;
 
   gtk_label_ensure_layout (self);
 
-  context = _gtk_widget_get_style_context (widget);
-  get_layout_location (self, &lx, &ly);
+  gtk_label_get_layout_location (self, &lx, &ly);
 
-  gtk_snapshot_render_layout (snapshot, context, lx, ly, self->layout);
+  gtk_css_boxes_init (&boxes, widget);
+  gtk_css_style_snapshot_layout (&boxes, snapshot, lx, ly, self->layout);
 
   info = self->select_info;
   if (!info)
@@ -1409,7 +1466,8 @@ gtk_label_snapshot (GtkWidget   *widget,
       range[0] = MIN (info->selection_anchor, info->selection_end);
       range[1] = MAX (info->selection_anchor, info->selection_end);
 
-      gtk_style_context_save_to_node (context, info->selection_node);
+      style = gtk_css_node_get_style (info->selection_node);
+      gtk_css_boxes_init_border_box (&boxes, style, 0, 0, width, height);
 
       range_clip = gdk_pango_layout_get_clip_region (self->layout, lx, ly, range, 1);
       for (i = 0; i < cairo_region_num_rectangles (range_clip); i++)
@@ -1417,14 +1475,12 @@ gtk_label_snapshot (GtkWidget   *widget,
           cairo_region_get_rectangle (range_clip, i, &clip_rect);
 
           gtk_snapshot_push_clip (snapshot, &GRAPHENE_RECT_FROM_RECT (&clip_rect));
-          gtk_snapshot_render_background (snapshot, context, 0, 0, width, height);
-          gtk_snapshot_render_layout (snapshot, context, lx, ly, self->layout);
+          gtk_css_style_snapshot_background (&boxes, snapshot);
+          gtk_css_style_snapshot_layout (&boxes, snapshot, lx, ly, self->layout);
           gtk_snapshot_pop (snapshot);
         }
 
       cairo_region_destroy (range_clip);
-
-      gtk_style_context_restore (context);
     }
   else
     {
@@ -1443,10 +1499,12 @@ gtk_label_snapshot (GtkWidget   *widget,
           PangoDirection cursor_direction;
 
           cursor_direction = get_cursor_direction (self);
-          gtk_snapshot_render_insertion_cursor (snapshot, context,
-                                                lx, ly,
-                                                self->layout, self->select_info->selection_end,
-                                                cursor_direction);
+          gtk_css_style_snapshot_caret (&boxes, gtk_widget_get_display (widget),
+                                        snapshot,
+                                        lx, ly,
+                                        self->layout,
+                                        self->select_info->selection_end,
+                                        cursor_direction);
         }
 
       focus_link = gtk_label_get_focus_link (self, NULL);
@@ -1457,7 +1515,8 @@ gtk_label_snapshot (GtkWidget   *widget,
           range[0] = active_link->start;
           range[1] = active_link->end;
 
-          gtk_style_context_save_to_node (context, active_link->cssnode);
+          style = gtk_css_node_get_style (active_link->cssnode);
+          gtk_css_boxes_init_border_box (&boxes, style, 0, 0, width, height);
 
           range_clip = gdk_pango_layout_get_clip_region (self->layout, lx, ly, range, 1);
           for (i = 0; i < cairo_region_num_rectangles (range_clip); i++)
@@ -1465,14 +1524,12 @@ gtk_label_snapshot (GtkWidget   *widget,
               cairo_region_get_rectangle (range_clip, i, &clip_rect);
 
               gtk_snapshot_push_clip (snapshot, &GRAPHENE_RECT_FROM_RECT (&clip_rect));
-              gtk_snapshot_render_background (snapshot, context, 0, 0, width, height);
-              gtk_snapshot_render_layout (snapshot, context, lx, ly, self->layout);
+              gtk_css_style_snapshot_background (&boxes, snapshot);
+              gtk_css_style_snapshot_layout (&boxes, snapshot, lx, ly, self->layout);
               gtk_snapshot_pop (snapshot);
             }
 
           cairo_region_destroy (range_clip);
-
-          gtk_style_context_restore (context);
         }
 
       if (focus_link && gtk_widget_has_visible_focus (widget))
@@ -1480,16 +1537,15 @@ gtk_label_snapshot (GtkWidget   *widget,
           range[0] = focus_link->start;
           range[1] = focus_link->end;
 
-          gtk_style_context_save_to_node (context, focus_link->cssnode);
+          style = gtk_css_node_get_style (focus_link->cssnode);
 
           range_clip = gdk_pango_layout_get_clip_region (self->layout, lx, ly, range, 1);
           cairo_region_get_extents (range_clip, &rect);
 
-          gtk_snapshot_render_focus (snapshot, context, rect.x, rect.y, rect.width, rect.height);
+          gtk_css_boxes_init_border_box (&boxes, style, rect.x, rect.y, rect.width, rect.height);
+          gtk_css_style_snapshot_outline (&boxes, snapshot);
 
           cairo_region_destroy (range_clip);
-
-          gtk_style_context_restore (context);
         }
     }
 }
@@ -1511,6 +1567,8 @@ gtk_label_dispose (GObject *object)
   GtkLabel *self = GTK_LABEL (object);
 
   gtk_label_set_mnemonic_widget (self, NULL);
+  gtk_label_clear_select_info (self);
+  gtk_label_clear_provider_info (self);
 
   G_OBJECT_CLASS (gtk_label_parent_class)->dispose (object);
 }
@@ -1549,7 +1607,7 @@ gtk_label_finalize (GObject *object)
   g_clear_pointer (&self->attrs, pango_attr_list_unref);
   g_clear_pointer (&self->markup_attrs, pango_attr_list_unref);
 
-  if (self->select_info)
+  if (self->select_info && self->select_info->provider)
     g_object_unref (self->select_info->provider);
 
   gtk_label_clear_links (self);
@@ -1702,12 +1760,12 @@ get_layout_index (GtkLabel *self,
   const char *cluster;
   const char *cluster_end;
   gboolean inside;
-  int lx, ly;
+  float lx, ly;
 
   *index = 0;
 
   gtk_label_ensure_layout (self);
-  get_layout_location (self, &lx, &ly);
+  gtk_label_get_layout_location (self, &lx, &ly);
 
   /* Translate x/y to layout position */
   x -= lx;
@@ -1786,7 +1844,16 @@ gtk_label_focus (GtkWidget        *widget,
 {
   GtkLabel *self = GTK_LABEL (widget);
   GtkLabelSelectionInfo *info = self->select_info;
+  GtkWidget *focus_child = gtk_widget_get_focus_child (widget);
   GtkLabelLink *focus_link;
+  gboolean focus_in_child = FALSE;
+
+  if (focus_child)
+    {
+      focus_in_child = gtk_widget_child_focus (focus_child, direction);
+      if (focus_in_child)
+        return TRUE;
+    }
 
   if (!gtk_widget_is_focus (widget))
     {
@@ -1967,10 +2034,13 @@ gtk_label_activate_link_open (GtkWidget  *widget,
                               GVariant   *parameter)
 {
   GtkLabel *self = GTK_LABEL (widget);
-  GtkLabelLink *link = self->select_info->context_link;
+  if (self->select_info)
+    {
+      GtkLabelLink *link = self->select_info->context_link;
 
-  if (link)
-    emit_activate_link (self, link);
+      if (link)
+        emit_activate_link (self, link);
+    }
 }
 
 static void
@@ -1979,17 +2049,18 @@ gtk_label_activate_link_copy (GtkWidget  *widget,
                               GVariant   *parameter)
 {
   GtkLabel *self = GTK_LABEL (widget);
-  GtkLabelLink *link = self->select_info->context_link;
-
-  if (link)
+  if (self->select_info)
     {
-      GdkClipboard *clipboard;
+      GtkLabelLink *link = self->select_info->context_link;
 
-      clipboard = gtk_widget_get_clipboard (widget);
-      gdk_clipboard_set_text (clipboard, link->uri);
+      if (link)
+        {
+          GdkClipboard *clipboard;
+
+          clipboard = gtk_widget_get_clipboard (widget);
+          gdk_clipboard_set_text (clipboard, link->uri);
+        }
     }
-  else
-    g_print ("no link ?!\n");
 }
 
 static void
@@ -2000,10 +2071,11 @@ gtk_label_activate_clipboard_copy (GtkWidget  *widget,
   g_signal_emit_by_name (widget, "copy-clipboard");
 }
 
-static void
+static gboolean
 gtk_label_select_all (GtkLabel *self)
 {
   gtk_label_select_region_index (self, 0, strlen (self->text));
+  return gtk_label_get_selectable (self);
 }
 
 static void
@@ -2094,17 +2166,59 @@ gtk_label_unroot (GtkWidget *widget)
   GTK_WIDGET_CLASS (gtk_label_parent_class)->unroot (widget);
 }
 
+static void
+launch_done (GObject      *source,
+             GAsyncResult *result,
+             gpointer      data)
+{
+  GError *error = NULL;
+  gboolean success;
+
+  if (GTK_IS_FILE_LAUNCHER (source))
+    success = gtk_file_launcher_launch_finish (GTK_FILE_LAUNCHER (source), result, &error);
+  else if (GTK_IS_URI_LAUNCHER (source))
+    success = gtk_uri_launcher_launch_finish (GTK_URI_LAUNCHER (source), result, &error);
+  else
+    g_assert_not_reached ();
+
+  if (!success)
+    {
+      g_warning ("Failed to launch handler: %s", error->message);
+      g_error_free (error);
+    }
+}
+
 static gboolean
 gtk_label_activate_link (GtkLabel    *self,
                          const char *uri)
 {
   GtkWidget *widget = GTK_WIDGET (self);
   GtkWidget *toplevel = GTK_WIDGET (gtk_widget_get_root (widget));
+  const char *uri_scheme;
 
   if (!GTK_IS_WINDOW (toplevel))
     return FALSE;
 
-  gtk_show_uri (GTK_WINDOW (toplevel), uri, GDK_CURRENT_TIME);
+  uri_scheme = g_uri_peek_scheme (uri);
+  if (g_strcmp0 (uri_scheme, "file") == 0)
+    {
+      GFile *file;
+      GtkFileLauncher *launcher;
+
+      file = g_file_new_for_uri (uri);
+      launcher = gtk_file_launcher_new (file);
+      gtk_file_launcher_launch (launcher, GTK_WINDOW (toplevel), NULL, launch_done, NULL);
+      g_object_unref (launcher);
+      g_object_unref (file);
+    }
+  else
+    {
+      GtkUriLauncher *launcher;
+
+      launcher = gtk_uri_launcher_new (uri);
+      gtk_uri_launcher_launch (launcher, GTK_WINDOW (toplevel), NULL, launch_done, NULL);
+      g_object_unref (launcher);
+    }
 
   return TRUE;
 }
@@ -2165,6 +2279,13 @@ gtk_label_copy_clipboard (GtkLabel *self)
 }
 
 static void
+gtk_label_direction_changed (GtkWidget        *widget,
+                             GtkTextDirection  previous_direction)
+{
+  gtk_label_clear_layout (GTK_LABEL (widget));
+}
+
+static void
 gtk_label_class_init (GtkLabelClass *class)
 {
   GObjectClass *gobject_class = G_OBJECT_CLASS (class);
@@ -2188,6 +2309,7 @@ gtk_label_class_init (GtkLabelClass *class)
   widget_class->focus = gtk_label_focus;
   widget_class->get_request_mode = gtk_label_get_request_mode;
   widget_class->measure = gtk_label_measure;
+  widget_class->direction_changed = gtk_label_direction_changed;
 
   class->move_cursor = gtk_label_move_cursor;
   class->copy_clipboard = gtk_label_copy_clipboard;
@@ -2195,28 +2317,30 @@ gtk_label_class_init (GtkLabelClass *class)
 
   /**
    * GtkLabel::move-cursor:
-   * @entry: the object which received the signal
+   * @entry: the label which emitted the signal
    * @step: the granularity of the move, as a `GtkMovementStep`
    * @count: the number of @step units to move
-   * @extend_selection: %TRUE if the move should extend the selection
+   * @extend_selection: true if the move should extend the selection
    *
    * Gets emitted when the user initiates a cursor movement.
    *
-   * The ::move-cursor signal is a [keybinding signal](class.SignalAction.html).
+   * The `::move-cursor` signal is a [keybinding signal](class.SignalAction.html).
    * If the cursor is not visible in @entry, this signal causes the viewport to
    * be moved instead.
    *
    * Applications should not connect to it, but may emit it with
-   * g_signal_emit_by_name() if they need to control the cursor
-   * programmatically.
+   * [func@GObject.signal_emit_by_name] if they need to control
+   * the cursor programmatically.
    *
-   * The default bindings for this signal come in two variants,
-   * the variant with the Shift modifier extends the selection,
-   * the variant without the Shift modifier does not.
+   * The default bindings for this signal come in two variants, the
+   * variant with the <kbd>Shift</kbd> modifier extends the selection,
+   * the variant without the <kbd>Shift</kbd> modifier does not.
    * There are too many key combinations to list them all here.
-   * - Arrow keys move by individual characters/lines
-   * - Ctrl-arrow key combinations move by words/paragraphs
-   * - Home/End keys move to the ends of the buffer
+   *
+   * - <kbd>←</kbd>, <kbd>→</kbd>, <kbd>↑</kbd>, <kbd>↓</kbd>
+   *   move by individual characters/lines
+   * - <kbd>Ctrl</kbd>+<kbd>←</kbd>, etc. move by words/paragraphs
+   * - <kbd>Home</kbd> and <kbd>End</kbd> move to the ends of the buffer
    */
   signals[MOVE_CURSOR] =
     g_signal_new (I_("move-cursor"),
@@ -2229,16 +2353,19 @@ gtk_label_class_init (GtkLabelClass *class)
                   GTK_TYPE_MOVEMENT_STEP,
                   G_TYPE_INT,
                   G_TYPE_BOOLEAN);
+  g_signal_set_va_marshaller (signals[MOVE_CURSOR],
+                              G_OBJECT_CLASS_TYPE (gobject_class),
+                              _gtk_marshal_VOID__ENUM_INT_BOOLEANv);
 
    /**
    * GtkLabel::copy-clipboard:
-   * @self: the object which received the signal
+   * @self: the label which emitted the signal
    *
-   * Gets emitted to copy the slection to the clipboard.
+   * Gets emitted to copy the selection to the clipboard.
    *
-   * The ::copy-clipboard signal is a [keybinding signal](class.SignalAction.html).
+   * The `::copy-clipboard` signal is a [keybinding signal](class.SignalAction.html).
    *
-   * The default binding for this signal is Ctrl-c.
+   * The default binding for this signal is <kbd>Ctrl</kbd>+<kbd>c</kbd>.
    */
   signals[COPY_CLIPBOARD] =
     g_signal_new (I_("copy-clipboard"),
@@ -2249,63 +2376,66 @@ gtk_label_class_init (GtkLabelClass *class)
                   NULL,
                   G_TYPE_NONE, 0);
 
-    /**
-     * GtkLabel::activate-current-link:
-     * @self: The label on which the signal was emitted
-     *
-     * Gets emitted when the user activates a link in the label.
-     *
-     * The ::activate-current-link is a [keybinding signal](class.SignalAction.html).
-     *
-     * Applications may also emit the signal with g_signal_emit_by_name()
-     * if they need to control activation of URIs programmatically.
-     *
-     * The default bindings for this signal are all forms of the Enter key.
-     */
-    signals[ACTIVATE_CURRENT_LINK] =
-      g_signal_new_class_handler (I_("activate-current-link"),
-                                  G_TYPE_FROM_CLASS (gobject_class),
-                                  G_SIGNAL_RUN_LAST | G_SIGNAL_ACTION,
-                                  G_CALLBACK (gtk_label_activate_current_link),
-                                  NULL, NULL,
-                                  NULL,
-                                  G_TYPE_NONE, 0);
-
-    /**
-     * GtkLabel::activate-link:
-     * @self: The label on which the signal was emitted
-     * @uri: the URI that is activated
-     *
-     * Gets emitted to activate a URI.
-     *
-     * Applications may connect to it to override the default behaviour,
-     * which is to call gtk_show_uri().
-     *
-     * Returns: %TRUE if the link has been activated
-     */
-    signals[ACTIVATE_LINK] =
-      g_signal_new (I_("activate-link"),
-                    G_TYPE_FROM_CLASS (gobject_class),
-                    G_SIGNAL_RUN_LAST,
-                    G_STRUCT_OFFSET (GtkLabelClass, activate_link),
-                    _gtk_boolean_handled_accumulator, NULL,
-                    _gtk_marshal_BOOLEAN__STRING,
-                    G_TYPE_BOOLEAN, 1, G_TYPE_STRING);
+  /**
+   * GtkLabel::activate-current-link:
+   * @self: the label which emitted the signal
+   *
+   * Gets emitted when the user activates a link in the label.
+   *
+   * The `::activate-current-link` is a [keybinding signal](class.SignalAction.html).
+   *
+   * Applications may also emit the signal with g_signal_emit_by_name()
+   * if they need to control activation of URIs programmatically.
+   *
+   * The default bindings for this signal are all forms of the <kbd>Enter</kbd> key.
+   */
+  signals[ACTIVATE_CURRENT_LINK] =
+    g_signal_new_class_handler (I_("activate-current-link"),
+                                G_TYPE_FROM_CLASS (gobject_class),
+                                G_SIGNAL_RUN_LAST | G_SIGNAL_ACTION,
+                                G_CALLBACK (gtk_label_activate_current_link),
+                                NULL, NULL,
+                                NULL,
+                                G_TYPE_NONE, 0);
 
   /**
-   * GtkLabel:label: (attributes org.gtk.Property.get=gtk_label_get_label org.gtk.Property.set=gtk_label_set_label)
+   * GtkLabel::activate-link:
+   * @self: the label which emitted the signal
+   * @uri: the URI that is activated
+   *
+   * Gets emitted to activate a URI.
+   *
+   * Applications may connect to it to override the default behaviour,
+   * which is to call [method@Gtk.FileLauncher.launch].
+   *
+   * Returns: true if the link has been activated
+   */
+  signals[ACTIVATE_LINK] =
+    g_signal_new (I_("activate-link"),
+                  G_TYPE_FROM_CLASS (gobject_class),
+                  G_SIGNAL_RUN_LAST,
+                  G_STRUCT_OFFSET (GtkLabelClass, activate_link),
+                  _gtk_boolean_handled_accumulator, NULL,
+                  _gtk_marshal_BOOLEAN__STRING,
+                  G_TYPE_BOOLEAN, 1, G_TYPE_STRING);
+  g_signal_set_va_marshaller (signals[ACTIVATE_LINK],
+                              G_TYPE_FROM_CLASS (gobject_class),
+                              _gtk_marshal_BOOLEAN__STRINGv);
+
+  /**
+   * GtkLabel:label:
    *
    * The contents of the label.
    *
    * If the string contains Pango markup (see [func@Pango.parse_markup]),
    * you will have to set the [property@Gtk.Label:use-markup] property to
-   * %TRUE in order for the label to display the markup attributes. See also
+   * true in order for the label to display the markup attributes. See also
    * [method@Gtk.Label.set_markup] for a convenience function that sets both
    * this property and the [property@Gtk.Label:use-markup] property at the
    * same time.
    *
    * If the string contains underlines acting as mnemonics, you will have to
-   * set the [property@Gtk.Label:use-underline] property to %TRUE in order
+   * set the [property@Gtk.Label:use-underline] property to true in order
    * for the label to display them.
    */
   label_props[PROP_LABEL] =
@@ -2314,7 +2444,7 @@ gtk_label_class_init (GtkLabelClass *class)
                            GTK_PARAM_READWRITE);
 
   /**
-   * GtkLabel:attributes: (attributes org.gtk.Property.get=gtk_label_get_attributes org.gtk.Property.set=gtk_label_set_attributes)
+   * GtkLabel:attributes:
    *
    * A list of style attributes to apply to the text of the label.
    */
@@ -2324,9 +2454,9 @@ gtk_label_class_init (GtkLabelClass *class)
                           GTK_PARAM_READWRITE);
 
   /**
-   * GtkLabel:use-markup: (attributes org.gtk.Property.get=gtk_label_get_use_markup org.gtk.Property.set=gtk_label_set_use_markup)
+   * GtkLabel:use-markup:
    *
-   * %TRUE if the text of the label includes Pango markup.
+   * True if the text of the label includes Pango markup.
    *
    * See [func@Pango.parse_markup].
    */
@@ -2336,9 +2466,10 @@ gtk_label_class_init (GtkLabelClass *class)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkLabel:use-underline: (attributes org.gtk.Property.get=gtk_label_get_use_underline org.gtk.Property.set=gtk_label_set_use_underline)
+   * GtkLabel:use-underline:
    *
-   * %TRUE if the text of the label indicates a mnemonic with _.
+   * True if the text of the label indicates a mnemonic with an `_`
+   * before the mnemonic character.
    */
   label_props[PROP_USE_UNDERLINE] =
       g_param_spec_boolean ("use-underline", NULL, NULL,
@@ -2346,7 +2477,7 @@ gtk_label_class_init (GtkLabelClass *class)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkLabel:justify: (attributes org.gtk.Property.get=gtk_label_get_justify org.gtk.Property.set=gtk_label_set_justify)
+   * GtkLabel:justify:
    *
    * The alignment of the lines in the text of the label, relative to each other.
    *
@@ -2360,7 +2491,7 @@ gtk_label_class_init (GtkLabelClass *class)
                          GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkLabel:xalign: (attributes org.gtk.Property.get=gtk_label_get_xalign org.gtk.Property.set=gtk_label_set_xalign)
+   * GtkLabel:xalign:
    *
    * The horizontal alignment of the label text inside its size allocation.
    *
@@ -2374,7 +2505,7 @@ gtk_label_class_init (GtkLabelClass *class)
                           GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkLabel:yalign: (attributes org.gtk.Property.get=gtk_label_get_yalign org.gtk.Property.set=gtk_label_set_yalign)
+   * GtkLabel:yalign:
    *
    * The vertical alignment of the label text inside its size allocation.
    *
@@ -2388,9 +2519,9 @@ gtk_label_class_init (GtkLabelClass *class)
                           GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkLabel:wrap: (attributes org.gtk.Property.get=gtk_label_get_wrap org.gtk.Property.set=gtk_label_set_wrap)
+   * GtkLabel:wrap:
    *
-   * %TRUE if the label text will wrap if it gets too wide.
+   * True if the label text will wrap if it gets too wide.
    */
   label_props[PROP_WRAP] =
       g_param_spec_boolean ("wrap", NULL, NULL,
@@ -2398,12 +2529,12 @@ gtk_label_class_init (GtkLabelClass *class)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkLabel:wrap-mode: (attributes org.gtk.Property.get=gtk_label_get_wrap_mode org.gtk.Property.set=gtk_label_set_wrap_mode)
+   * GtkLabel:wrap-mode:
    *
    * Controls how the line wrapping is done.
    *
    * This only affects the formatting if line wrapping is on (see the
-   * [property@Gtk.Label:wrap] property). The default is %PANGO_WRAP_WORD,
+   * [property@Gtk.Label:wrap] property). The default is [enum@Pango.WrapMode.word],
    * which means wrap on word boundaries.
    *
    * For sizing behavior, also consider the [property@Gtk.Label:natural-wrap-mode]
@@ -2416,15 +2547,15 @@ gtk_label_class_init (GtkLabelClass *class)
                          GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkLabel:natural-wrap-mode: (attributes org.gtk.Property.get=gtk_label_get_natural_wrap_mode org.gtk.Property.set=gtk_label_set_natural_wrap_mode)
+   * GtkLabel:natural-wrap-mode:
    *
    * Select the line wrapping for the natural size request.
    *
-   * This only affects the natural size requested. For the actual wrapping used,
-   * see the [property@Gtk.Label:wrap-mode] property.
+   * This only affects the natural size requested. For the actual wrapping
+   * used, see the [property@Gtk.Label:wrap-mode] property.
    *
-   * The default is %GTK_NATURAL_WRAP_INHERIT, which inherits the behavior of the
-   * [property@Gtk.Label:wrap-mode] property.
+   * The default is [enum@Gtk.NaturalWrapMode.inherit], which inherits
+   * the behavior of the [property@Gtk.Label:wrap-mode] property.
    *
    * Since: 4.6
    */
@@ -2435,7 +2566,7 @@ gtk_label_class_init (GtkLabelClass *class)
                          GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkLabel:selectable: (attributes org.gtk.Property.get=gtk_label_get_selectable og.gtk.Property.set=gtk_label_set_selectable)
+   * GtkLabel:selectable:
    *
    * Whether the label text can be selected with the mouse.
    */
@@ -2445,7 +2576,7 @@ gtk_label_class_init (GtkLabelClass *class)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkLabel:mnemonic-keyval: (attributes org.gtk.Property.get=gtk_label_get_mnemonic_keyval)
+   * GtkLabel:mnemonic-keyval:
    *
    * The mnemonic accelerator key for the label.
    */
@@ -2456,26 +2587,27 @@ gtk_label_class_init (GtkLabelClass *class)
                          GTK_PARAM_READABLE);
 
   /**
-   * GtkLabel:mnemonic-widget: (attributes org.gtk.Property.get=gtk_label_get_mnemonic_widget org.gtk.Property.set=gtk_label_set_mnemonic_widget)
+   * GtkLabel:mnemonic-widget:
    *
    * The widget to be activated when the labels mnemonic key is pressed.
    */
   label_props[PROP_MNEMONIC_WIDGET] =
       g_param_spec_object ("mnemonic-widget", NULL, NULL,
                            GTK_TYPE_WIDGET,
-                           GTK_PARAM_READWRITE);
+                           GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkLabel:ellipsize: (attributes org.gtk.Property.get=gtk_label_get_ellipsize org.gtk.Property.set=gtk_label_set_ellipsize)
+   * GtkLabel:ellipsize:
    *
    * The preferred place to ellipsize the string, if the label does
    * not have enough room to display the entire string.
    *
    * Note that setting this property to a value other than
-   * %PANGO_ELLIPSIZE_NONE has the side-effect that the label requests
+   * [enum.Pango.EllipsizeMode.none] has the side-effect that the label requests
    * only enough space to display the ellipsis "...". In particular, this
    * means that ellipsizing labels do not work well in notebook tabs, unless
-   * the [property@Gtk.NotebookPage:tab-expand] child property is set to %TRUE.
+   * the [property@Gtk.NotebookPage:tab-expand] child property is set to true.
+   *
    * Other ways to set a label's width are [method@Gtk.Widget.set_size_request]
    * and [method@Gtk.Label.set_width_chars].
    */
@@ -2486,14 +2618,14 @@ gtk_label_class_init (GtkLabelClass *class)
                          GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkLabel:width-chars: (attributes org.gtk.Property.get=gtk_label_get_width_chars org.gtk.Property.set=gtk_label_set_width_chars)
+   * GtkLabel:width-chars:
    *
    * The desired width of the label, in characters.
    *
    * If this property is set to -1, the width will be calculated automatically.
    *
-   * See the section on [text layout](class.Label.html#text-layout) for details of how
-   * [property@Gtk.Label:width-chars] and [property@Gtk.Label:max-width-chars]
+   * See the section on [text layout](class.Label.html#text-layout) for details
+   * of how [property@Gtk.Label:width-chars] and [property@Gtk.Label:max-width-chars]
    * determine the width of ellipsized and wrapped labels.
    */
   label_props[PROP_WIDTH_CHARS] =
@@ -2503,7 +2635,7 @@ gtk_label_class_init (GtkLabelClass *class)
                         GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkLabel:single-line-mode: (attributes org.gtk.Property.get=gtk_label_get_single_line_mode org.gtk.Property.set=gtk_label_set_single_line_mode)
+   * GtkLabel:single-line-mode:
    *
    * Whether the label is in single line mode.
    *
@@ -2518,14 +2650,14 @@ gtk_label_class_init (GtkLabelClass *class)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkLabel:max-width-chars: (attributes org.gtk.Property.get=gtk_label_set_max_width_chars org.gtk.Property.set=gtk_label_set_max_width_chars)
+   * GtkLabel:max-width-chars:
    *
    * The desired maximum width of the label, in characters.
    *
    * If this property is set to -1, the width will be calculated automatically.
    *
-   * See the section on [text layout](class.Label.html#text-layout) for details of how
-   * [property@Gtk.Label:width-chars] and [property@Gtk.Label:max-width-chars]
+   * See the section on [text layout](class.Label.html#text-layout) for details
+   * of how [property@Gtk.Label:width-chars] and [property@Gtk.Label:max-width-chars]
    * determine the width of ellipsized and wrapped labels.
    */
   label_props[PROP_MAX_WIDTH_CHARS] =
@@ -2535,12 +2667,22 @@ gtk_label_class_init (GtkLabelClass *class)
                         GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkLabel:lines: (attributes org.gtk.Property.get=gtk_label_get_lines org.gtk.Property.set=gtk_label_set_lines)
+   * GtkLabel:lines:
    *
    * The number of lines to which an ellipsized, wrapping label
-   * should be limited.
+   * should display before it gets ellipsized. This both prevents the label
+   * from ellipsizing before this many lines are displayed, and limits the
+   * height request of the label to this many lines.
+   *
+   * ::: warning
+   *     Setting this property has unintuitive and unfortunate consequences
+   *     for the minimum _width_ of the label. Specifically, if the height
+   *     of the label is such that it fits a smaller number of lines than
+   *     the value of this property, the label can not be ellipsized at all,
+   *     which means it must be wide enough to fit all the text fully.
    *
    * This property has no effect if the label is not wrapping or ellipsized.
+   *
    * Set this property to -1 if you don't want to limit the number of lines.
    */
   label_props[PROP_LINES] =
@@ -2550,7 +2692,7 @@ gtk_label_class_init (GtkLabelClass *class)
                         GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkLabel:extra-menu: (attributes org.gtk.Property.get=gtk_label_get_extra_menu org.gtk.Property.set=gtk_label_set_extra_menu)
+   * GtkLabel:extra-menu:
    *
    * A menu model whose contents will be appended to the context menu.
    */
@@ -2560,7 +2702,7 @@ gtk_label_class_init (GtkLabelClass *class)
                           GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkLabel:tabs: (attributes org.gtk.Property.get=gtk_label_get_tabs org.gtk.Property.set=gtk_label_set_tabs)
+   * GtkLabel:tabs:
    *
    * Custom tabs for this label.
    *
@@ -2625,6 +2767,12 @@ gtk_label_class_init (GtkLabelClass *class)
                     GTK_MOVEMENT_WORDS, -1);
 
   /* select all */
+#ifdef __APPLE__
+  gtk_widget_class_add_binding (widget_class,
+                                GDK_KEY_a, GDK_META_MASK,
+                                (GtkShortcutFunc) gtk_label_select_all,
+                                NULL);
+#else
   gtk_widget_class_add_binding (widget_class,
                                 GDK_KEY_a, GDK_CONTROL_MASK,
                                 (GtkShortcutFunc) gtk_label_select_all,
@@ -2633,8 +2781,15 @@ gtk_label_class_init (GtkLabelClass *class)
                                 GDK_KEY_slash, GDK_CONTROL_MASK,
                                 (GtkShortcutFunc) gtk_label_select_all,
                                 NULL);
+#endif
 
   /* unselect all */
+#ifdef __APPLE__
+  gtk_widget_class_add_binding_signal (widget_class,
+                                       GDK_KEY_a, GDK_SHIFT_MASK | GDK_META_MASK,
+                                       "move-cursor",
+                                       "(iib)", GTK_MOVEMENT_PARAGRAPH_ENDS, 0, FALSE);
+#else
   gtk_widget_class_add_binding_signal (widget_class,
                                        GDK_KEY_a, GDK_SHIFT_MASK | GDK_CONTROL_MASK,
                                        "move-cursor",
@@ -2644,6 +2799,7 @@ gtk_label_class_init (GtkLabelClass *class)
                                        GDK_KEY_backslash, GDK_CONTROL_MASK,
                                        "move-cursor",
                                        "(iib)", GTK_MOVEMENT_PARAGRAPH_ENDS, 0, FALSE);
+#endif
 
   add_move_binding (widget_class, GDK_KEY_f, GDK_ALT_MASK,
                     GTK_MOVEMENT_WORDS, 1);
@@ -2675,11 +2831,56 @@ gtk_label_class_init (GtkLabelClass *class)
   add_move_binding (widget_class, GDK_KEY_KP_End, GDK_CONTROL_MASK,
                     GTK_MOVEMENT_BUFFER_ENDS, 1);
 
+#ifdef __APPLE__
+  add_move_binding (widget_class, GDK_KEY_Right, GDK_ALT_MASK,
+                    GTK_MOVEMENT_WORDS, 1);
+
+  add_move_binding (widget_class, GDK_KEY_Left, GDK_ALT_MASK,
+                    GTK_MOVEMENT_WORDS, -1);
+
+  add_move_binding (widget_class, GDK_KEY_KP_Right, GDK_ALT_MASK,
+                    GTK_MOVEMENT_WORDS, 1);
+
+  add_move_binding (widget_class, GDK_KEY_KP_Left, GDK_ALT_MASK,
+                    GTK_MOVEMENT_WORDS, -1);
+
+  add_move_binding (widget_class, GDK_KEY_Right, GDK_META_MASK,
+                    GTK_MOVEMENT_DISPLAY_LINE_ENDS, 1);
+
+  add_move_binding (widget_class, GDK_KEY_Left, GDK_META_MASK,
+                    GTK_MOVEMENT_DISPLAY_LINE_ENDS, -1);
+
+  add_move_binding (widget_class, GDK_KEY_KP_Right, GDK_META_MASK,
+                    GTK_MOVEMENT_DISPLAY_LINE_ENDS, 1);
+
+  add_move_binding (widget_class, GDK_KEY_KP_Left, GDK_META_MASK,
+                    GTK_MOVEMENT_DISPLAY_LINE_ENDS, -1);
+
+  add_move_binding (widget_class, GDK_KEY_Up, GDK_META_MASK,
+                    GTK_MOVEMENT_BUFFER_ENDS, -1);
+
+  add_move_binding (widget_class, GDK_KEY_Down, GDK_META_MASK,
+                    GTK_MOVEMENT_BUFFER_ENDS, 1);
+
+  add_move_binding (widget_class, GDK_KEY_KP_Up, GDK_META_MASK,
+                    GTK_MOVEMENT_BUFFER_ENDS, -1);
+
+  add_move_binding (widget_class, GDK_KEY_KP_Down, GDK_META_MASK,
+                    GTK_MOVEMENT_BUFFER_ENDS, 1);
+#endif
+
   /* copy */
+#ifdef __APPLE__
+  gtk_widget_class_add_binding_signal (widget_class,
+                                       GDK_KEY_c, GDK_META_MASK,
+                                       "copy-clipboard",
+                                       NULL);
+#else
   gtk_widget_class_add_binding_signal (widget_class,
                                        GDK_KEY_c, GDK_CONTROL_MASK,
                                        "copy-clipboard",
                                        NULL);
+#endif
 
   gtk_widget_class_add_binding_signal (widget_class,
                                        GDK_KEY_Return, 0,
@@ -2759,13 +2960,13 @@ gtk_label_class_init (GtkLabelClass *class)
 
 /**
  * gtk_label_new:
- * @str: (nullable): The text of the label
+ * @str: (nullable): the text of the label
  *
  * Creates a new label with the given text inside it.
  *
- * You can pass %NULL to get an empty label widget.
+ * You can pass `NULL` to get an empty label widget.
  *
- * Returns: the new `GtkLabel`
+ * Returns: the new label
  **/
 GtkWidget*
 gtk_label_new (const char *str)
@@ -2782,10 +2983,10 @@ gtk_label_new (const char *str)
 
 /**
  * gtk_label_new_with_mnemonic:
- * @str: (nullable): The text of the label, with an underscore in front of the
+ * @str: (nullable): the text of the label, with an underscore in front of the
  *   mnemonic character
  *
- * Creates a new `GtkLabel`, containing the text in @str.
+ * Creates a new label with the given text inside it, and a mnemonic.
  *
  * If characters in @str are preceded by an underscore, they are
  * underlined. If you need a literal underscore character in a label, use
@@ -2795,12 +2996,12 @@ gtk_label_new (const char *str)
  * [method@Gtk.Label.set_mnemonic_widget].
  *
  * If [method@Gtk.Label.set_mnemonic_widget] is not called, then the first
- * activatable ancestor of the `GtkLabel` will be chosen as the mnemonic
+ * activatable ancestor of the label will be chosen as the mnemonic
  * widget. For instance, if the label is inside a button or menu item,
  * the button or menu item will automatically become the mnemonic widget
  * and be activated by the mnemonic.
  *
- * Returns: the new `GtkLabel`
+ * Returns: the new label
  **/
 GtkWidget*
 gtk_label_new_with_mnemonic (const char *str)
@@ -2899,7 +3100,11 @@ gtk_label_setup_mnemonic (GtkLabel *self)
 
   /* always set up this widgets initial value */
   g_object_get (native, "mnemonics-visible", &mnemonics_visible, NULL);
-  self->mnemonics_visible = mnemonics_visible;
+  if (self->mnemonics_visible != mnemonics_visible)
+    {
+      self->mnemonics_visible = mnemonics_visible;
+      gtk_label_recalculate (self);
+    }
 
   connected = GPOINTER_TO_INT (g_object_get_qdata (G_OBJECT (native),
                                                    quark_mnemonics_visible_connected));
@@ -2927,9 +3132,9 @@ label_mnemonic_widget_weak_notify (gpointer      data,
 }
 
 /**
- * gtk_label_set_mnemonic_widget: (attributes org.gtk.Method.set_property=mnemonic-widget)
- * @self: a `GtkLabel`
- * @widget: (nullable): the target `GtkWidget`, or %NULL to unset
+ * gtk_label_set_mnemonic_widget:
+ * @self: a label
+ * @widget: (nullable): the target widget
  *
  * Associate the label with its mnemonic target.
  *
@@ -2937,26 +3142,27 @@ label_mnemonic_widget_weak_notify (gpointer      data,
  * i.e. [method@Gtk.Label.set_markup_with_mnemonic],
  * [method@Gtk.Label.set_text_with_mnemonic],
  * [ctor@Gtk.Label.new_with_mnemonic]
- * or the [property@Gtk.Label:use_underline] property) the label can be
- * associated with a widget that is the target of the mnemonic. When the
- * label is inside a widget (like a [class@Gtk.Button] or a
- * [class@Gtk.Notebook] tab) it is automatically associated with the correct
- * widget, but sometimes (i.e. when the target is a [class@Gtk.Entry] next to
- * the label) you need to set it explicitly using this function.
+ * or the [property@Gtk.Label:use_underline] property) the label can
+ * be associated with a widget that is the target of the mnemonic.
+ * When the label is inside a widget (like a [class@Gtk.Button] or a
+ * [class@Gtk.Notebook] tab) it is automatically associated with the
+ * correct widget, but sometimes (i.e. when the target is a [class@Gtk.Entry]
+ * next to the label) you need to set it explicitly using this function.
  *
  * The target widget will be accelerated by emitting the
- * [signal@GtkWidget::mnemonic-activate] signal on it. The default handler for
- * this signal will activate the widget if there are no mnemonic collisions
- * and toggle focus between the colliding widgets otherwise.
+ * [signal@Gtk.Widget::mnemonic-activate] signal on it. The default handler
+ * for this signal will activate the widget if there are no mnemonic
+ * collisions and toggle focus between the colliding widgets otherwise.
  */
 void
 gtk_label_set_mnemonic_widget (GtkLabel  *self,
                                GtkWidget *widget)
 {
   g_return_if_fail (GTK_IS_LABEL (self));
+  g_return_if_fail (widget == NULL || GTK_IS_WIDGET (widget));
 
-  if (widget)
-    g_return_if_fail (GTK_IS_WIDGET (widget));
+  if (self->mnemonic_widget == widget)
+    return;
 
   if (self->mnemonic_widget)
     {
@@ -2978,16 +3184,15 @@ gtk_label_set_mnemonic_widget (GtkLabel  *self,
 }
 
 /**
- * gtk_label_get_mnemonic_widget: (attributes org.gtk.Method.get_property=mnemonic-widget)
- * @self: a `GtkLabel`
+ * gtk_label_get_mnemonic_widget:
+ * @self: a label
  *
- * Retrieves the target of the mnemonic (keyboard shortcut) of this
- * label.
+ * Retrieves the mnemonic target of this label.
  *
  * See [method@Gtk.Label.set_mnemonic_widget].
  *
  * Returns: (nullable) (transfer none): the target of the label’s mnemonic,
- *   or %NULL if none has been set and the default algorithm will be used.
+ *   or `NULL` if none has been set and the default algorithm will be used.
  **/
 GtkWidget *
 gtk_label_get_mnemonic_widget (GtkLabel *self)
@@ -2998,8 +3203,8 @@ gtk_label_get_mnemonic_widget (GtkLabel *self)
 }
 
 /**
- * gtk_label_get_mnemonic_keyval: (attributes org.gtk.Method.get_property=mnemonic-keyval)
- * @self: a `GtkLabel`
+ * gtk_label_get_mnemonic_keyval:
+ * @self: a label
  *
  * Return the mnemonic accelerator.
  *
@@ -3021,6 +3226,8 @@ static void
 gtk_label_set_text_internal (GtkLabel *self,
                              char     *str)
 {
+  GtkAccessibleRole role;
+
   if (g_strcmp0 (self->text, str) == 0)
     {
       g_free (str);
@@ -3030,9 +3237,15 @@ gtk_label_set_text_internal (GtkLabel *self,
   g_free (self->text);
   self->text = str;
 
-  gtk_accessible_update_property (GTK_ACCESSIBLE (self),
-                                  GTK_ACCESSIBLE_PROPERTY_LABEL, self->text,
-                                  -1);
+  role = gtk_accessible_get_accessible_role (GTK_ACCESSIBLE (self));
+
+  if (gtk_accessible_role_get_naming (role) != GTK_ACCESSIBLE_NAME_PROHIBITED)
+    {
+      gtk_accessible_update_property (GTK_ACCESSIBLE (self),
+                                      GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                      self->text,
+                                      -1);
+    }
 
   gtk_label_select_region_index (self, 0, 0);
 }
@@ -3129,21 +3342,17 @@ gtk_label_recalculate (GtkLabel *self)
 
 /**
  * gtk_label_set_text:
- * @self: a `GtkLabel`
- * @str: The text you want to set
+ * @self: a label
+ * @str: the text to show in @self
  *
- * Sets the text within the `GtkLabel` widget.
+ * Sets the text for the label.
  *
- * It overwrites any text that was there before.
+ * It overwrites any text that was there before and clears any
+ * previously set mnemonic accelerators, and sets the
+ * [property@Gtk.Label:use-underline] and
+ * [property@Gtk.Label:use-markup] properties to false.
  *
- * This function will clear any previously set mnemonic accelerators,
- * and set the [property@Gtk.Label:use-underline property] to %FALSE as
- * a side effect.
- *
- * This function will set the [property@Gtk.Label:use-markup] property
- * to %FALSE as a side effect.
- *
- * See also: [method@Gtk.Label.set_markup]
+ * Also see [method@Gtk.Label.set_markup].
  */
 void
 gtk_label_set_text (GtkLabel    *self,
@@ -3166,18 +3375,20 @@ gtk_label_set_text (GtkLabel    *self,
 }
 
 /**
- * gtk_label_set_attributes: (attributes org.gtk.Method.set_property=attributes)
- * @self: a `GtkLabel`
- * @attrs: (nullable): a [struct@Pango.AttrList]
+ * gtk_label_set_attributes:
+ * @self: a label
+ * @attrs: (nullable): a list of style attributes
  *
  * Apply attributes to the label text.
  *
  * The attributes set with this function will be applied and merged with
  * any other attributes previously effected by way of the
  * [property@Gtk.Label:use-underline] or [property@Gtk.Label:use-markup]
- * properties. While it is not recommended to mix markup strings with
- * manually set attributes, if you must; know that the attributes will
- * be applied to the label after the markup string is parsed.
+ * properties
+ *
+ * While it is not recommended to mix markup strings with manually set
+ * attributes, if you must; know that the attributes will be applied
+ * to the label after the markup string is parsed.
  */
 void
 gtk_label_set_attributes (GtkLabel         *self,
@@ -3202,17 +3413,17 @@ gtk_label_set_attributes (GtkLabel         *self,
 }
 
 /**
- * gtk_label_get_attributes: (attributes org.gtk.Method.get_property=attributes)
- * @self: a `GtkLabel`
+ * gtk_label_get_attributes:
+ * @self: a label
  *
- * Gets the labels attribute list.
+ * Gets the label's attribute list.
  *
  * This is the [struct@Pango.AttrList] that was set on the label using
  * [method@Gtk.Label.set_attributes], if any. This function does not
- * reflect attributes that come from the labels markup (see
+ * reflect attributes that come from the label's markup (see
  * [method@Gtk.Label.set_markup]). If you want to get the effective
  * attributes for the label, use
- * `pango_layout_get_attribute (gtk_label_get_layout (self))`.
+ * `pango_layout_get_attributes (gtk_label_get_layout (self))`.
  *
  * Returns: (nullable) (transfer none): the attribute list
  */
@@ -3225,8 +3436,8 @@ gtk_label_get_attributes (GtkLabel *self)
 }
 
 /**
- * gtk_label_set_label: (attributes org.gtk.Method.set_property=label)
- * @self: a `GtkLabel`
+ * gtk_label_set_label:
+ * @self: a label
  * @str: the new text to set for the label
  *
  * Sets the text of the label.
@@ -3250,16 +3461,15 @@ gtk_label_set_label (GtkLabel    *self,
 }
 
 /**
- * gtk_label_get_label: (attributes org.gtk.Method.get_property=label)
- * @self: a `GtkLabel`
+ * gtk_label_get_label:
+ * @self: a label
  *
  * Fetches the text from a label.
  *
  * The returned text includes any embedded underlines indicating
  * mnemonics and Pango markup. (See [method@Gtk.Label.get_text]).
  *
- * Returns: the text of the label widget. This string is
- *   owned by the widget and must not be modified or freed.
+ * Returns: the text of the label widget
  */
 const char *
 gtk_label_get_label (GtkLabel *self)
@@ -3289,7 +3499,7 @@ strip_ulines (const char *text,
   char *q;
   gboolean after_uline = FALSE;
 
-  new_text = malloc (strlen (text) + 1);
+  new_text = g_malloc (strlen (text) + 1);
 
   q = new_text;
   for (p = text; *p; p++)
@@ -3349,6 +3559,29 @@ finish_text (UriParserData *pdata)
 
       g_string_set_size (pdata->text_data, 0);
     }
+}
+
+static void
+link_style_changed_cb (GtkCssNode        *node,
+                       GtkCssStyleChange *change,
+                       GtkLabel          *self)
+{
+  if (gtk_css_style_change_affects (change,
+                                    GTK_CSS_AFFECTS_CONTENT |
+                                    GTK_CSS_AFFECTS_TEXT_ATTRS))
+    {
+      gtk_label_ensure_layout (self);
+      gtk_widget_queue_draw (GTK_WIDGET (self));
+    }
+}
+
+static void
+selection_style_changed_cb (GtkCssNode        *node,
+                            GtkCssStyleChange *change,
+                            GtkLabel          *self)
+{
+  if (gtk_css_style_change_affects (change, GTK_CSS_AFFECTS_REDRAW))
+    gtk_widget_queue_draw (GTK_WIDGET (self));
 }
 
 static void
@@ -3439,6 +3672,7 @@ start_element_handler (GMarkupParseContext  *context,
       gtk_css_node_set_parent (link.cssnode, widget_node);
       if (class)
         gtk_css_node_add_class (link.cssnode, g_quark_from_string (class));
+      g_signal_connect (link.cssnode, "style-changed", G_CALLBACK (link_style_changed_cb), self);
 
       state = gtk_css_node_get_state (widget_node);
       if (visited)
@@ -3686,7 +3920,7 @@ gtk_label_set_markup_internal (GtkLabel   *self,
   g_clear_pointer (&self->markup_attrs, pango_attr_list_unref);
   self->markup_attrs = attrs;
 
-  self->mnemonic_keyval = accel_keyval;
+  self->mnemonic_keyval = accel_keyval ? accel_keyval : GDK_KEY_VoidSymbol;
 
   return;
 
@@ -3699,16 +3933,16 @@ error_set:
 
 /**
  * gtk_label_set_markup:
- * @self: a `GtkLabel`
- * @str: a markup string
+ * @self: a label
+ * @str: the markup string
  *
  * Sets the labels text and attributes from markup.
  *
  * The string must be marked up with Pango markup
  * (see [func@Pango.parse_markup]).
  *
- * If the @str is external data, you may need to escape it
- * with g_markup_escape_text() or g_markup_printf_escaped():
+ * If @str is external data, you may need to escape it
+ * with [func@GLib.markup_escape_text] or [func@GLib.markup_printf_escaped]:
  *
  * ```c
  * GtkWidget *self = gtk_label_new (NULL);
@@ -3721,14 +3955,10 @@ error_set:
  * g_free (markup);
  * ```
  *
- * This function will set the [property@Gtk.Label:use-markup] property
- * to %TRUE as a side effect.
+ * This function sets the [property@Gtk.Label:use-markup] property
+ * to true.
  *
- * If you set the label contents using the [property@Gtk.Label:label]
- * property you should also ensure that you set the
- * [property@Gtk.Label:use-markup] property accordingly.
- *
- * See also: [method@Gtk.Label.set_text]
+ * Also see [method@Gtk.Label.set_text].
  */
 void
 gtk_label_set_markup (GtkLabel    *self,
@@ -3752,8 +3982,8 @@ gtk_label_set_markup (GtkLabel    *self,
 
 /**
  * gtk_label_set_markup_with_mnemonic:
- * @self: a `GtkLabel`
- * @str: a markup string
+ * @self: a label
+ * @str: the markup string
  *
  * Sets the labels text, attributes and mnemonic from markup.
  *
@@ -3787,16 +4017,15 @@ gtk_label_set_markup_with_mnemonic (GtkLabel    *self,
 
 /**
  * gtk_label_get_text:
- * @self: a `GtkLabel`
+ * @self: a label
  *
- * Fetches the text from a label.
+ * Gets the text of the label.
  *
  * The returned text is as it appears on screen. This does not include
  * any embedded underlines indicating mnemonics or Pango markup. (See
  * [method@Gtk.Label.get_label])
  *
- * Returns: the text in the label widget. This is the internal
- *   string used by the label, and must not be modified.
+ * Returns: the text in the label widget
  **/
 const char *
 gtk_label_get_text (GtkLabel *self)
@@ -3807,18 +4036,19 @@ gtk_label_get_text (GtkLabel *self)
 }
 
 /**
- * gtk_label_set_justify: (attributes org.gtk.Method.set_property=justify)
- * @self: a `GtkLabel`
- * @jtype: a `GtkJustification`
+ * gtk_label_set_justify:
+ * @self: a label
+ * @jtype: the new justification
  *
- * Sets the alignment of the lines in the text of the label relative to
- * each other.
+ * Sets the alignment of lines in the label relative to each other.
  *
- * %GTK_JUSTIFY_LEFT is the default value when the widget is first created
- * with [ctor@Gtk.Label.new]. If you instead want to set the alignment of
- * the label as a whole, use [method@Gtk.Widget.set_halign] instead.
- * [method@Gtk.Label.set_justify] has no effect on labels containing
- * only a single line.
+ * This function has no effect on labels containing only a single line.
+ *
+ * [enum@Gtk.Justification.left] is the default value when the widget
+ * is first created with [ctor@Gtk.Label.new].
+ *
+ * If you instead want to set the alignment of the label as a whole,
+ * use [method@Gtk.Widget.set_halign] instead.
  */
 void
 gtk_label_set_justify (GtkLabel        *self,
@@ -3840,14 +4070,14 @@ gtk_label_set_justify (GtkLabel        *self,
 }
 
 /**
- * gtk_label_get_justify: (attributes org.gtk.Method.get_property=justify)
- * @self: a `GtkLabel`
+ * gtk_label_get_justify:
+ * @self: a label
  *
  * Returns the justification of the label.
  *
  * See [method@Gtk.Label.set_justify].
  *
- * Returns: `GtkJustification`
+ * Returns: the justification value
  **/
 GtkJustification
 gtk_label_get_justify (GtkLabel *self)
@@ -3858,14 +4088,14 @@ gtk_label_get_justify (GtkLabel *self)
 }
 
 /**
- * gtk_label_set_ellipsize: (attributes org.gtk.Method.set_property=ellipsize)
- * @self: a `GtkLabel`
- * @mode: a `PangoEllipsizeMode`
+ * gtk_label_set_ellipsize:
+ * @self: a label
+ * @mode: the ellipsization mode
  *
- * Sets the mode used to ellipsizei the text.
+ * Sets the mode used to ellipsize the text.
  *
- * The text will be ellipsized if there is not enough space
- * to render the entire string.
+ * The text will be ellipsized if there is not
+ * enough space to render the entire string.
  */
 void
 gtk_label_set_ellipsize (GtkLabel          *self,
@@ -3887,14 +4117,14 @@ gtk_label_set_ellipsize (GtkLabel          *self,
 }
 
 /**
- * gtk_label_get_ellipsize: (attributes org.gtk.Method.get_property=ellipsize)
- * @self: a `GtkLabel`
+ * gtk_label_get_ellipsize:
+ * @self: a label
  *
- * Returns the ellipsizing position of the label.
+ * Returns the ellipsization mode of the label.
  *
  * See [method@Gtk.Label.set_ellipsize].
  *
- * Returns: `PangoEllipsizeMode`
+ * Returns: the ellipsization mode
  **/
 PangoEllipsizeMode
 gtk_label_get_ellipsize (GtkLabel *self)
@@ -3905,11 +4135,11 @@ gtk_label_get_ellipsize (GtkLabel *self)
 }
 
 /**
- * gtk_label_set_width_chars: (attributes org.gtk.Method.set_property=width-chars)
- * @self: a `GtkLabel`
+ * gtk_label_set_width_chars:
+ * @self: a label
  * @n_chars: the new desired width, in characters.
  *
- * Sets the desired width in characters of @label to @n_chars.
+ * Sets the desired width in characters of the label.
  */
 void
 gtk_label_set_width_chars (GtkLabel *self,
@@ -3926,14 +4156,14 @@ gtk_label_set_width_chars (GtkLabel *self,
 }
 
 /**
- * gtk_label_get_width_chars: (attributes org.gtk.Method.get_property=width-chars)
- * @self: a `GtkLabel`
+ * gtk_label_get_width_chars:
+ * @self: a label
  *
- * Retrieves the desired width of @label, in characters.
+ * Retrieves the desired width of the label in characters.
  *
  * See [method@Gtk.Label.set_width_chars].
  *
- * Returns: the width of the label in characters.
+ * Returns: the desired width of the label, in characters
  */
 int
 gtk_label_get_width_chars (GtkLabel *self)
@@ -3944,11 +4174,11 @@ gtk_label_get_width_chars (GtkLabel *self)
 }
 
 /**
- * gtk_label_set_max_width_chars: (attributes org.gtk.Method.set_property=max-width-chars)
- * @self: a `GtkLabel`
- * @n_chars: the new desired maximum width, in characters.
+ * gtk_label_set_max_width_chars:
+ * @self: a label
+ * @n_chars: the new maximum width, in characters.
  *
- * Sets the desired maximum width in characters of @label to @n_chars.
+ * Sets the maximum width of the label in characters.
  */
 void
 gtk_label_set_max_width_chars (GtkLabel *self,
@@ -3966,14 +4196,14 @@ gtk_label_set_max_width_chars (GtkLabel *self,
 }
 
 /**
- * gtk_label_get_max_width_chars: (attributes org.gtk.Method.get_property=max-width-chars)
- * @self: a `GtkLabel`
+ * gtk_label_get_max_width_chars:
+ * @self: a label
  *
- * Retrieves the desired maximum width of @label, in characters.
+ * Retrieves the maximum width of the label in characters.
  *
  * See [method@Gtk.Label.set_width_chars].
  *
- * Returns: the maximum width of the label in characters.
+ * Returns: the maximum width of the label, in characters
  **/
 int
 gtk_label_get_max_width_chars (GtkLabel *self)
@@ -3984,21 +4214,21 @@ gtk_label_get_max_width_chars (GtkLabel *self)
 }
 
 /**
- * gtk_label_set_wrap: (attributes org.gtk.Method.set_property=wrap)
- * @self: a `GtkLabel`
- * @wrap: the setting
+ * gtk_label_set_wrap:
+ * @self: a label
+ * @wrap: whether to wrap lines
  *
- * Toggles line wrapping within the `GtkLabel` widget.
+ * Toggles line wrapping within the label.
  *
- * %TRUE makes it break lines if text exceeds the widget’s size.
- * %FALSE lets the text get cut off by the edge of the widget if
+ * True makes it break lines if text exceeds the widget’s size.
+ * false lets the text get cut off by the edge of the widget if
  * it exceeds the widget size.
  *
- * Note that setting line wrapping to %TRUE does not make the label
- * wrap at its parent container’s width, because GTK widgets
- * conceptually can’t make their requisition depend on the parent
- * container’s size. For a label that wraps at a specific position,
- * set the label’s width using [method@Gtk.Widget.set_size_request].
+ * Note that setting line wrapping to true does not make the label
+ * wrap at its parent widget’s width, because GTK widgets conceptually
+ * can’t make their requisition depend on the parent  widget’s size.
+ * For a label that wraps at a specific position, set the label’s width
+ * using [method@Gtk.Widget.set_size_request].
  */
 void
 gtk_label_set_wrap (GtkLabel *self,
@@ -4019,14 +4249,14 @@ gtk_label_set_wrap (GtkLabel *self,
 }
 
 /**
- * gtk_label_get_wrap: (attributes org.gtk.Method.get_property=wrap)
- * @self: a `GtkLabel`
+ * gtk_label_get_wrap:
+ * @self: a label
  *
  * Returns whether lines in the label are automatically wrapped.
  *
  * See [method@Gtk.Label.set_wrap].
  *
- * Returns: %TRUE if the lines of the label are automatically wrapped.
+ * Returns: true if the lines of the label are automatically wrapped
  */
 gboolean
 gtk_label_get_wrap (GtkLabel *self)
@@ -4037,18 +4267,20 @@ gtk_label_get_wrap (GtkLabel *self)
 }
 
 /**
- * gtk_label_set_wrap_mode: (attributes org.gtk.Method.set_property=wrap-mode)
- * @self: a `GtkLabel`
+ * gtk_label_set_wrap_mode:
+ * @self: a label
  * @wrap_mode: the line wrapping mode
  *
  * Controls how line wrapping is done.
  *
  * This only affects the label if line wrapping is on. (See
- * [method@Gtk.Label.set_wrap]) The default is %PANGO_WRAP_WORD
- * which means wrap on word boundaries.
+ * [method@Gtk.Label.set_wrap])
  *
- * For sizing behavior, also consider the [property@Gtk.Label:natural-wrap-mode]
- * property.
+ * The default is [enum@Pango.WrapMode.word], which means
+ * wrap on word boundaries.
+ *
+ * For sizing behavior, also consider the
+ * [property@Gtk.Label:natural-wrap-mode] property.
  */
 void
 gtk_label_set_wrap_mode (GtkLabel *self,
@@ -4061,13 +4293,14 @@ gtk_label_set_wrap_mode (GtkLabel *self,
       self->wrap_mode = wrap_mode;
       g_object_notify_by_pspec (G_OBJECT (self), label_props[PROP_WRAP_MODE]);
 
+      gtk_label_clear_layout (self);
       gtk_widget_queue_resize (GTK_WIDGET (self));
     }
 }
 
 /**
- * gtk_label_get_wrap_mode: (attributes org.gtk.Method.get_property=wrap-mode)
- * @self: a `GtkLabel`
+ * gtk_label_get_wrap_mode:
+ * @self: a label
  *
  * Returns line wrap mode used by the label.
  *
@@ -4084,11 +4317,11 @@ gtk_label_get_wrap_mode (GtkLabel *self)
 }
 
 /**
- * gtk_label_set_natural_wrap_mode: (attributes org.gtk.Method.set_property=natural-wrap-mode)
- * @self: a `GtkLabel`
+ * gtk_label_set_natural_wrap_mode:
+ * @self: a label
  * @wrap_mode: the line wrapping mode
  *
- * Select the line wrapping for the natural size request.
+ * Selects the line wrapping for the natural size request.
  *
  * This only affects the natural size requested, for the actual wrapping used,
  * see the [property@Gtk.Label:wrap-mode] property.
@@ -4111,10 +4344,10 @@ gtk_label_set_natural_wrap_mode (GtkLabel           *self,
 }
 
 /**
- * gtk_label_get_natural_wrap_mode: (attributes org.gtk.Method.get_property=natural-wrap-mode)
- * @self: a `GtkLabel`
+ * gtk_label_get_natural_wrap_mode:
+ * @self: a label
  *
- * Returns line wrap mode used by the label.
+ * Returns natural line wrap mode used by the label.
  *
  * See [method@Gtk.Label.set_natural_wrap_mode].
  *
@@ -4184,10 +4417,10 @@ gtk_label_ensure_layout (GtkLabel *self)
 
 /**
  * gtk_label_set_text_with_mnemonic:
- * @self: a `GtkLabel`
- * @str: a string
+ * @self: a label
+ * @str: the text
  *
- * Sets the label’s text from the string @str.
+ * Sets the text for the label, with mnemonics.
  *
  * If characters in @str are preceded by an underscore, they are underlined
  * indicating that they represent a keyboard accelerator called a mnemonic.
@@ -4386,7 +4619,7 @@ gtk_label_click_gesture_released (GtkGestureClick *gesture,
 
   if (info->in_drag)
     {
-      info->in_drag = 0;
+      info->in_drag = FALSE;
       get_layout_index (self, x, y, &index);
       gtk_label_select_region_index (self, index, index);
     }
@@ -4455,7 +4688,7 @@ gtk_label_drag_gesture_begin (GtkGestureDrag *gesture,
   state_mask = gdk_event_get_modifier_state (event);
 
   if ((info->selection_anchor != info->selection_end) &&
-      (state_mask & GDK_SHIFT_MASK))
+      ((state_mask & GDK_SHIFT_MASK) != 0))
     {
       if (index > min && index < max)
         {
@@ -4486,7 +4719,8 @@ gtk_label_drag_gesture_begin (GtkGestureDrag *gesture,
     {
       if (min < max && min <= index && index <= max)
         {
-          info->in_drag = TRUE;
+          if (!info->select_words)
+            info->in_drag = TRUE;
           info->drag_start_x = start_x;
           info->drag_start_y = start_y;
         }
@@ -4876,7 +5110,7 @@ gtk_label_clear_select_info (GtkLabel *self)
       gtk_widget_remove_controller (GTK_WIDGET (self), self->select_info->motion_controller);
       gtk_widget_remove_controller (GTK_WIDGET (self), self->select_info->focus_controller);
       GTK_LABEL_CONTENT (self->select_info->provider)->label = NULL;
-      g_object_unref (self->select_info->provider);
+      g_clear_object (&self->select_info->provider);
 
       g_free (self->select_info);
       self->select_info = NULL;
@@ -4887,10 +5121,19 @@ gtk_label_clear_select_info (GtkLabel *self)
     }
 }
 
+static void
+gtk_label_clear_provider_info (GtkLabel *self)
+{
+  if (self->select_info == NULL)
+    return;
+
+  GTK_LABEL_CONTENT (self->select_info->provider)->label = NULL;
+}
+
 /**
- * gtk_label_set_selectable: (attributes org.gtk.Method.set_property=selectable)
- * @self: a `GtkLabel`
- * @setting: %TRUE to allow selecting text in the label
+ * gtk_label_set_selectable:
+ * @self: a label
+ * @setting: true to allow selecting text in the label
  *
  * Makes text in the label selectable.
  *
@@ -4913,6 +5156,10 @@ gtk_label_set_selectable (GtkLabel *self,
       gtk_label_ensure_select_info (self);
       self->select_info->selectable = TRUE;
       gtk_label_update_cursor (self);
+
+      gtk_accessible_update_property (GTK_ACCESSIBLE (self),
+                                      GTK_ACCESSIBLE_PROPERTY_HAS_POPUP, TRUE,
+                                      -1);
     }
   else
     {
@@ -4924,7 +5171,10 @@ gtk_label_set_selectable (GtkLabel *self,
           self->select_info->selectable = FALSE;
           gtk_label_clear_select_info (self);
         }
+
+      gtk_accessible_reset_property (GTK_ACCESSIBLE (self), GTK_ACCESSIBLE_PROPERTY_HAS_POPUP);
     }
+
   if (setting != old_setting)
     {
       g_object_freeze_notify (G_OBJECT (self));
@@ -4935,12 +5185,12 @@ gtk_label_set_selectable (GtkLabel *self,
 }
 
 /**
- * gtk_label_get_selectable: (attributes org.gtk.Method.get_property=selectable)
- * @self: a `GtkLabel`
+ * gtk_label_get_selectable:
+ * @self: a label
  *
  * Returns whether the label is selectable.
  *
- * Returns: %TRUE if the user can copy text from the label
+ * Returns: true if the user can copy text from the label
  */
 gboolean
 gtk_label_get_selectable (GtkLabel *self)
@@ -5040,6 +5290,8 @@ gtk_label_select_region_index (GtkLabel *self,
               gtk_css_node_set_name (self->select_info->selection_node, g_quark_from_static_string ("selection"));
               gtk_css_node_set_parent (self->select_info->selection_node, widget_node);
               gtk_css_node_set_state (self->select_info->selection_node, gtk_css_node_get_state (widget_node));
+              g_signal_connect (self->select_info->selection_node, "style-changed",
+                                G_CALLBACK (selection_style_changed_cb), self);
               g_object_unref (self->select_info->selection_node);
             }
         }
@@ -5055,7 +5307,11 @@ gtk_label_select_region_index (GtkLabel *self,
             }
         }
 
+
       gtk_label_update_actions (self);
+
+      gtk_accessible_text_update_caret_position (GTK_ACCESSIBLE_TEXT (self));
+      gtk_accessible_text_update_selection_bound (GTK_ACCESSIBLE_TEXT (self));
 
       gtk_widget_queue_draw (GTK_WIDGET (self));
 
@@ -5065,9 +5321,9 @@ gtk_label_select_region_index (GtkLabel *self,
 
 /**
  * gtk_label_select_region:
- * @self: a `GtkLabel`
- * @start_offset: start offset (in characters not bytes)
- * @end_offset: end offset (in characters not bytes)
+ * @self: a label
+ * @start_offset: start offset, in characters
+ * @end_offset: end offset, in characters
  *
  * Selects a range of characters in the label, if the label is selectable.
  *
@@ -5098,13 +5354,15 @@ gtk_label_select_region  (GtkLabel *self,
 
 /**
  * gtk_label_get_selection_bounds:
- * @self: a `GtkLabel`
- * @start: (out) (optional): return location for start of selection, as a character offset
- * @end: (out) (optional): return location for end of selection, as a character offset
+ * @self: a label
+ * @start: (out) (optional): return location for start of selection
+ * @end: (out) (optional): return location for end of selection
  *
  * Gets the selected range of characters in the label.
  *
- * Returns: %TRUE if selection is non-empty
+ * The returned @start and @end positions are in characters.
+ *
+ * Returns: true if selection is non-empty
  **/
 gboolean
 gtk_label_get_selection_bounds (GtkLabel  *self,
@@ -5165,9 +5423,9 @@ gtk_label_get_selection_bounds (GtkLabel  *self,
 
 /**
  * gtk_label_get_layout:
- * @self: a `GtkLabel`
+ * @self: a label
  *
- * Gets the `PangoLayout` used to display the label.
+ * Gets the Pango layout used to display the label.
  *
  * The layout is useful to e.g. convert text positions to pixel
  * positions, in combination with [method@Gtk.Label.get_layout_offsets].
@@ -5189,16 +5447,16 @@ gtk_label_get_layout (GtkLabel *self)
 
 /**
  * gtk_label_get_layout_offsets:
- * @self: a `GtkLabel`
+ * @self: a label
  * @x: (out) (optional): location to store X offset of layout
  * @y: (out) (optional): location to store Y offset of layout
  *
- * Obtains the coordinates where the label will draw its `PangoLayout`.
+ * Obtains the coordinates where the label will draw its Pango layout.
  *
  * The coordinates are useful to convert mouse events into coordinates
  * inside the [class@Pango.Layout], e.g. to take some action if some part
  * of the label is clicked. Remember when using the [class@Pango.Layout]
- * functions you need to convert to and from pixels using PANGO_PIXELS()
+ * functions you need to convert to and from pixels using `PANGO_PIXELS()`
  * or [const@Pango.SCALE].
  */
 void
@@ -5206,23 +5464,22 @@ gtk_label_get_layout_offsets (GtkLabel *self,
                               int      *x,
                               int      *y)
 {
-  int local_x, local_y;
+  float local_x, local_y;
   g_return_if_fail (GTK_IS_LABEL (self));
 
-  gtk_label_ensure_layout (self);
-  get_layout_location (self, &local_x, &local_y);
+  gtk_label_get_layout_location (self, &local_x, &local_y);
 
   if (x)
-    *x = local_x;
+    *x = (int) local_x;
 
   if (y)
-    *y = local_y;
+    *y = (int) local_y;
 }
 
 /**
- * gtk_label_set_use_markup: (attributes org.gtk.Method.set_property=use-markup)
- * @self: a `GtkLabel`
- * @setting: %TRUE if the label’s text should be parsed for markup.
+ * gtk_label_set_use_markup:
+ * @self: a label
+ * @setting: true if the label’s text should be parsed for markup.
  *
  * Sets whether the text of the label contains markup.
  *
@@ -5243,14 +5500,14 @@ gtk_label_set_use_markup (GtkLabel *self,
 }
 
 /**
- * gtk_label_get_use_markup: (attributes org.gtk.Method.get_property=use-markup)
- * @self: a `GtkLabel`
+ * gtk_label_get_use_markup:
+ * @self: a label
  *
  * Returns whether the label’s text is interpreted as Pango markup.
  *
  * See [method@Gtk.Label.set_use_markup].
  *
- * Returns: %TRUE if the label’s text will be parsed for markup.
+ * Returns: true if the label’s text will be parsed for markup
  */
 gboolean
 gtk_label_get_use_markup (GtkLabel *self)
@@ -5261,9 +5518,9 @@ gtk_label_get_use_markup (GtkLabel *self)
 }
 
 /**
- * gtk_label_set_use_underline: (attributes org.gtk.Method.set_property=use-underline)
- * @self: a `GtkLabel`
- * @setting: %TRUE if underlines in the text indicate mnemonics
+ * gtk_label_set_use_underline:
+ * @self: a label
+ * @setting: true if underlines in the text indicate mnemonics
  *
  * Sets whether underlines in the text indicate mnemonics.
  */
@@ -5282,15 +5539,14 @@ gtk_label_set_use_underline (GtkLabel *self,
 }
 
 /**
- * gtk_label_get_use_underline: (attributes org.gtk.Method.get_property=use-underline)
- * @self: a `GtkLabel`
+ * gtk_label_get_use_underline:
+ * @self: a label
  *
- * Returns whether an embedded underlines in the label indicate mnemonics.
+ * Returns whether underlines in the label indicate mnemonics.
  *
  * See [method@Gtk.Label.set_use_underline].
  *
- * Returns: %TRUE whether an embedded underline in the label indicates
- *   the mnemonic accelerator keys.
+ * Returns: true if underlines in the label indicate mnemonics
  */
 gboolean
 gtk_label_get_use_underline (GtkLabel *self)
@@ -5301,9 +5557,9 @@ gtk_label_get_use_underline (GtkLabel *self)
 }
 
 /**
- * gtk_label_set_single_line_mode: (attributes org.gtk.Method.set_property=single-line-mode)
- * @self: a `GtkLabel`
- * @single_line_mode: %TRUE if the label should be in single line mode
+ * gtk_label_set_single_line_mode:
+ * @self: a label
+ * @single_line_mode: true to enable single line mode
  *
  * Sets whether the label is in single line mode.
  */
@@ -5327,12 +5583,12 @@ gtk_label_set_single_line_mode (GtkLabel *self,
 }
 
 /**
- * gtk_label_get_single_line_mode: (attributes org.gtk.Method.get_property=single-line-mode)
- * @self: a `GtkLabel`
+ * gtk_label_get_single_line_mode:
+ * @self: a label
  *
  * Returns whether the label is in single line mode.
  *
- * Returns: %TRUE when the label is in single line mode.
+ * Returns: true if the label is in single line mode
  **/
 gboolean
 gtk_label_get_single_line_mode  (GtkLabel *self)
@@ -5706,6 +5962,10 @@ gtk_label_do_popup (GtkLabel *self,
       gtk_popover_set_has_arrow (GTK_POPOVER (self->popup_menu), FALSE);
       gtk_widget_set_halign (self->popup_menu, GTK_ALIGN_START);
 
+      gtk_accessible_update_property (GTK_ACCESSIBLE (self->popup_menu),
+                                      GTK_ACCESSIBLE_PROPERTY_LABEL, _("Context menu"),
+                                      -1);
+
       g_object_unref (model);
     }
 
@@ -5722,9 +5982,9 @@ gtk_label_do_popup (GtkLabel *self,
 
 /**
  * gtk_label_get_current_uri:
- * @self: a `GtkLabel`
+ * @self: a label
  *
- * Returns the URI for the currently active link in the label.
+ * Returns the URI for the active link in the label.
  *
  * The active link is the one under the mouse pointer or, in a
  * selectable label, the link in which the text cursor is currently
@@ -5733,7 +5993,7 @@ gtk_label_do_popup (GtkLabel *self,
  * This function is intended for use in a [signal@Gtk.Label::activate-link]
  * handler or for use in a [signal@Gtk.Widget::query-tooltip] handler.
  *
- * Returns: (nullable): the currently active URI
+ * Returns: (nullable): the active URI
  */
 const char *
 gtk_label_get_current_uri (GtkLabel *self)
@@ -5745,10 +6005,10 @@ gtk_label_get_current_uri (GtkLabel *self)
   if (!self->select_info)
     return NULL;
 
-  if (self->select_info->link_clicked)
-    link = self->select_info->active_link;
-  else
+  if (!self->select_info->link_clicked && self->select_info->selectable)
     link = gtk_label_get_focus_link (self, NULL);
+  else
+    link = self->select_info->active_link;
 
   if (link)
     return link->uri;
@@ -5777,8 +6037,8 @@ _gtk_label_get_selection_bound (GtkLabel *self)
 }
 
 /**
- * gtk_label_set_lines: (attributes org.gtk.Method.set_property=lines)
- * @self: a `GtkLabel`
+ * gtk_label_set_lines:
+ * @self: a label
  * @lines: the desired number of lines, or -1
  *
  * Sets the number of lines to which an ellipsized, wrapping label
@@ -5803,15 +6063,15 @@ gtk_label_set_lines (GtkLabel *self,
 }
 
 /**
- * gtk_label_get_lines: (attributes org.gtk.Method.get_property=lines)
- * @self: a `GtkLabel`
+ * gtk_label_get_lines:
+ * @self: a label
  *
  * Gets the number of lines to which an ellipsized, wrapping
  * label should be limited.
  *
  * See [method@Gtk.Label.set_lines].
  *
- * Returns: The number of lines
+ * Returns: the number of lines
  */
 int
 gtk_label_get_lines (GtkLabel *self)
@@ -5822,8 +6082,8 @@ gtk_label_get_lines (GtkLabel *self)
 }
 
 /**
- * gtk_label_set_xalign: (attributes org.gtk.Method.set_property=xalign)
- * @self: a `GtkLabel`
+ * gtk_label_set_xalign:
+ * @self: a label
  * @xalign: the new xalign value, between 0 and 1
  *
  * Sets the `xalign` of the label.
@@ -5848,14 +6108,14 @@ gtk_label_set_xalign (GtkLabel *self,
 }
 
 /**
- * gtk_label_get_xalign: (attributes org.gtk.Method.get_property=xalign)
- * @self: a `GtkLabel`
+ * gtk_label_get_xalign:
+ * @self: a label
  *
  * Gets the `xalign` of the label.
  *
  * See the [property@Gtk.Label:xalign] property.
  *
- * Returns: the xalign property
+ * Returns: the xalign value
  */
 float
 gtk_label_get_xalign (GtkLabel *self)
@@ -5866,8 +6126,8 @@ gtk_label_get_xalign (GtkLabel *self)
 }
 
 /**
- * gtk_label_set_yalign: (attributes org.gtk.Method.get_property=yalign)
- * @self: a `GtkLabel`
+ * gtk_label_set_yalign:
+ * @self: a label
  * @yalign: the new yalign value, between 0 and 1
  *
  * Sets the `yalign` of the label.
@@ -5892,14 +6152,14 @@ gtk_label_set_yalign (GtkLabel *self,
 }
 
 /**
- * gtk_label_get_yalign: (attributes org.gtk.Method.set_property=yalign)
- * @self: a `GtkLabel`
+ * gtk_label_get_yalign:
+ * @self: a label
  *
  * Gets the `yalign` of the label.
  *
  * See the [property@Gtk.Label:yalign] property.
  *
- * Returns: the yalign property
+ * Returns: the yalign value
  */
 float
 gtk_label_get_yalign (GtkLabel *self)
@@ -5910,12 +6170,11 @@ gtk_label_get_yalign (GtkLabel *self)
 }
 
 /**
- * gtk_label_set_extra_menu: (attributes org.gtk.Method.set_property=extra-menu)
- * @self: a `GtkLabel`
- * @model: (nullable): a `GMenuModel`
+ * gtk_label_set_extra_menu:
+ * @self: a label
+ * @model: (nullable): a menu model
  *
- * Sets a menu model to add when constructing
- * the context menu for @label.
+ * Sets a menu model to add to the context menu of the label.
  */
 void
 gtk_label_set_extra_menu (GtkLabel   *self,
@@ -5931,10 +6190,10 @@ gtk_label_set_extra_menu (GtkLabel   *self,
 }
 
 /**
- * gtk_label_get_extra_menu: (attributes org.gtk.Method.get_property=extra-menu)
- * @self: a `GtkLabel`
+ * gtk_label_get_extra_menu:
+ * @self: a label
  *
- * Gets the extra menu model of @label.
+ * Gets the extra menu model of the label.
  *
  * See [method@Gtk.Label.set_extra_menu].
  *
@@ -5949,11 +6208,11 @@ gtk_label_get_extra_menu (GtkLabel *self)
 }
 
 /**
- * gtk_label_set_tabs: (attributes org.gtk.Method.set_property=tabs)
- * @self: a `GtkLabel`
- * @tabs: (nullable): tabs as a `PangoTabArray`
+ * gtk_label_set_tabs:
+ * @self: a label
+ * @tabs: (nullable): tab stops
  *
- * Sets the default tab stops for paragraphs in @self.
+ * Sets tab stops for the label.
  *
  * Since: 4.8
  */
@@ -5976,17 +6235,15 @@ gtk_label_set_tabs (GtkLabel      *self,
 }
 
 /**
- * gtk_label_get_tabs: (attributes org.gtk.Method.get_property=tabs)
- * @self: a `GtkLabel`
+ * gtk_label_get_tabs:
+ * @self: a label
  *
- * Gets the tabs for @self.
+ * Gets the tab stops for the label.
  *
- * The returned array will be %NULL if “standard” (8-space) tabs are used.
- * Free the return value with [method@Pango.TabArray.free].
+ * The returned array will be `NULL` if “standard” (8-space) tabs are used.
  *
  * Returns: (nullable) (transfer full): copy of default tab array,
- *   or %NULL if standard tabs are used; must be freed with
- *   [method@Pango.TabArray.free].
+ *   or `NULL` if standard tabs are used
  *
  * Since: 4.8
  */
@@ -5997,3 +6254,187 @@ gtk_label_get_tabs (GtkLabel *self)
 
   return self->tabs ? pango_tab_array_copy (self->tabs) : NULL;
 }
+
+/* {{{ GtkAccessibleText implementation */
+
+static GBytes *
+gtk_label_accessible_text_get_contents (GtkAccessibleText *self,
+                                        unsigned int       start,
+                                        unsigned int       end)
+{
+  const char *text;
+  int len;
+  char *string;
+  gsize size;
+
+  text = gtk_label_get_text (GTK_LABEL (self));
+  len = g_utf8_strlen (text, -1);
+
+  start = CLAMP (start, 0, len);
+  end = CLAMP (end, 0, len);
+
+  if (end <= start)
+    {
+      string = g_strdup ("");
+      size = 1;
+    }
+  else
+    {
+      const char *p, *q;
+      p = g_utf8_offset_to_pointer (text, start);
+      q = g_utf8_offset_to_pointer (text, end);
+      size = q - p + 1;
+      string = g_strndup (p, q - p);
+    }
+
+  return g_bytes_new_take (string, size);
+}
+
+static GBytes *
+gtk_label_accessible_text_get_contents_at (GtkAccessibleText            *self,
+                                           unsigned int                  offset,
+                                           GtkAccessibleTextGranularity  granularity,
+                                           unsigned int                 *start,
+                                           unsigned int                 *end)
+{
+  PangoLayout *layout = gtk_label_get_layout (GTK_LABEL (self));
+  char *string = gtk_pango_get_string_at (layout, offset, granularity, start, end);
+
+  return g_bytes_new_take (string, strlen (string));
+}
+
+static unsigned
+gtk_label_accessible_text_get_caret_position (GtkAccessibleText *self)
+{
+  return _gtk_label_get_cursor_position (GTK_LABEL (self));
+}
+
+static gboolean
+gtk_label_accessible_text_get_selection (GtkAccessibleText       *self,
+                                         gsize                   *n_ranges,
+                                         GtkAccessibleTextRange **ranges)
+{
+  int start, end;
+
+  if (!gtk_label_get_selection_bounds (GTK_LABEL (self), &start, &end))
+    return FALSE;
+
+  *n_ranges = 1;
+  *ranges = g_new (GtkAccessibleTextRange, 1);
+  (*ranges)[0].start = start;
+  (*ranges)[0].length = end - start;
+
+  return TRUE;
+}
+
+static void
+gtk_label_accessible_text_get_default_attributes (GtkAccessibleText   *self,
+                                                  char              ***attribute_names,
+                                                  char              ***attribute_values)
+{
+  PangoLayout *layout = gtk_label_get_layout (GTK_LABEL (self));
+  char **names, **values;
+
+  gtk_pango_get_default_attributes (layout, &names, &values);
+
+  *attribute_names = names;
+  *attribute_values = values;
+}
+
+static gboolean
+gtk_label_accessible_text_get_attributes (GtkAccessibleText        *self,
+                                          unsigned int              offset,
+                                          gsize                    *n_ranges,
+                                          GtkAccessibleTextRange  **ranges,
+                                          char                   ***attribute_names,
+                                          char                   ***attribute_values)
+{
+  PangoLayout *layout = gtk_label_get_layout (GTK_LABEL (self));
+  unsigned int start, end;
+  char **names, **values;
+
+  gtk_pango_get_run_attributes (layout, offset, &names, &values, &start, &end);
+
+  *n_ranges = g_strv_length (names);
+  *ranges = g_new (GtkAccessibleTextRange, *n_ranges);
+
+  for (unsigned i = 0; i < *n_ranges; i++)
+    {
+      GtkAccessibleTextRange *range = &(*ranges)[i];
+
+      range->start = start;
+      range->length = end - start;
+    }
+
+  *attribute_names = names;
+  *attribute_values = values;
+
+  return TRUE;
+}
+
+static gboolean
+gtk_label_accessible_text_get_extents (GtkAccessibleText *self,
+                                       unsigned int       start,
+                                       unsigned int       end,
+                                       graphene_rect_t   *extents)
+{
+  GtkLabel *label = GTK_LABEL (self);
+  PangoLayout *layout;
+  const char *text;
+  float lx, ly;
+  cairo_region_t *range_clip;
+  cairo_rectangle_int_t clip_rect;
+  int range[2];
+
+  layout = label->layout;
+  text = label->text;
+  gtk_label_get_layout_location (label, &lx, &ly);
+
+  range[0] = g_utf8_pointer_to_offset (text, text + start);
+  range[1] = g_utf8_pointer_to_offset (text, text + end);
+
+  range_clip = gdk_pango_layout_get_clip_region (layout, lx, ly, range, 1);
+  cairo_region_get_extents (range_clip, &clip_rect);
+  cairo_region_destroy (range_clip);
+
+  extents->origin.x = clip_rect.x;
+  extents->origin.y = clip_rect.y;
+  extents->size.width = clip_rect.width;
+  extents->size.height = clip_rect.height;
+
+  return TRUE;
+}
+
+static gboolean
+gtk_label_accessible_text_get_offset (GtkAccessibleText      *self,
+                                      const graphene_point_t *point,
+                                      unsigned int           *offset)
+{
+  GtkLabel *label = GTK_LABEL (self);
+  int index;
+
+  if (!get_layout_index (label, roundf (point->x), roundf (point->y), &index))
+    return FALSE;
+
+  *offset = (unsigned int) g_utf8_pointer_to_offset (label->text, label->text + index);
+
+  return TRUE;
+}
+
+static void
+gtk_label_accessible_text_init (GtkAccessibleTextInterface *iface)
+{
+  iface->get_contents = gtk_label_accessible_text_get_contents;
+  iface->get_contents_at = gtk_label_accessible_text_get_contents_at;
+  iface->get_caret_position = gtk_label_accessible_text_get_caret_position;
+  iface->get_selection = gtk_label_accessible_text_get_selection;
+  iface->get_attributes = gtk_label_accessible_text_get_attributes;
+  iface->get_default_attributes = gtk_label_accessible_text_get_default_attributes;
+  iface->get_extents = gtk_label_accessible_text_get_extents;
+  iface->get_offset = gtk_label_accessible_text_get_offset;
+}
+
+/* }}} */
+
+/* vim:set foldmethod=marker: */
+

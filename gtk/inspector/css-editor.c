@@ -26,16 +26,15 @@
 #include "window.h"
 #include "css-editor.h"
 
+#include "gtkalertdialog.h"
 #include "gtkcssprovider.h"
-#include "gtkstyleprovider.h"
-#include "gtkstylecontext.h"
-#include "gtktextview.h"
-#include "gtkmessagedialog.h"
-#include "gtkfilechooserdialog.h"
-#include "gtktogglebutton.h"
+#include "gtkfiledialog.h"
 #include "gtklabel.h"
-#include "gtktooltip.h"
+#include "gtkstyleproviderprivate.h"
 #include "gtktextiter.h"
+#include "gtktextview.h"
+#include "gtktogglebutton.h"
+#include "gtktooltip.h"
 
 #include "gtk/css/gtkcss.h"
 
@@ -48,6 +47,7 @@ struct _GtkInspectorCssEditorPrivate
   GtkToggleButton *disable_button;
   guint timeout;
   GList *errors;
+  gboolean show_deprecations;
 };
 
 typedef struct {
@@ -94,6 +94,12 @@ query_tooltip_cb (GtkWidget             *widget,
   for (l = ce->priv->errors; l; l = l->next)
     {
       CssError *css_error = l->data;
+
+      if (g_error_matches (css_error->error,
+                           GTK_CSS_PARSER_WARNING,
+                           GTK_CSS_PARSER_WARNING_DEPRECATED) &&
+          !ce->priv->show_deprecations)
+        continue;
 
       if (gtk_text_iter_in_range (&iter, &css_error->start, &css_error->end))
         {
@@ -168,7 +174,30 @@ disable_toggled (GtkToggleButton       *button,
   else
     gtk_style_context_add_provider_for_display (ce->priv->display,
                                                 GTK_STYLE_PROVIDER (ce->priv->provider),
-                                                GTK_STYLE_PROVIDER_PRIORITY_USER);
+                                                GTK_STYLE_PROVIDER_PRIORITY_INSPECTOR);
+}
+
+static void
+toggle_deprecations (GtkToggleButton       *button,
+                     GtkInspectorCssEditor *ce)
+{
+  GtkTextTagTable *tags;
+  GtkTextTag *tag;
+  PangoUnderline underline;
+
+  if (!ce->priv->display)
+    return;
+
+  ce->priv->show_deprecations = gtk_toggle_button_get_active (button);
+
+  tags = gtk_text_buffer_get_tag_table (GTK_TEXT_BUFFER (ce->priv->text));
+  tag = gtk_text_tag_table_lookup (tags, "deprecation");
+  if (ce->priv->show_deprecations)
+    underline = PANGO_UNDERLINE_SINGLE;
+  else
+    underline = PANGO_UNDERLINE_NONE;
+
+  g_object_set (tag, "underline", underline, NULL);
 }
 
 static char *
@@ -202,17 +231,12 @@ save_to_file (GtkInspectorCssEditor *ce,
 
   if (error != NULL)
     {
-      GtkWidget *dialog;
+      GtkAlertDialog *alert;
 
-      dialog = gtk_message_dialog_new (GTK_WINDOW (gtk_widget_get_root (GTK_WIDGET (ce))),
-                                       GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
-                                       GTK_MESSAGE_INFO,
-                                       GTK_BUTTONS_OK,
-                                       _("Saving CSS failed"));
-      gtk_message_dialog_format_secondary_text (GTK_MESSAGE_DIALOG (dialog),
-                                                "%s", error->message);
-      g_signal_connect (dialog, "response", G_CALLBACK (gtk_window_destroy), NULL);
-      gtk_widget_show (dialog);
+      alert = gtk_alert_dialog_new (_("Saving CSS failed"));
+      gtk_alert_dialog_set_detail (alert, error->message);
+      gtk_alert_dialog_show (alert, GTK_WINDOW (gtk_widget_get_root (GTK_WIDGET (ce))));
+      g_object_unref (alert);
       g_error_free (error);
     }
 
@@ -220,39 +244,41 @@ save_to_file (GtkInspectorCssEditor *ce,
 }
 
 static void
-save_response (GtkWidget             *dialog,
-               int                    response,
-               GtkInspectorCssEditor *ce)
+save_response (GObject *source,
+               GAsyncResult *result,
+               gpointer data)
 {
-  gtk_widget_hide (dialog);
+  GtkFileDialog *dialog = GTK_FILE_DIALOG (source);
+  GtkInspectorCssEditor *ce = data;
+  GError *error = NULL;
+  GFile *file;
 
-  if (response == GTK_RESPONSE_ACCEPT)
+  file = gtk_file_dialog_save_finish (dialog, result, &error);
+  if (file)
     {
-      GFile *file = gtk_file_chooser_get_file (GTK_FILE_CHOOSER (dialog));
       save_to_file (ce, file);
       g_object_unref (file);
     }
-
-  gtk_window_destroy (GTK_WINDOW (dialog));
+  else
+    {
+      g_print ("Error saving css: %s\n", error->message);
+      g_error_free (error);
+    }
 }
 
 static void
 save_clicked (GtkButton             *button,
               GtkInspectorCssEditor *ce)
 {
-  GtkWidget *dialog;
+  GtkFileDialog *dialog;
 
-  dialog = gtk_file_chooser_dialog_new ("",
-                                        GTK_WINDOW (gtk_widget_get_root (GTK_WIDGET (ce))),
-                                        GTK_FILE_CHOOSER_ACTION_SAVE,
-                                        _("_Cancel"), GTK_RESPONSE_CANCEL,
-                                        _("_Save"), GTK_RESPONSE_ACCEPT,
-                                        NULL);
-  gtk_file_chooser_set_current_name (GTK_FILE_CHOOSER (dialog), "custom.css");
-  gtk_dialog_set_default_response (GTK_DIALOG (dialog), GTK_RESPONSE_ACCEPT);
-  gtk_window_set_modal (GTK_WINDOW (dialog), TRUE);
-  g_signal_connect (dialog, "response", G_CALLBACK (save_response), ce);
-  gtk_widget_show (dialog);
+  dialog = gtk_file_dialog_new ();
+  gtk_file_dialog_set_initial_name (dialog, "custom.css");
+  gtk_file_dialog_save (dialog,
+                        GTK_WINDOW (gtk_widget_get_root (GTK_WIDGET (ce))),
+                        NULL,
+                        save_response, ce);
+  g_object_unref (dialog);
 }
 
 static void
@@ -264,7 +290,7 @@ update_style (GtkInspectorCssEditor *ce)
   ce->priv->errors = NULL;
 
   text = get_current_text (ce->priv->text);
-  gtk_css_provider_load_from_data (ce->priv->provider, text, -1);
+  gtk_css_provider_load_from_string (ce->priv->provider, text);
   g_free (text);
 }
 
@@ -320,7 +346,12 @@ show_parsing_error (GtkCssProvider        *provider,
                                           end->line_bytes);
 
   if (error->domain == GTK_CSS_PARSER_WARNING)
-    tag_name = "warning";
+    {
+      if (error->code == GTK_CSS_PARSER_WARNING_DEPRECATED)
+        tag_name = "deprecation";
+      else
+        tag_name = "warning";
+    }
   else
     tag_name = "error";
 
@@ -411,6 +442,7 @@ gtk_inspector_css_editor_class_init (GtkInspectorCssEditorClass *klass)
   gtk_widget_class_bind_template_child_private (widget_class, GtkInspectorCssEditor, view);
   gtk_widget_class_bind_template_child_private (widget_class, GtkInspectorCssEditor, disable_button);
   gtk_widget_class_bind_template_callback (widget_class, disable_toggled);
+  gtk_widget_class_bind_template_callback (widget_class, toggle_deprecations);
   gtk_widget_class_bind_template_callback (widget_class, save_clicked);
   gtk_widget_class_bind_template_callback (widget_class, text_changed);
   gtk_widget_class_bind_template_callback (widget_class, query_tooltip_cb);

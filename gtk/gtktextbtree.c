@@ -53,7 +53,7 @@
  */
 
 #include "config.h"
-#include "gtktextbtree.h"
+#include "gtktextbtreeprivate.h"
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -65,8 +65,8 @@
 #include "gtktextiterprivate.h"
 #include "gtkdebug.h"
 #include "gtktextmarkprivate.h"
-#include "gtktextsegment.h"
-#include "gtkpango.h"
+#include "gtktextsegmentprivate.h"
+#include "gtkpangoprivate.h"
 #include "gdkprivate.h"
 
 /*
@@ -395,7 +395,7 @@ _gtk_text_btree_new (GtkTextTagTable *table,
 
   /* Create the tree itself */
 
-  tree = g_slice_new0 (GtkTextBTree);
+  tree = g_new0 (GtkTextBTree, 1);
   tree->root_node = root_node;
   tree->table = table;
   tree->views = NULL;
@@ -512,8 +512,9 @@ _gtk_text_btree_unref (GtkTextBTree *tree)
       tree->insert_mark = NULL;
       g_object_unref (tree->selection_bound_mark);
       tree->selection_bound_mark = NULL;
+      tree->chars_changed_stamp = 0;
 
-      g_slice_free (GtkTextBTree, tree);
+      g_free (tree);
     }
 }
 
@@ -740,10 +741,8 @@ _gtk_text_btree_delete (GtkTextIter *start,
 
   tree = _gtk_text_iter_get_btree (start);
 
-#ifdef G_ENABLE_DEBUG
   if (GTK_DEBUG_CHECK (TEXT))
     _gtk_text_btree_check (tree);
-#endif
 
   /* Broadcast the need for redisplay before we break the iterators */
   DV (g_print ("invalidating due to deleting some text (%s)\n", G_STRLOC));
@@ -1064,10 +1063,8 @@ _gtk_text_btree_delete (GtkTextIter *start,
   chars_changed (tree);
   segments_changed (tree);
 
-#ifdef G_ENABLE_DEBUG
   if (GTK_DEBUG_CHECK (TEXT))
     _gtk_text_btree_check (tree);
-#endif
 
   /* Re-initialize our iterators */
   _gtk_text_btree_get_iter_at_line (tree, start, start_line, start_byte_offset);
@@ -1349,10 +1346,8 @@ find_line_by_y (GtkTextBTree *tree, BTreeView *view,
 {
   int current_y = 0;
 
-#ifdef G_ENABLE_DEBUG
   if (GTK_DEBUG_CHECK (TEXT))
     _gtk_text_btree_check (tree);
-#endif
 
   if (node->level == 0)
     {
@@ -1539,7 +1534,7 @@ _gtk_text_btree_add_view (GtkTextBTree *tree,
 
   g_return_if_fail (tree != NULL);
 
-  view = g_slice_new (BTreeView);
+  view = g_new (BTreeView, 1);
 
   view->view_id = layout;
   view->layout = layout;
@@ -1561,7 +1556,7 @@ _gtk_text_btree_add_view (GtkTextBTree *tree,
    */
   last_line = get_last_line (tree);
 
-  line_data = g_slice_new (GtkTextLineData);
+  line_data = g_new (GtkTextLineData, 1);
   line_data->view_id = layout;
   line_data->next = NULL;
   line_data->width = 0;
@@ -1607,14 +1602,11 @@ _gtk_text_btree_remove_view (GtkTextBTree *tree,
    */
   last_line = get_last_line (tree);
   line_data = _gtk_text_line_remove_data (last_line, view_id);
-  g_slice_free (GtkTextLineData, line_data);
+  g_free (line_data);
 
   gtk_text_btree_node_remove_view (view, tree->root_node, view_id);
 
-  view->layout = (gpointer) 0xdeadbeef;
-  view->view_id = (gpointer) 0xdeadbeef;
-
-  g_slice_free (BTreeView, view);
+  g_free (view);
 }
 
 void
@@ -1665,7 +1657,7 @@ static IterStack*
 iter_stack_new (void)
 {
   IterStack *stack;
-  stack = g_slice_new (IterStack);
+  stack = g_new (IterStack, 1);
   stack->iters = NULL;
   stack->count = 0;
   stack->allocated = 0;
@@ -1704,7 +1696,7 @@ static void
 iter_stack_free (IterStack *stack)
 {
   g_free (stack->iters);
-  g_slice_free (IterStack, stack);
+  g_free (stack);
 }
 
 static void
@@ -2001,10 +1993,8 @@ _gtk_text_btree_tag (const GtkTextIter *start_orig,
 
   queue_tag_redisplay (tree, tag, &start, &end);
 
-#ifdef G_ENABLE_DEBUG
   if (GTK_DEBUG_CHECK (TEXT))
     _gtk_text_btree_check (tree);
-#endif
 }
 
 
@@ -2415,7 +2405,6 @@ _gtk_text_btree_get_text (const GtkTextIter *start_orig,
   GtkTextLineSegment *seg;
   GtkTextLineSegment *end_seg;
   GString *retval;
-  char *str;
   GtkTextIter iter;
   GtkTextIter start;
   GtkTextIter end;
@@ -2447,9 +2436,7 @@ _gtk_text_btree_get_text (const GtkTextIter *start_orig,
 
   copy_segment (retval, include_hidden, include_nonchars, &iter, &end);
 
-  str = retval->str;
-  g_string_free (retval, FALSE);
-  return str;
+  return g_string_free (retval, FALSE);
 }
 
 int
@@ -2744,10 +2731,8 @@ real_set_mark (GtkTextBTree      *tree,
 
   iter = *where;
 
-#ifdef G_ENABLE_DEBUG
   if (GTK_DEBUG_CHECK (TEXT))
     _gtk_text_iter_check (&iter);
-#endif
 
   if (mark != NULL)
     {
@@ -2803,10 +2788,8 @@ real_set_mark (GtkTextBTree      *tree,
                              mark);
     }
 
-#ifdef G_ENABLE_DEBUG
   if (GTK_DEBUG_CHECK (TEXT))
     _gtk_text_iter_check (&iter);
-#endif
 
   /* Link mark into new location */
   gtk_text_btree_link_segment (mark, &iter);
@@ -2820,13 +2803,11 @@ real_set_mark (GtkTextBTree      *tree,
 
   redisplay_mark_if_visible (mark);
 
-#ifdef G_ENABLE_DEBUG
   if (GTK_DEBUG_CHECK (TEXT))
     {
       _gtk_text_iter_check (&iter);
       _gtk_text_btree_check (tree);
     }
-#endif
 
   return mark;
 }
@@ -3613,7 +3594,7 @@ _gtk_text_line_data_new (GtkTextLayout *layout,
 {
   GtkTextLineData *line_data;
 
-  line_data = g_slice_new (GtkTextLineData);
+  line_data = g_new (GtkTextLineData, 1);
 
   line_data->view_id = layout;
   line_data->next = NULL;
@@ -3771,8 +3752,7 @@ _gtk_text_line_char_index (GtkTextLine *target_line)
   tos--;
 
   /* Check that we have the root node on top of the stack. */
-  g_assert (node_stack != NULL &&
-            node_stack[tos] != NULL &&
+  g_assert (node_stack[tos] != NULL &&
             node_stack[tos]->parent == NULL);
 
   /* Add up chars in all nodes before the nodes in our stack.
@@ -4341,10 +4321,8 @@ _gtk_text_line_next_could_contain_tag (GtkTextLine  *line,
 
   g_return_val_if_fail (line != NULL, NULL);
 
-#ifdef G_ENABLE_DEBUG
   if (GTK_DEBUG_CHECK (TEXT))
     _gtk_text_btree_check (tree);
-#endif
 
   if (tag == NULL)
     {
@@ -4506,10 +4484,8 @@ _gtk_text_line_previous_could_contain_tag (GtkTextLine  *line,
 
   g_return_val_if_fail (line != NULL, NULL);
 
-#ifdef G_ENABLE_DEBUG
   if (GTK_DEBUG_CHECK (TEXT))
     _gtk_text_btree_check (tree);
-#endif
 
   if (tag == NULL)
     {
@@ -4703,7 +4679,12 @@ _gtk_text_line_previous_could_contain_tag (GtkTextLine  *line,
 static void
 summary_list_destroy (Summary *summary)
 {
-  g_slice_free_chain (Summary, summary, next);
+  while (summary)
+    {
+      Summary *next = summary->next;
+      g_free (summary);
+      summary = next;
+    }
 }
 
 static GtkTextLine*
@@ -4737,7 +4718,7 @@ gtk_text_line_new (void)
 {
   GtkTextLine *line;
 
-  line = g_slice_new0 (GtkTextLine);
+  line = g_new0 (GtkTextLine, 1);
   line->dir_strong = PANGO_DIRECTION_NEUTRAL;
   line->dir_propagated_forward = PANGO_DIRECTION_NEUTRAL;
   line->dir_propagated_back = PANGO_DIRECTION_NEUTRAL;
@@ -4768,7 +4749,7 @@ gtk_text_line_destroy (GtkTextBTree *tree, GtkTextLine *line)
       ld = next;
     }
 
-  g_slice_free (GtkTextLine, line);
+  g_free (line);
 }
 
 static void
@@ -4829,7 +4810,7 @@ node_data_new (gpointer  view_id,
 {
   NodeData *nd;
 
-  nd = g_slice_new (NodeData);
+  nd = g_new (NodeData, 1);
 
   nd->view_id = view_id;
   nd->next = next;
@@ -4843,13 +4824,18 @@ node_data_new (gpointer  view_id,
 static inline void
 node_data_destroy (NodeData *nd)
 {
-  g_slice_free (NodeData, nd);
+  g_free (nd);
 }
 
 static inline void
 node_data_list_destroy (NodeData *nd)
 {
-  g_slice_free_chain (NodeData, nd, next);
+  while (nd)
+    {
+      NodeData *next = nd->next;
+      g_free (nd);
+      nd = next;
+    }
 }
 
 static inline NodeData*
@@ -4872,7 +4858,7 @@ summary_destroy (Summary *summary)
   summary->info = (void*)0x1;
   summary->toggle_count = 567;
   summary->next = (void*)0x1;
-  g_slice_free (Summary, summary);
+  g_free (summary);
 }
 
 static GtkTextBTreeNode*
@@ -4880,7 +4866,7 @@ gtk_text_btree_node_new (void)
 {
   GtkTextBTreeNode *node;
 
-  node = g_slice_new (GtkTextBTreeNode);
+  node = g_new (GtkTextBTreeNode, 1);
 
   node->node_data = NULL;
 
@@ -4910,7 +4896,7 @@ gtk_text_btree_node_adjust_toggle_count (GtkTextBTreeNode  *node,
     {
       /* didn't find a summary for our tag. */
       g_return_if_fail (adjust > 0);
-      summary = g_slice_new (Summary);
+      summary = g_new (Summary, 1);
       summary->info = info;
       summary->toggle_count = adjust;
       summary->next = node->summary;
@@ -5281,10 +5267,8 @@ _gtk_text_btree_validate (GtkTextBTree *tree,
       if (new_height)
         *new_height = state.new_height;
 
-#ifdef G_ENABLE_DEBUG
       if (GTK_DEBUG_CHECK (TEXT))
         _gtk_text_btree_check (tree);
-#endif
 
       return TRUE;
     }
@@ -5532,7 +5516,7 @@ gtk_text_btree_node_free_empty (GtkTextBTree *tree,
 
   summary_list_destroy (node->summary);
   node_data_list_destroy (node->node_data);
-  g_slice_free (GtkTextBTreeNode, node);
+  g_free (node);
 }
 
 static NodeData*
@@ -5978,10 +5962,8 @@ post_insert_fixup (GtkTextBTree *tree,
       gtk_text_btree_rebalance (tree, node);
     }
 
-#ifdef G_ENABLE_DEBUG
   if (GTK_DEBUG_CHECK (TEXT))
     _gtk_text_btree_check (tree);
-#endif
 }
 
 static GtkTextTagInfo*
@@ -6017,7 +5999,7 @@ gtk_text_btree_get_tag_info (GtkTextBTree *tree,
     {
       /* didn't find it, create. */
 
-      info = g_slice_new (GtkTextTagInfo);
+      info = g_new (GtkTextTagInfo, 1);
 
       info->tag = tag;
       g_object_ref (tag);
@@ -6058,7 +6040,7 @@ gtk_text_btree_remove_tag_info (GtkTextBTree *tree,
 
           g_object_unref (info->tag);
 
-          g_slice_free (GtkTextTagInfo, info);
+          g_free (info);
           return;
         }
 
@@ -6358,7 +6340,7 @@ _gtk_change_node_toggle_count (GtkTextBTreeNode *node,
                */
 
               GtkTextBTreeNode *rootnode = info->tag_root;
-              summary = g_slice_new (Summary);
+              summary = g_new (Summary, 1);
               summary->info = info;
               summary->toggle_count = info->toggle_count - delta;
               summary->next = rootnode->summary;
@@ -6367,7 +6349,7 @@ _gtk_change_node_toggle_count (GtkTextBTreeNode *node,
               rootLevel = rootnode->level;
               info->tag_root = rootnode;
             }
-          summary = g_slice_new (Summary);
+          summary = g_new (Summary, 1);
           summary->info = info;
           summary->toggle_count = delta;
           summary->next = node->summary;
@@ -6510,10 +6492,8 @@ gtk_text_btree_link_segment (GtkTextLineSegment *seg,
   cleanup_line (line);
   segments_changed (tree);
 
-#ifdef G_ENABLE_DEBUG
   if (GTK_DEBUG_CHECK (TEXT))
     _gtk_text_btree_check (tree);
-#endif
 }
 
 static void
@@ -6607,7 +6587,6 @@ _gtk_toggle_segment_check_func (GtkTextLineSegment *segPtr,
 /*
  * Debug
  */
-#ifdef G_ENABLE_DEBUG
 static void
 gtk_text_btree_node_view_check_consistency (GtkTextBTree     *tree,
                                             GtkTextBTreeNode *node,
@@ -7054,7 +7033,6 @@ _gtk_text_btree_check (GtkTextBTree *tree)
                seg->body.chars);
     }
 }
-#endif /* G_ENABLE_DEBUG */
 
 void _gtk_text_btree_spew_line (GtkTextBTree* tree, GtkTextLine* line);
 void _gtk_text_btree_spew_segment (GtkTextBTree* tree, GtkTextLineSegment* seg);

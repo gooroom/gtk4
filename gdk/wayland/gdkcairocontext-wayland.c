@@ -21,6 +21,7 @@
 #include "gdkcairocontext-wayland.h"
 
 #include "gdkprivate-wayland.h"
+#include "gdksurface-wayland-private.h"
 
 #include "gdkprofilerprivate.h"
 
@@ -119,18 +120,16 @@ static const struct wl_buffer_listener buffer_listener = {
 static cairo_surface_t *
 gdk_wayland_cairo_context_create_surface (GdkWaylandCairoContext *self)
 {
-  GdkWaylandDisplay *display_wayland = GDK_WAYLAND_DISPLAY (gdk_draw_context_get_display (GDK_DRAW_CONTEXT (self)));
-  GdkSurface *surface = gdk_draw_context_get_surface (GDK_DRAW_CONTEXT (self));
+  GdkDrawContext *draw_context = GDK_DRAW_CONTEXT (self);
+  GdkWaylandDisplay *display_wayland = GDK_WAYLAND_DISPLAY (gdk_draw_context_get_display (draw_context));
   cairo_surface_t *cairo_surface;
   struct wl_buffer *buffer;
   cairo_region_t *region;
-  int width, height;
+  guint width, height;
 
-  width = gdk_surface_get_width (surface);
-  height = gdk_surface_get_height (surface);
-  cairo_surface = _gdk_wayland_display_create_shm_surface (display_wayland,
-                                                           width, height,
-                                                           gdk_surface_get_scale_factor (surface));
+  gdk_draw_context_get_buffer_size (draw_context, &width, &height);
+  cairo_surface = gdk_wayland_display_create_shm_surface (display_wayland,
+                                                          width, height);
   buffer = _gdk_wayland_shm_surface_get_wl_buffer (cairo_surface);
   wl_buffer_add_listener (buffer, &buffer_listener, cairo_surface);
   gdk_wayland_cairo_context_add_surface (self, cairo_surface);
@@ -143,14 +142,17 @@ gdk_wayland_cairo_context_create_surface (GdkWaylandCairoContext *self)
 }
 
 static void
-gdk_wayland_cairo_context_begin_frame (GdkDrawContext *draw_context,
-                                       gboolean        prefers_high_depth,
-                                       cairo_region_t *region)
+gdk_wayland_cairo_context_begin_frame (GdkDrawContext  *draw_context,
+                                       GdkMemoryDepth   depth,
+                                       cairo_region_t  *region,
+                                       GdkColorState  **out_color_state,
+                                       GdkMemoryDepth  *out_depth)
 {
   GdkWaylandCairoContext *self = GDK_WAYLAND_CAIRO_CONTEXT (draw_context);
   const cairo_region_t *surface_region;
   GSList *l;
   cairo_t *cr;
+  GdkSurface *surface = gdk_draw_context_get_surface (draw_context);
 
   if (self->cached_surface)
     self->paint_surface = g_steal_pointer (&self->cached_surface);
@@ -172,6 +174,9 @@ gdk_wayland_cairo_context_begin_frame (GdkDrawContext *draw_context,
   gdk_cairo_region (cr, region);
   cairo_fill (cr);
   cairo_destroy (cr);
+
+  *out_color_state = gdk_surface_get_color_state (surface);
+  *out_depth = GDK_MEMORY_U8;
 }
 
 static void
@@ -185,12 +190,20 @@ gdk_wayland_cairo_context_end_frame (GdkDrawContext *draw_context,
   gdk_wayland_surface_attach_image (surface, self->paint_surface, painted);
   gdk_wayland_surface_request_frame (surface);
 
-  gdk_profiler_add_mark (GDK_PROFILER_CURRENT_TIME, 0, "wayland", "surface commit");
+  gdk_profiler_add_mark (GDK_PROFILER_CURRENT_TIME, 0, "Wayland surface commit", NULL);
   gdk_wayland_surface_commit (surface);
   gdk_wayland_surface_notify_committed (surface);
 
   gdk_wayland_cairo_context_surface_clear_region (self->paint_surface);
   self->paint_surface = NULL;
+}
+
+static void
+gdk_wayland_cairo_context_empty_frame (GdkDrawContext *draw_context)
+{
+  GdkSurface *surface = gdk_draw_context_get_surface (draw_context);
+
+  gdk_wayland_surface_handle_empty_frame (surface);
 }
 
 static void
@@ -240,6 +253,7 @@ gdk_wayland_cairo_context_class_init (GdkWaylandCairoContextClass *klass)
 
   draw_context_class->begin_frame = gdk_wayland_cairo_context_begin_frame;
   draw_context_class->end_frame = gdk_wayland_cairo_context_end_frame;
+  draw_context_class->empty_frame = gdk_wayland_cairo_context_empty_frame;
   draw_context_class->surface_resized = gdk_wayland_cairo_context_surface_resized;
 
   cairo_context_class->cairo_create = gdk_wayland_cairo_context_cairo_create;

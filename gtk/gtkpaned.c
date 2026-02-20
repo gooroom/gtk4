@@ -26,6 +26,7 @@
 
 #include "gtkpaned.h"
 
+#include "gtkaccessiblerange.h"
 #include "gtkcssboxesprivate.h"
 #include "gtkeventcontrollermotion.h"
 #include "gtkgesturepan.h"
@@ -37,15 +38,19 @@
 #include "gtktypebuiltins.h"
 #include "gtkwidgetprivate.h"
 #include "gtkbuildable.h"
+#include "gtkbuilderprivate.h"
 
 #include <math.h>
 
 /**
  * GtkPaned:
  *
- * A widget with two panes, arranged either horizontally or vertically.
+ * Arranges its children in two panes, horizontally or vertically.
  *
- * ![An example GtkPaned](panes.png)
+ * <picture>
+ *   <source srcset="panes-dark.png" media="(prefers-color-scheme: dark)">
+ *   <img alt="An example GtkPaned" src="panes.png">
+ * </picture>
  *
  * The division between the two panes is adjustable by the user
  * by dragging a handle.
@@ -72,6 +77,17 @@
  *
  * The application can set the position of the slider as if it were set
  * by the user, by calling [method@Gtk.Paned.set_position].
+ *
+ * # Shortcuts and Gestures
+ *
+ * The following signals have default keybindings:
+ *
+ * - [signal@Gtk.Paned::accept-position]
+ * - [signal@Gtk.Paned::cancel-position]
+ * - [signal@Gtk.Paned::cycle-child-focus]
+ * - [signal@Gtk.Paned::cycle-handle-focus]
+ * - [signal@Gtk.Paned::move-handle]
+ * - [signal@Gtk.Paned::toggle-handle-focus]
  *
  * # CSS nodes
  *
@@ -101,13 +117,13 @@
  * gtk_widget_set_size_request (hpaned, 200, -1);
  *
  * gtk_paned_set_start_child (GTK_PANED (hpaned), frame1);
- * gtk_paned_set_start_child_resize (GTK_PANED (hpaned), TRUE);
- * gtk_paned_set_start_child_shrink (GTK_PANED (hpaned), FALSE);
+ * gtk_paned_set_resize_start_child (GTK_PANED (hpaned), TRUE);
+ * gtk_paned_set_shrink_start_child (GTK_PANED (hpaned), FALSE);
  * gtk_widget_set_size_request (frame1, 50, -1);
  *
  * gtk_paned_set_end_child (GTK_PANED (hpaned), frame2);
- * gtk_paned_set_end_child_resize (GTK_PANED (hpaned), FALSE);
- * gtk_paned_set_end_child_shrink (GTK_PANED (hpaned), FALSE);
+ * gtk_paned_set_resize_end_child (GTK_PANED (hpaned), FALSE);
+ * gtk_paned_set_shrink_end_child (GTK_PANED (hpaned), FALSE);
  * gtk_widget_set_size_request (frame2, 50, -1);
  * ```
  */
@@ -246,8 +262,12 @@ static void     update_drag                     (GtkPaned         *paned,
 
 static void gtk_paned_buildable_iface_init (GtkBuildableIface *iface);
 
+static void gtk_paned_accessible_range_init (GtkAccessibleRangeInterface *iface);
+
 G_DEFINE_TYPE_WITH_CODE (GtkPaned, gtk_paned, GTK_TYPE_WIDGET,
                          G_IMPLEMENT_INTERFACE (GTK_TYPE_ORIENTABLE, NULL)
+                         G_IMPLEMENT_INTERFACE (GTK_TYPE_ACCESSIBLE_RANGE,
+                                                gtk_paned_accessible_range_init)
                          G_IMPLEMENT_INTERFACE (GTK_TYPE_BUILDABLE,
                                                 gtk_paned_buildable_iface_init))
 
@@ -416,7 +436,7 @@ gtk_paned_class_init (GtkPanedClass *class)
   class->cancel_position = gtk_paned_cancel_position;
 
   /**
-   * GtkPaned:position: (attributes org.gtk.Property.get=gtk_paned_get_position org.gtk.Property.set=gtk_paned_set_position)
+   * GtkPaned:position:
    *
    * Position of the separator in pixels, from the left/top.
    */
@@ -464,7 +484,7 @@ gtk_paned_class_init (GtkPanedClass *class)
                       GTK_PARAM_READABLE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkPaned:wide-handle: (attributes org.gtk.Property.get=gtk_paned_get_wide_handle org.gtk.Property.set=gtk_paned_set_wide_handle)
+   * GtkPaned:wide-handle:
    *
    * Whether the `GtkPaned` should provide a stronger visual separation.
    *
@@ -477,7 +497,7 @@ gtk_paned_class_init (GtkPanedClass *class)
                           GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkPaned:resize-start-child: (attributes org.gtk.Property.get=gtk_paned_get_resize_start_child org.gtk.Property.set=gtk_paned_set_resize_start_child)
+   * GtkPaned:resize-start-child:
    *
    * Determines whether the first child expands and shrinks
    * along with the paned widget.
@@ -488,7 +508,7 @@ gtk_paned_class_init (GtkPanedClass *class)
                           GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkPaned:resize-end-child: (attributes org.gtk.Property.get=gtk_paned_get_resize_end_child org.gtk.Property.set=gtk_paned_set_resize_end_child)
+   * GtkPaned:resize-end-child:
    *
    * Determines whether the second child expands and shrinks
    * along with the paned widget.
@@ -499,7 +519,7 @@ gtk_paned_class_init (GtkPanedClass *class)
                           GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkPaned:shrink-start-child: (attributes org.gtk.Property.get=gtk_paned_get_shrink_start_child org.gtk.Property.set=gtk_paned_set_shrink_start_child)
+   * GtkPaned:shrink-start-child:
    *
    * Determines whether the first child can be made smaller
    * than its requisition.
@@ -510,7 +530,7 @@ gtk_paned_class_init (GtkPanedClass *class)
                           GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkPaned:shrink-end-child: (attributes org.gtk.Property.get=gtk_paned_get_shrink_end_child org.gtk.Property.set=gtk_paned_set_shrink_end_child)
+   * GtkPaned:shrink-end-child:
    *
    * Determines whether the second child can be made smaller
    * than its requisition.
@@ -521,7 +541,7 @@ gtk_paned_class_init (GtkPanedClass *class)
                           GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkPaned:start-child: (attributes org.gtk.Property.get=gtk_paned_get_start_child org.gtk.Property.set=gtk_paned_set_start_child)
+   * GtkPaned:start-child:
    *
    * The first child.
    */
@@ -531,7 +551,7 @@ gtk_paned_class_init (GtkPanedClass *class)
                           GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkPaned:end-child: (attributes org.gtk.Property.get=gtk_paned_get_end_child org.gtk.Property.set=gtk_paned_set_end_child)
+   * GtkPaned:end-child:
    *
    * The second child.
    */
@@ -553,6 +573,8 @@ gtk_paned_class_init (GtkPanedClass *class)
    * This is a [keybinding signal](class.SignalAction.html).
    *
    * The default binding is <kbd>F6</kbd>.
+   *
+   * Returns: whether the behavior was cycled
    */
   signals [CYCLE_CHILD_FOCUS] =
     g_signal_new (I_("cycle-child-focus"),
@@ -563,6 +585,9 @@ gtk_paned_class_init (GtkPanedClass *class)
                   _gtk_marshal_BOOLEAN__BOOLEAN,
                   G_TYPE_BOOLEAN, 1,
                   G_TYPE_BOOLEAN);
+  g_signal_set_va_marshaller (signals[CYCLE_CHILD_FOCUS],
+                              G_TYPE_FROM_CLASS (object_class),
+                              _gtk_marshal_BOOLEAN__BOOLEANv);
 
   /**
    * GtkPaned::toggle-handle-focus:
@@ -574,6 +599,8 @@ gtk_paned_class_init (GtkPanedClass *class)
    * This is a [keybinding signal](class.SignalAction.html).
    *
    * The default binding is <kbd>Tab</kbd>.
+   *
+   * Return: whether handle focus was toggled
    */
   signals [TOGGLE_HANDLE_FOCUS] =
     g_signal_new (I_("toggle-handle-focus"),
@@ -583,6 +610,9 @@ gtk_paned_class_init (GtkPanedClass *class)
                   NULL, NULL,
                   _gtk_marshal_BOOLEAN__VOID,
                   G_TYPE_BOOLEAN, 0);
+  g_signal_set_va_marshaller (signals[TOGGLE_HANDLE_FOCUS],
+                              G_TYPE_FROM_CLASS (object_class),
+                              _gtk_marshal_BOOLEAN__VOIDv);
 
   /**
    * GtkPaned::move-handle:
@@ -592,6 +622,15 @@ gtk_paned_class_init (GtkPanedClass *class)
    * Emitted to move the handle with key bindings.
    *
    * This is a [keybinding signal](class.SignalAction.html).
+   *
+   * The default bindings for this signal are
+   * <kbd>Ctrl</kbd>+<kbd>←</kbd>, <kbd>←</kbd>,
+   * <kbd>Ctrl</kbd>+<kbd>→</kbd>, <kbd>→</kbd>,
+   * <kbd>Ctrl</kbd>+<kbd>↑</kbd>, <kbd>↑</kbd>,
+   * <kbd>Ctrl</kbd>+<kbd>↓</kbd>, <kbd>↓</kbd>,
+   * <kbd>PgUp</kbd>, <kbd>PgDn</kbd>, <kbd>Home</kbd>, <kbd>End</kbd>.
+   *
+   * Returns: whether the handle was moved
    */
   signals[MOVE_HANDLE] =
     g_signal_new (I_("move-handle"),
@@ -602,6 +641,9 @@ gtk_paned_class_init (GtkPanedClass *class)
                   _gtk_marshal_BOOLEAN__ENUM,
                   G_TYPE_BOOLEAN, 1,
                   GTK_TYPE_SCROLL_TYPE);
+  g_signal_set_va_marshaller (signals[MOVE_HANDLE],
+                              G_TYPE_FROM_CLASS (object_class),
+                              _gtk_marshal_BOOLEAN__ENUMv);
 
   /**
    * GtkPaned::cycle-handle-focus:
@@ -614,6 +656,8 @@ gtk_paned_class_init (GtkPanedClass *class)
    * This is a [keybinding signal](class.SignalAction.html).
    *
    * The default binding for this signal is <kbd>F8</kbd>.
+   *
+   * Returns: whether the behavior was cycled
    */
   signals [CYCLE_HANDLE_FOCUS] =
     g_signal_new (I_("cycle-handle-focus"),
@@ -624,6 +668,9 @@ gtk_paned_class_init (GtkPanedClass *class)
                   _gtk_marshal_BOOLEAN__BOOLEAN,
                   G_TYPE_BOOLEAN, 1,
                   G_TYPE_BOOLEAN);
+  g_signal_set_va_marshaller (signals[CYCLE_HANDLE_FOCUS],
+                              G_TYPE_FROM_CLASS (object_class),
+                              _gtk_marshal_BOOLEAN__BOOLEANv);
 
   /**
    * GtkPaned::accept-position:
@@ -636,6 +683,8 @@ gtk_paned_class_init (GtkPanedClass *class)
    *
    * The default binding for this signal is <kbd>Return</kbd> or
    * <kbd>Space</kbd>.
+   *
+   * Returns: whether the position was accepted
    */
   signals [ACCEPT_POSITION] =
     g_signal_new (I_("accept-position"),
@@ -645,6 +694,9 @@ gtk_paned_class_init (GtkPanedClass *class)
                   NULL, NULL,
                   _gtk_marshal_BOOLEAN__VOID,
                   G_TYPE_BOOLEAN, 0);
+  g_signal_set_va_marshaller (signals[ACCEPT_POSITION],
+                              G_TYPE_FROM_CLASS (object_class),
+                              _gtk_marshal_BOOLEAN__VOIDv);
 
   /**
    * GtkPaned::cancel-position:
@@ -659,6 +711,8 @@ gtk_paned_class_init (GtkPanedClass *class)
    * This is a [keybinding signal](class.SignalAction.html).
    *
    * The default binding for this signal is <kbd>Escape</kbd>.
+   *
+   * Returns: whether the position was canceled
    */
   signals [CANCEL_POSITION] =
     g_signal_new (I_("cancel-position"),
@@ -668,6 +722,9 @@ gtk_paned_class_init (GtkPanedClass *class)
                   NULL, NULL,
                   _gtk_marshal_BOOLEAN__VOID,
                   G_TYPE_BOOLEAN, 0);
+  g_signal_set_va_marshaller (signals[CANCEL_POSITION],
+                              G_TYPE_FROM_CLASS (object_class),
+                              _gtk_marshal_BOOLEAN__VOIDv);
 
   /* F6 and friends */
   gtk_widget_class_add_binding_signal (widget_class,
@@ -766,18 +823,21 @@ gtk_paned_buildable_add_child (GtkBuildable *buildable,
 
   if (g_strcmp0 (type, "start") == 0)
     {
+      gtk_buildable_child_deprecation_warning (buildable, builder, "start", "start-child");
       gtk_paned_set_start_child (self, GTK_WIDGET (child));
       gtk_paned_set_resize_start_child (self, FALSE);
       gtk_paned_set_shrink_start_child (self, TRUE);
     }
   else if (g_strcmp0 (type, "end") == 0)
     {
+      gtk_buildable_child_deprecation_warning (buildable, builder, "end", "end-child");
       gtk_paned_set_end_child (self, GTK_WIDGET (child));
       gtk_paned_set_resize_end_child (self, TRUE);
       gtk_paned_set_shrink_end_child (self, TRUE);
     }
   else if (type == NULL && GTK_IS_WIDGET (child))
     {
+      gtk_buildable_child_deprecation_warning (buildable, builder, NULL, "start-child or end-child");
       if (self->start_child == NULL)
         {
           gtk_paned_set_start_child (self, GTK_WIDGET (child));
@@ -802,6 +862,20 @@ gtk_paned_buildable_iface_init (GtkBuildableIface *iface)
 {
   parent_buildable_iface = g_type_interface_peek_parent (iface);
   iface->add_child = gtk_paned_buildable_add_child;
+}
+
+static gboolean
+accessible_range_set_current_value (GtkAccessibleRange *accessible_range,
+                                    double              value)
+{
+  gtk_paned_set_position (GTK_PANED (accessible_range), (int) value + 0.5);
+  return TRUE;
+}
+
+static void
+gtk_paned_accessible_range_init (GtkAccessibleRangeInterface *iface)
+{
+  iface->set_current_value = accessible_range_set_current_value;
 }
 
 static gboolean
@@ -849,6 +923,14 @@ gesture_drag_begin_cb (GtkGestureDrag *gesture,
   GdkDevice *device;
   gboolean is_touch;
 
+  /* Only drag the handle when it's visible */
+  if (!gtk_widget_get_child_visible (paned->handle_widget))
+    {
+      gtk_gesture_set_state (GTK_GESTURE (gesture),
+                             GTK_EVENT_SEQUENCE_DENIED);
+      return;
+    }
+
   sequence = gtk_gesture_single_get_current_sequence (GTK_GESTURE_SINGLE (gesture));
   event = gtk_gesture_get_last_event (GTK_GESTURE (gesture), sequence);
   device = gdk_event_get_device (event);
@@ -874,6 +956,9 @@ gesture_drag_begin_cb (GtkGestureDrag *gesture,
         paned->drag_pos = start_x - handle_area.origin.x;
       else
         paned->drag_pos = start_y - handle_area.origin.y;
+
+      if (!gtk_paned_get_wide_handle (paned))
+        paned->drag_pos -= HANDLE_EXTRA_SIZE;
 
       paned->panning = TRUE;
 
@@ -1546,7 +1631,7 @@ gtk_paned_new (GtkOrientation orientation)
 }
 
 /**
- * gtk_paned_set_start_child: (attributes org.gtk.Method.set_property=start-child)
+ * gtk_paned_set_start_child:
  * @paned: a `GtkPaned`
  * @child: (nullable): the widget to add
  *
@@ -1555,11 +1640,14 @@ gtk_paned_new (GtkOrientation orientation)
  * If @child is `NULL`, the existing child will be removed.
  */
 void
-gtk_paned_set_start_child (GtkPaned *paned,
+gtk_paned_set_start_child (GtkPaned  *paned,
                            GtkWidget *child)
 {
   g_return_if_fail (GTK_IS_PANED (paned));
-  g_return_if_fail (child == NULL || GTK_IS_WIDGET (child));
+  g_return_if_fail (child == NULL || paned->start_child == child || gtk_widget_get_parent (child) == NULL);
+
+  if (paned->start_child == child)
+    return;
 
   g_clear_pointer (&paned->start_child, gtk_widget_unparent);
 
@@ -1573,7 +1661,7 @@ gtk_paned_set_start_child (GtkPaned *paned,
 }
 
 /**
- * gtk_paned_get_start_child: (attributes org.gtk.Method.get_property=start-child)
+ * gtk_paned_get_start_child:
  * @paned: a `GtkPaned`
  *
  * Retrieves the start child of the given `GtkPaned`.
@@ -1589,7 +1677,7 @@ gtk_paned_get_start_child (GtkPaned *paned)
 }
 
 /**
- * gtk_paned_set_resize_start_child: (attributes org.gtk.Method.set_property=resize-start-child)
+ * gtk_paned_set_resize_start_child:
  * @paned: a `GtkPaned`
  * @resize: true to let the start child be resized
  *
@@ -1610,7 +1698,7 @@ gtk_paned_set_resize_start_child (GtkPaned *paned,
 }
 
 /**
- * gtk_paned_get_resize_start_child: (attributes org.gtk.Method.get_property=resize-start-child)
+ * gtk_paned_get_resize_start_child:
  * @paned: a `GtkPaned`
  *
  * Returns whether the [property@Gtk.Paned:start-child] can be resized.
@@ -1626,7 +1714,7 @@ gtk_paned_get_resize_start_child (GtkPaned *paned)
 }
 
 /**
- * gtk_paned_set_shrink_start_child: (attributes org.gtk.Method.set_property=shrink-start-child)
+ * gtk_paned_set_shrink_start_child:
  * @paned: a `GtkPaned`
  * @resize: true to let the start child be shrunk
  *
@@ -1647,7 +1735,7 @@ gtk_paned_set_shrink_start_child (GtkPaned *paned,
 }
 
 /**
- * gtk_paned_get_shrink_start_child: (attributes org.gtk.Method.get_property=shrink-start-child)
+ * gtk_paned_get_shrink_start_child:
  * @paned: a `GtkPaned`
  *
  * Returns whether the [property@Gtk.Paned:start-child] can shrink.
@@ -1663,7 +1751,7 @@ gtk_paned_get_shrink_start_child (GtkPaned *paned)
 }
 
 /**
- * gtk_paned_set_end_child: (attributes org.gtk.Method.set_property=end-child)
+ * gtk_paned_set_end_child:
  * @paned: a `GtkPaned`
  * @child: (nullable): the widget to add
  *
@@ -1672,11 +1760,14 @@ gtk_paned_get_shrink_start_child (GtkPaned *paned)
  * If @child is `NULL`, the existing child will be removed.
  */
 void
-gtk_paned_set_end_child (GtkPaned *paned,
+gtk_paned_set_end_child (GtkPaned  *paned,
                          GtkWidget *child)
 {
   g_return_if_fail (GTK_IS_PANED (paned));
-  g_return_if_fail (child == NULL || GTK_IS_WIDGET (child));
+  g_return_if_fail (child == NULL || paned->end_child == child || gtk_widget_get_parent (child) == NULL);
+
+  if (paned->end_child == child)
+    return;
 
   g_clear_pointer (&paned->end_child, gtk_widget_unparent);
 
@@ -1690,7 +1781,7 @@ gtk_paned_set_end_child (GtkPaned *paned,
 }
 
 /**
- * gtk_paned_get_end_child: (attributes org.gtk.Method.get_property=end-child)
+ * gtk_paned_get_end_child:
  * @paned: a `GtkPaned`
  *
  * Retrieves the end child of the given `GtkPaned`.
@@ -1706,7 +1797,7 @@ gtk_paned_get_end_child (GtkPaned *paned)
 }
 
 /**
- * gtk_paned_set_resize_end_child: (attributes org.gtk.Method.set_property=resize-end-child)
+ * gtk_paned_set_resize_end_child:
  * @paned: a `GtkPaned`
  * @resize: true to let the end child be resized
  *
@@ -1727,7 +1818,7 @@ gtk_paned_set_resize_end_child (GtkPaned *paned,
 }
 
 /**
- * gtk_paned_get_resize_end_child: (attributes org.gtk.Method.get_property=resize-end-child)
+ * gtk_paned_get_resize_end_child:
  * @paned: a `GtkPaned`
  *
  * Returns whether the [property@Gtk.Paned:end-child] can be resized.
@@ -1743,7 +1834,7 @@ gtk_paned_get_resize_end_child (GtkPaned *paned)
 }
 
 /**
- * gtk_paned_set_shrink_end_child: (attributes org.gtk.Method.set_property=shrink-end-child)
+ * gtk_paned_set_shrink_end_child:
  * @paned: a `GtkPaned`
  * @resize: true to let the end child be shrunk
  *
@@ -1764,7 +1855,7 @@ gtk_paned_set_shrink_end_child (GtkPaned *paned,
 }
 
 /**
- * gtk_paned_get_shrink_end_child: (attributes org.gtk.Method.get_property=shrink-end-child)
+ * gtk_paned_get_shrink_end_child:
  * @paned: a `GtkPaned`
  *
  * Returns whether the [property@Gtk.Paned:end-child] can shrink.
@@ -1780,7 +1871,7 @@ gtk_paned_get_shrink_end_child (GtkPaned *paned)
 }
 
 /**
- * gtk_paned_get_position: (attributes org.gtk.Method.get_property=position)
+ * gtk_paned_get_position:
  * @paned: a `GtkPaned` widget
  *
  * Obtains the position of the divider between the two panes.
@@ -1796,7 +1887,7 @@ gtk_paned_get_position (GtkPaned  *paned)
 }
 
 /**
- * gtk_paned_set_position: (attributes org.gtk.Method.set_property=position)
+ * gtk_paned_set_position:
  * @paned: a `GtkPaned` widget
  * @position: pixel position of divider, a negative value means that the position
  *   is unset
@@ -2478,7 +2569,7 @@ gtk_paned_toggle_handle_focus (GtkPaned *paned)
 }
 
 /**
- * gtk_paned_set_wide_handle: (attributes org.gtk.Method.set_propery=wide-handle)
+ * gtk_paned_set_wide_handle:
  * @paned: a `GtkPaned`
  * @wide: the new value for the [property@Gtk.Paned:wide-handle] property
  *
@@ -2505,7 +2596,7 @@ gtk_paned_set_wide_handle (GtkPaned *paned,
 }
 
 /**
- * gtk_paned_get_wide_handle: (attributes org.gtk.Method.get_property=wide-handle)
+ * gtk_paned_get_wide_handle:
  * @paned: a `GtkPaned`
  *
  * Gets whether the separator should be wide.

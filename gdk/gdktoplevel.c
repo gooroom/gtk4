@@ -32,7 +32,7 @@
 /**
  * GdkToplevel:
  *
- * A `GdkToplevel` is a freestanding toplevel surface.
+ * A freestanding toplevel surface.
  *
  * The `GdkToplevel` interface provides useful APIs for interacting with
  * the windowing system, such as controlling maximization and size of the
@@ -114,6 +114,33 @@ gdk_toplevel_notify_compute_size (GdkToplevel     *toplevel,
 }
 
 static void
+gdk_toplevel_default_export_handle (GdkToplevel          *toplevel,
+                                    GCancellable         *cancellable,
+                                    GAsyncReadyCallback   callback,
+                                    gpointer              user_data)
+{
+  GTask *task;
+
+  task = g_task_new (toplevel, cancellable, callback, user_data);
+  g_task_return_pointer (task, NULL, NULL);
+  g_object_unref (task);
+}
+
+static char *
+gdk_toplevel_default_export_handle_finish (GdkToplevel   *toplevel,
+                                           GAsyncResult  *result,
+                                           GError       **error)
+{
+  return g_task_propagate_pointer (G_TASK (result), error);
+}
+
+static void
+gdk_toplevel_default_unexport_handle (GdkToplevel *toplevel,
+                                      const char  *handle)
+{
+}
+
+static void
 gdk_toplevel_default_init (GdkToplevelInterface *iface)
 {
   iface->present = gdk_toplevel_default_present;
@@ -125,9 +152,12 @@ gdk_toplevel_default_init (GdkToplevelInterface *iface)
   iface->inhibit_system_shortcuts = gdk_toplevel_default_inhibit_system_shortcuts;
   iface->restore_system_shortcuts = gdk_toplevel_default_restore_system_shortcuts;
   iface->titlebar_gesture = gdk_toplevel_default_titlebar_gesture;
+  iface->export_handle = gdk_toplevel_default_export_handle;
+  iface->export_handle_finish = gdk_toplevel_default_export_handle_finish;
+  iface->unexport_handle = gdk_toplevel_default_unexport_handle;
 
   /**
-   * GdkToplevel:state: (attributes org.gtk.Property.get=gdk_toplevel_get_state)
+   * GdkToplevel:state:
    *
    * The state of the toplevel.
    */
@@ -137,7 +167,7 @@ gdk_toplevel_default_init (GdkToplevelInterface *iface)
                           G_PARAM_READABLE | G_PARAM_STATIC_STRINGS));
 
   /**
-   * GdkToplevel:title: (attributes org.gtk.Property.set=gdk_toplevel_set_title)
+   * GdkToplevel:title:
    *
    * The title of the surface.
    */
@@ -147,7 +177,7 @@ gdk_toplevel_default_init (GdkToplevelInterface *iface)
                            G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY));
 
   /**
-   * GdkToplevel:startup-id: (attributes org.gtk.Property.set=gdk_toplevel_set_startup_id)
+   * GdkToplevel:startup-id:
    *
    * The startup ID of the surface.
    *
@@ -160,7 +190,7 @@ gdk_toplevel_default_init (GdkToplevelInterface *iface)
                            G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY));
 
   /**
-   * GdkToplevel:transient-for: (attributes org.gtk.Property.set=gdk_toplevel_set_transient_for)
+   * GdkToplevel:transient-for:
    *
    * The transient parent of the surface.
    */
@@ -170,7 +200,7 @@ gdk_toplevel_default_init (GdkToplevelInterface *iface)
                            G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY));
 
   /**
-   * GdkToplevel:modal: (attributes org.gtk.Property.set=gdk_toplevel_set_modal)
+   * GdkToplevel:modal:
    *
    * Whether the surface is modal.
    */
@@ -180,7 +210,7 @@ gdk_toplevel_default_init (GdkToplevelInterface *iface)
                             G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY));
 
   /**
-   * GdkToplevel:icon-list: (attributes org.gtk.Property.set=gdk_toplevel_set_icon_list)
+   * GdkToplevel:icon-list:
    *
    * A list of textures to use as icon.
    */
@@ -189,7 +219,7 @@ gdk_toplevel_default_init (GdkToplevelInterface *iface)
                             G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY));
 
   /**
-   * GdkToplevel:decorated: (attributes org.gtk.Property.set=gdk_toplevel_set_decorated)
+   * GdkToplevel:decorated:
    *
    * Whether the window manager should add decorations.
    */
@@ -199,7 +229,7 @@ gdk_toplevel_default_init (GdkToplevelInterface *iface)
                             G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY));
 
   /**
-   * GdkToplevel:deletable: (attributes org.gtk.Property.set=gdk_toplevel_set_deletable)
+   * GdkToplevel:deletable:
    *
    * Whether the window manager should allow to close the surface.
    */
@@ -232,15 +262,16 @@ gdk_toplevel_default_init (GdkToplevelInterface *iface)
   /**
    * GdkToplevel::compute-size:
    * @toplevel: a `GdkToplevel`
-   * @size: (type Gdk.ToplevelSize) (out caller-allocates): a `GdkToplevelSize`
+   * @size: (type Gdk.ToplevelSize): a `GdkToplevelSize`
    *
    * Emitted when the size for the surface needs to be computed, when
    * it is present.
    *
-   * It will normally be emitted during or after [method@Gdk.Toplevel.present],
-   * depending on the configuration received by the windowing system.
-   * It may also be emitted at any other point in time, in response
-   * to the windowing system spontaneously changing the configuration.
+   * This signal will normally be emitted during or after a call to
+   * [method@Gdk.Toplevel.present], depending on the configuration
+   * received by the windowing system. It may also be emitted at any
+   * other point in time, in response to the windowing system
+   * spontaneously changing the configuration of the toplevel surface.
    *
    * It is the responsibility of the toplevel user to handle this signal
    * and compute the desired size of the toplevel, given the information
@@ -346,8 +377,9 @@ gdk_toplevel_lower (GdkToplevel *toplevel)
  *
  * Sets keyboard focus to @surface.
  *
- * In most cases, [method@Gtk.Window.present_with_time] should be
- * used on a [class@Gtk.Window], rather than calling this function.
+ * In most cases, [gtk_window_present_with_time()](../gtk4/method.Window.present_with_time.html)
+ * should be used on a [GtkWindow](../gtk4/class.Window.html), rather than
+ * calling this function.
  */
 void
 gdk_toplevel_focus (GdkToplevel *toplevel,
@@ -359,7 +391,7 @@ gdk_toplevel_focus (GdkToplevel *toplevel,
 }
 
 /**
- * gdk_toplevel_get_state: (attributes org.gtk.Method.get_property=state)
+ * gdk_toplevel_get_state:
  * @toplevel: a `GdkToplevel`
  *
  * Gets the bitwise or of the currently active surface state flags,
@@ -380,7 +412,7 @@ gdk_toplevel_get_state (GdkToplevel *toplevel)
 }
 
 /**
- * gdk_toplevel_set_title: (attributes org.gtk.Method.set_property=title)
+ * gdk_toplevel_set_title:
  * @toplevel: a `GdkToplevel`
  * @title: title of @surface
  *
@@ -399,15 +431,15 @@ gdk_toplevel_set_title (GdkToplevel *toplevel,
 }
 
 /**
- * gdk_toplevel_set_startup_id: (attributes org.gtk.Method.set_property=startup-id)
+ * gdk_toplevel_set_startup_id:
  * @toplevel: a `GdkToplevel`
  * @startup_id: a string with startup-notification identifier
  *
  * Sets the startup notification ID.
  *
  * When using GTK, typically you should use
- * [method@Gtk.Window.set_startup_id] instead of this
- * low-level function.
+ * [gtk_window_set_startup_id()](../gtk4/method.Window.set_startup_id.html)
+ * instead of this low-level function.
  */
 void
 gdk_toplevel_set_startup_id (GdkToplevel *toplevel,
@@ -419,7 +451,7 @@ gdk_toplevel_set_startup_id (GdkToplevel *toplevel,
 }
 
 /**
- * gdk_toplevel_set_transient_for: (attributes org.gtk.Method.set_property=transient-for)
+ * gdk_toplevel_set_transient_for:
  * @toplevel: a `GdkToplevel`
  * @parent: another toplevel `GdkSurface`
  *
@@ -430,8 +462,8 @@ gdk_toplevel_set_startup_id (GdkToplevel *toplevel,
  * allows the window manager to do things like center @surface
  * on @parent and keep @surface above @parent.
  *
- * See [method@Gtk.Window.set_transient_for] if you’re using
- * [class@Gtk.Window] or [class@Gtk.Dialog].
+ * See [gtk_window_set_transient_for()](../gtk4/method.Window.set_transient_for.html)
+ * if you’re using [GtkWindow](../gtk4/class.Window.html).
  */
 void
 gdk_toplevel_set_transient_for (GdkToplevel *toplevel,
@@ -443,7 +475,7 @@ gdk_toplevel_set_transient_for (GdkToplevel *toplevel,
 }
 
 /**
- * gdk_toplevel_set_modal: (attributes org.gtk.Method.set_property=modal)
+ * gdk_toplevel_set_modal:
  * @toplevel: a `GdkToplevel`
  * @modal: %TRUE if the surface is modal, %FALSE otherwise.
  *
@@ -467,7 +499,7 @@ gdk_toplevel_set_modal (GdkToplevel *toplevel,
 }
 
 /**
- * gdk_toplevel_set_icon_list: (attributes org.gtk.Method.set_property=icon-list)
+ * gdk_toplevel_set_icon_list:
  * @toplevel: a `GdkToplevel`
  * @surfaces: (transfer none) (element-type GdkTexture):
  *   A list of textures to use as icon, of different sizes
@@ -515,7 +547,7 @@ gdk_toplevel_show_window_menu (GdkToplevel *toplevel,
 }
 
 /**
- * gdk_toplevel_set_decorated: (attributes org.gtk.Method.set_property=decorated)
+ * gdk_toplevel_set_decorated:
  * @toplevel: a `GdkToplevel`
  * @decorated: %TRUE to request decorations
  *
@@ -535,7 +567,7 @@ gdk_toplevel_set_decorated (GdkToplevel *toplevel,
 }
 
 /**
- * gdk_toplevel_set_deletable: (attributes org.gtk.Method.set_property=deletable)
+ * gdk_toplevel_set_deletable:
  * @toplevel: a `GdkToplevel`
  * @deletable: %TRUE to request a delete button
  *
@@ -713,6 +745,10 @@ gdk_toplevel_begin_move (GdkToplevel *toplevel,
  * @toplevel: a `GdkToplevel`
  * @gesture: a `GdkTitlebarGesture`
  *
+ * Performs a title bar gesture.
+ *
+ * Returns: whether the gesture was performed
+ *
  * Since: 4.4
  */
 gboolean
@@ -723,4 +759,72 @@ gdk_toplevel_titlebar_gesture (GdkToplevel        *toplevel,
 
   return GDK_TOPLEVEL_GET_IFACE (toplevel)->titlebar_gesture (toplevel,
                                                               gesture);
+}
+
+/*< private >
+ * gdk_toplevel_export_handle:
+ * @toplevel: a `GdkToplevel`
+ * @cancellable: (nullable): a `GCancellable`
+ * @callback: ithe callback to call when the handle has been exported
+ * @user_data: (closure callback): data to pass to @callback
+ *
+ * This function asynchronously obtains a handle for a toplevel surface
+ * that can be passed to other processes.
+ *
+ * It is an error to call this function on a surface that is already
+ * exported.
+ *
+ * When the handle is no longer needed, [method@Gdk.Toplevel.unexport_handle]
+ * should be called to clean up resources.
+ *
+ * Since: 4.10
+ */
+void
+gdk_toplevel_export_handle (GdkToplevel         *toplevel,
+                            GCancellable        *cancellable,
+                            GAsyncReadyCallback  callback,
+                            gpointer             user_data)
+{
+  GDK_TOPLEVEL_GET_IFACE (toplevel)->export_handle (toplevel, cancellable, callback, user_data);
+}
+
+/*< private >
+ * gdk_toplevel_export_handle_finish:
+ * @toplevel: a `GdkToplevel`
+ * @result: the `GAsyncResult`
+ * @error: return location for an error
+ *
+ * Finishes the [method@Gdk.Toplevel.export_handle] call and
+ * returns the resulting handle.
+ *
+ * Returns: (nullable) (transfer full): the exported handle,
+ *   or `NULL` and @error is set
+ *
+ * Since: 4.10
+ */
+char *
+gdk_toplevel_export_handle_finish (GdkToplevel   *toplevel,
+                                   GAsyncResult  *result,
+                                   GError       **error)
+{
+  return GDK_TOPLEVEL_GET_IFACE (toplevel)->export_handle_finish (toplevel, result, error);
+}
+
+/*< private >
+ * gdk_toplevel_unexport_handle:
+ * @toplevel: a `GdkToplevel`
+ * @handle: the handle to unexport
+ *
+ * Destroys the handle that was obtained with [method@Gdk.Toplevel.export_handle].
+ *
+ * It is an error to call this function on a surface that
+ * does not have a handle.
+ *
+ * Since: 4.10
+ */
+void
+gdk_toplevel_unexport_handle (GdkToplevel *toplevel,
+                              const char  *handle)
+{
+  GDK_TOPLEVEL_GET_IFACE (toplevel)->unexport_handle (toplevel, handle);
 }

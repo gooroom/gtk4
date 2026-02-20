@@ -16,8 +16,7 @@
  * License along with this library. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef __GTK_BUILDER_PRIVATE_H__
-#define __GTK_BUILDER_PRIVATE_H__
+#pragma once
 
 #include "gtkbuilder.h"
 #include "gtkbuildable.h"
@@ -70,9 +69,9 @@ typedef struct {
   GParamSpec *pspec;
   gpointer value;
   GString *text;
-  gboolean translatable : 1;
-  gboolean bound        : 1;
-  gboolean applied      : 1;
+  unsigned int translatable : 1;
+  unsigned int bound        : 1;
+  unsigned int applied      : 1;
   char *context;
   int line;
   int col;
@@ -165,6 +164,7 @@ struct _GtkBuildableParseContext {
 typedef struct {
   GtkBuildableParser *parser;
   char *tagname;
+  int level;
   const char *start;
   gpointer data;
   GObject *object;
@@ -249,6 +249,10 @@ gboolean _gtk_builder_boolean_from_string (const char   *string,
                                            gboolean     *value,
                                            GError      **error);
 
+gboolean gtk_builder_parse_translatable (const char  *string,
+                                         gboolean    *value,
+                                         GError     **error);
+
 const char * _gtk_builder_parser_translate (const char *domain,
                                              const char *context,
                                              const char *text);
@@ -262,9 +266,12 @@ void      _gtk_builder_menu_start (ParserData   *parser_data,
                                    const char **attribute_names,
                                    const char **attribute_values,
                                    GError      **error);
-void      _gtk_builder_menu_end   (ParserData  *parser_data);
+char *    _gtk_builder_menu_end   (ParserData  *parser_data);
 
-GType     _gtk_builder_get_template_type (GtkBuilder *builder);
+GType     gtk_builder_get_template_type (GtkBuilder *builder,
+                                         gboolean *out_allow_parents);
+void      gtk_builder_set_allow_template_parents (GtkBuilder *builder,
+                                                  gboolean    allow_parents);
 
 void     _gtk_builder_prefix_error        (GtkBuilder                *builder,
                                            GtkBuildableParseContext  *context,
@@ -294,4 +301,11 @@ GObject *_gtk_builder_lookup_object       (GtkBuilder                *builder,
 gboolean _gtk_builder_lookup_failed       (GtkBuilder                *builder,
                                            GError                   **error);
 
-#endif /* __GTK_BUILDER_PRIVATE_H__ */
+void     gtk_buildable_child_deprecation_warning (GtkBuildable *buildable,
+                                                  GtkBuilder   *builder,
+                                                  const char   *type,
+                                                  const char   *prop);
+void     gtk_buildable_tag_deprecation_warning   (GtkBuildable *buildable,
+                                                  GtkBuilder   *builder,
+                                                  const char   *tag,
+                                                  const char   *prop);

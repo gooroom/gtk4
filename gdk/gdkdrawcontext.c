@@ -22,6 +22,7 @@
 
 #include "gdkdrawcontextprivate.h"
 
+#include "gdkcairoprivate.h"
 #include "gdkdebugprivate.h"
 #include <glib/gi18n-lib.h>
 #include "gdkprofilerprivate.h"
@@ -47,7 +48,9 @@ struct _GdkDrawContextPrivate {
   GdkDisplay *display;
   GdkSurface *surface;
 
-  cairo_region_t *frame_region;
+  cairo_region_t *render_region;
+  GdkColorState *color_state;
+  GdkMemoryDepth depth;
 };
 
 enum {
@@ -66,6 +69,12 @@ G_DEFINE_ABSTRACT_TYPE_WITH_PRIVATE (GdkDrawContext, gdk_draw_context, G_TYPE_OB
 static void
 gdk_draw_context_default_surface_resized (GdkDrawContext *context)
 {
+}
+
+static void
+gdk_draw_context_default_empty_frame (GdkDrawContext *context)
+{
+  g_warning ("FIXME: Implement GdkDrawContext.empty_frame in %s", G_OBJECT_TYPE_NAME (context));
 }
 
 static void
@@ -161,9 +170,10 @@ gdk_draw_context_class_init (GdkDrawContextClass *klass)
   gobject_class->dispose = gdk_draw_context_dispose;
 
   klass->surface_resized = gdk_draw_context_default_surface_resized;
+  klass->empty_frame = gdk_draw_context_default_empty_frame;
 
   /**
-   * GdkDrawContext:display: (attributes org.gtk.Property.get=gdk_draw_context_get_display)
+   * GdkDrawContext:display:
    *
    * The `GdkDisplay` used to create the `GdkDrawContext`.
    */
@@ -175,7 +185,7 @@ gdk_draw_context_class_init (GdkDrawContextClass *klass)
                          G_PARAM_STATIC_STRINGS);
 
   /**
-   * GdkDrawContext:surface: (attributes org.gtk.Property.get=gdk_draw_context_get_surface)
+   * GdkDrawContext:surface:
    *
    * The `GdkSurface` the context is bound to.
    */
@@ -194,8 +204,12 @@ static guint pixels_counter;
 static void
 gdk_draw_context_init (GdkDrawContext *self)
 {
+  GdkDrawContextPrivate *priv = gdk_draw_context_get_instance_private (self);
+
   if (pixels_counter == 0)
     pixels_counter = gdk_profiler_define_int_counter ("frame pixels", "Pixels drawn per frame");
+
+  priv->depth = GDK_N_DEPTHS;
 }
 
 /**
@@ -210,6 +224,9 @@ gdk_draw_context_init (GdkDrawContext *self)
  *
  * Returns: %TRUE if the context is between [method@Gdk.DrawContext.begin_frame]
  *   and [method@Gdk.DrawContext.end_frame] calls.
+ *
+ * Deprecated: 4.16: Drawing directly to the surface is no longer recommended.
+ *   Use `GskRenderNode` and `GskRenderer`.
  */
 gboolean
 gdk_draw_context_is_in_frame (GdkDrawContext *context)
@@ -218,7 +235,7 @@ gdk_draw_context_is_in_frame (GdkDrawContext *context)
 
   g_return_val_if_fail (GDK_IS_DRAW_CONTEXT (context), FALSE);
 
-  return priv->frame_region != NULL;
+  return priv->render_region != NULL;
 }
 
 /*< private >
@@ -235,7 +252,7 @@ gdk_draw_context_surface_resized (GdkDrawContext *context)
 }
 
 /**
- * gdk_draw_context_get_display: (attributes org.gtk.Method.get_property=display)
+ * gdk_draw_context_get_display:
  * @context: a `GdkDrawContext`
  *
  * Retrieves the `GdkDisplay` the @context is created for
@@ -253,7 +270,7 @@ gdk_draw_context_get_display (GdkDrawContext *context)
 }
 
 /**
- * gdk_draw_context_get_surface: (attributes org.gtk.Method.get_property=surface)
+ * gdk_draw_context_get_surface:
  * @context: a `GdkDrawContext`
  *
  * Retrieves the surface that @context is bound to.
@@ -298,8 +315,11 @@ gdk_draw_context_get_surface (GdkDrawContext *context)
  *
  * When using GTK, the widget system automatically places calls to
  * gdk_draw_context_begin_frame() and gdk_draw_context_end_frame() via the
- * use of [class@Gsk.Renderer]s, so application code does not need to call
- * these functions explicitly.
+ * use of [GskRenderer](../gsk4/class.Renderer.html)s, so application code
+ * does not need to call these functions explicitly.
+ *
+ * Deprecated: 4.16: Drawing directly to the surface is no longer recommended.
+ *   Use `GskRenderNode` and `GskRenderer`.
  */
 void
 gdk_draw_context_begin_frame (GdkDrawContext       *context,
@@ -311,19 +331,21 @@ gdk_draw_context_begin_frame (GdkDrawContext       *context,
   g_return_if_fail (priv->surface != NULL);
   g_return_if_fail (region != NULL);
 
-  gdk_draw_context_begin_frame_full (context, FALSE, region);
+  gdk_draw_context_begin_frame_full (context, GDK_MEMORY_U8, region, NULL);
 }
 
 /*
- * @prefers_high_depth: %TRUE to request a higher bit depth
+ * @depth: best depth to render in
+ * @opaque: (nullable): opaque region of the rendering
  *
- * If high depth is preferred, GDK will see about providing a rendering target
- * that supports higher bit depth than 8 bits per channel. Typically this means
- * a target supporting 16bit floating point pixels, but that is not guaranteed.
+ * If the given depth is not `GDK_MEMORY_U8`, GDK will see about providing a
+ * rendering target that supports a higher bit depth than 8 bits per channel.
+ * Typically this means a target supporting 16bit floating point pixels, but
+ * that is not guaranteed.
  *
  * This is only a request and if the GDK backend does not support HDR rendering
  * or does not consider it worthwhile, it may choose to not honor the request.
- * It may also choose to provide high depth even if it was not requested.
+ * It may also choose to provide a different depth even if it was not requested.
  * Typically the steps undertaken by a backend are:
  * 1. Check if high depth is supported by this drawing backend.
  * 2. Check if the compositor supports high depth.
@@ -333,15 +355,18 @@ gdk_draw_context_begin_frame (GdkDrawContext       *context,
  * In either of those cases, the context will usually choose to not honor the request.
  *
  * The rendering code must be able to deal with content in any bit depth, no matter
- * the preference. The prefers_high_depth argument is only a hint and GDK is free
+ * the preference. The depth argument is only a hint and GDK is free
  * to choose.
  */
 void
-gdk_draw_context_begin_frame_full (GdkDrawContext       *context,
-                                   gboolean              prefers_high_depth,
-                                   const cairo_region_t *region)
+gdk_draw_context_begin_frame_full (GdkDrawContext        *context,
+                                   GdkMemoryDepth         depth,
+                                   const cairo_region_t  *region,
+                                   const graphene_rect_t *opaque)
 {
   GdkDrawContextPrivate *priv = gdk_draw_context_get_instance_private (context);
+  double scale;
+  guint buffer_width, buffer_height;
 
   if (GDK_SURFACE_DESTROYED (priv->surface))
     return;
@@ -364,13 +389,33 @@ gdk_draw_context_begin_frame_full (GdkDrawContext       *context,
       return;
     }
 
-  if (gdk_display_get_debug_flags (priv->display) & GDK_DEBUG_HIGH_DEPTH)
-    prefers_high_depth = TRUE;
+  gdk_surface_set_opaque_rect (priv->surface, opaque);
 
-  priv->frame_region = cairo_region_copy (region);
+  if (gdk_display_get_debug_flags (priv->display) & GDK_DEBUG_HIGH_DEPTH)
+    depth = GDK_MEMORY_FLOAT32;
+
+  scale = gdk_surface_get_scale (priv->surface);
+  priv->render_region = gdk_cairo_region_scale_grow (region, scale, scale);
   priv->surface->paint_context = g_object_ref (context);
 
-  GDK_DRAW_CONTEXT_GET_CLASS (context)->begin_frame (context, prefers_high_depth, priv->frame_region);
+  g_assert (priv->color_state == NULL);
+
+  GDK_DRAW_CONTEXT_GET_CLASS (context)->begin_frame (context,
+                                                     depth,
+                                                     priv->render_region,
+                                                     &priv->color_state,
+                                                     &priv->depth);
+
+  /* The callback is meant to set them. Note that it does not return a ref */
+  g_assert (priv->color_state != NULL);
+  g_assert (priv->depth < GDK_N_DEPTHS);
+
+  gdk_draw_context_get_buffer_size (context, &buffer_width, &buffer_height);
+  cairo_region_intersect_rectangle (priv->render_region,
+                                    &(cairo_rectangle_int_t) {
+                                      0, 0,
+                                      buffer_width, buffer_height
+                                    });
 }
 
 #ifdef HAVE_SYSPROF
@@ -392,6 +437,21 @@ region_get_pixels (cairo_region_t *region)
 }
 #endif
 
+void
+gdk_draw_context_end_frame_full (GdkDrawContext *context)
+{
+  GdkDrawContextPrivate *priv = gdk_draw_context_get_instance_private (context);
+
+  GDK_DRAW_CONTEXT_GET_CLASS (context)->end_frame (context, priv->render_region);
+
+  gdk_profiler_set_int_counter (pixels_counter, region_get_pixels (priv->render_region));
+
+  priv->color_state = NULL;
+  g_clear_pointer (&priv->render_region, cairo_region_destroy);
+  g_clear_object (&priv->surface->paint_context);
+  priv->depth = GDK_N_DEPTHS;
+}
+
 /**
  * gdk_draw_context_end_frame:
  * @context: a `GdkDrawContext`
@@ -404,6 +464,9 @@ region_get_pixels (cairo_region_t *region)
  * When using a [class@Gdk.GLContext], this function may call `glFlush()`
  * implicitly before returning; it is not recommended to call `glFlush()`
  * explicitly before calling this function.
+ *
+ * Deprecated: 4.16: Drawing directly to the surface is no longer recommended.
+ *   Use `GskRenderNode` and `GskRenderer`.
  */
 void
 gdk_draw_context_end_frame (GdkDrawContext *context)
@@ -431,12 +494,7 @@ gdk_draw_context_end_frame (GdkDrawContext *context)
       return;
     }
 
-  GDK_DRAW_CONTEXT_GET_CLASS (context)->end_frame (context, priv->frame_region);
-
-  gdk_profiler_set_int_counter (pixels_counter, region_get_pixels (priv->frame_region));
-
-  g_clear_pointer (&priv->frame_region, cairo_region_destroy);
-  g_clear_object (&priv->surface->paint_context);
+  gdk_draw_context_end_frame_full (context);
 }
 
 /**
@@ -453,13 +511,121 @@ gdk_draw_context_end_frame (GdkDrawContext *context)
  * and [method@Gdk.DrawContext.end_frame], %NULL will be returned.
  *
  * Returns: (transfer none) (nullable): a Cairo region
+ *
+ * Deprecated: 4.16: Drawing directly to the surface is no longer recommended.
+ *   Use `GskRenderNode` and `GskRenderer`.
  */
 const cairo_region_t *
-gdk_draw_context_get_frame_region (GdkDrawContext *context)
+gdk_draw_context_get_frame_region (GdkDrawContext *self)
+{
+  return NULL;
+}
+
+/*<private>
+ * gdk_draw_context_get_render_region:
+ * @self: a `GdkDrawContext`
+ *
+ * Retrieves the region that is currently being repainted.
+ *
+ * After a call to [method@Gdk.DrawContext.begin_frame] this function will
+ * return the area of the current buffer that the @context determined needs
+ * to be repainted.
+ * This region is created by a union of the region passed to
+ * [method@Gdk.DrawContext.begin_frame] converted to device pixels and any
+ * additional pixels the context has determined need to be repainted.
+ *
+ * The region will never extend the buffer's size.
+ *
+ * If @context is not in between calls to [method@Gdk.DrawContext.begin_frame]
+ * and [method@Gdk.DrawContext.end_frame], %NULL will be returned.
+ *
+ * Returns: (transfer none) (nullable): a Cairo region
+ *
+ * Returns:
+ **/
+const cairo_region_t *
+gdk_draw_context_get_render_region (GdkDrawContext *self)
+{
+  GdkDrawContextPrivate *priv = gdk_draw_context_get_instance_private (self);
+
+  return priv->render_region;
+}
+
+/*<private>
+ * gdk_draw_context_get_color_state:
+ * @self: a `GdkDrawContext`
+ *
+ * Gets the target color state while rendering. If no rendering is going on, %NULL is returned.
+ *
+ * Returns: (transfer none) (nullable): the target color state
+ **/
+GdkColorState *
+gdk_draw_context_get_color_state (GdkDrawContext *self)
+{
+  GdkDrawContextPrivate *priv = gdk_draw_context_get_instance_private (self);
+
+  return priv->color_state;
+}
+
+/*<private>
+ * gdk_draw_context_get_depth:
+ * @self: a `GdkDrawContext`
+ *
+ * Gets the target depth while rendering. If no rendering is going on, the return value is undefined.
+ *
+ * Returns: the target depth
+ **/
+GdkMemoryDepth
+gdk_draw_context_get_depth (GdkDrawContext *self)
+{
+  GdkDrawContextPrivate *priv = gdk_draw_context_get_instance_private (self);
+
+  return priv->depth;
+}
+
+void
+gdk_draw_context_empty_frame (GdkDrawContext *context)
 {
   GdkDrawContextPrivate *priv = gdk_draw_context_get_instance_private (context);
 
-  g_return_val_if_fail (GDK_IS_DRAW_CONTEXT (context), NULL);
+  g_return_if_fail (GDK_IS_DRAW_CONTEXT (context));
+  g_return_if_fail (priv->surface != NULL);
 
-  return priv->frame_region;
+  if (GDK_SURFACE_DESTROYED (priv->surface))
+    return;
+
+  GDK_DRAW_CONTEXT_GET_CLASS (context)->empty_frame (context);
 }
+
+/*<private>
+ * gdk_draw_context_get_buffer_size:
+ * @self: the draw context
+ * @out_width: (out) the width of the buffer in pixels
+ * @out_height: (out) the height of the buffer in pixels
+ *
+ * Queries the size that is used (for contexts where the system creates the
+ * buffer) or should be used (for contexts where the buffer is created by GDK)
+ * for the buffer.
+ *
+ * This function must only be called on draw context with a
+ * surface.
+ *
+ * Implementation detail:
+ * The vfunc for this function is part of GdkSurface as most
+ * backends share the size implementation across different contexts.
+ **/
+void
+gdk_draw_context_get_buffer_size (GdkDrawContext *self,
+                                  guint          *out_width,
+                                  guint          *out_height)
+{
+  GdkDrawContextPrivate *priv = gdk_draw_context_get_instance_private (self);
+
+  g_return_if_fail (GDK_IS_DRAW_CONTEXT (self));
+  g_return_if_fail (priv->surface != NULL);
+
+  GDK_SURFACE_GET_CLASS (priv->surface)->get_buffer_size (priv->surface,
+                                                          self,
+                                                          out_width, out_height);
+}
+

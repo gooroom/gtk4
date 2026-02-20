@@ -59,12 +59,10 @@
 #include "gtkprivate.h"
 #include "gtknative.h"
 #include "gtkstack.h"
-#include "gtktreeviewcolumn.h"
 #include "gtkwindowgroup.h"
 #include "gtkrevealer.h"
 #include "gtklayoutmanager.h"
 #include "gtkcssprovider.h"
-#include "gtkstylecontext.h"
 #include "gtkwidgetprivate.h"
 
 
@@ -278,8 +276,6 @@ gtk_inspector_window_init (GtkInspectorWindow *iw)
 
       gtk_stack_add_titled (GTK_STACK (iw->top_stack), widget, name, title);
       gtk_stack_add_named (GTK_STACK (iw->button_stack), button, name);
-      gtk_widget_show (widget);
-      gtk_widget_show (button);
 
       g_free (title);
     }
@@ -589,6 +585,31 @@ gtk_inspector_window_enable_debugging (GtkWindow *window,
 }
 
 static void
+force_one_full_redraw (GtkWidget *w)
+{
+  gtk_widget_queue_draw (w);
+  for (w = gtk_widget_get_first_child (w); w; w = gtk_widget_get_next_sibling (w))
+    force_one_full_redraw (w);
+}
+
+static void
+force_full_redraw (GtkInspectorWindow *window)
+{
+  GListModel *toplevels;
+
+  toplevels = gtk_window_get_toplevels ();
+  for (unsigned int i = 0; i < g_list_model_get_n_items (toplevels); i++)
+    {
+      GtkWidget *w = GTK_WIDGET (g_list_model_get_item (toplevels, i));
+
+      if (gtk_widget_get_display (w) == window->inspected_display)
+        force_one_full_redraw (w);
+
+      g_object_unref (w);
+    }
+}
+
+static void
 gtk_inspector_window_class_init (GtkInspectorWindowClass *klass)
 {
   GObjectClass *object_class = G_OBJECT_CLASS (klass);
@@ -675,6 +696,7 @@ gtk_inspector_window_class_init (GtkInspectorWindowClass *klass)
   gtk_widget_class_bind_template_callback (widget_class, go_up_cb);
   gtk_widget_class_bind_template_callback (widget_class, go_down_cb);
   gtk_widget_class_bind_template_callback (widget_class, go_next_cb);
+  gtk_widget_class_bind_template_callback (widget_class, force_full_redraw);
 }
 
 static GdkDisplay *
@@ -697,23 +719,16 @@ get_inspector_display (void)
       if (display)
         g_debug ("Using default display for GtkInspector");
       else
-        g_message ("Failed to separate connection to default display");
+        g_message ("Failed to open separate connection to default display");
     }
 
 
   if (display)
     {
-      GdkDebugFlags flags;
-
       name = g_getenv ("GTK_INSPECTOR_RENDERER");
 
       g_object_set_data_full (G_OBJECT (display), "gsk-renderer",
                               g_strdup (name), g_free);
-
-      flags = gdk_display_get_debug_flags (gdk_display_get_default ());
-
-      gdk_display_set_debug_flags (display, flags & (GDK_DEBUG_GL_GLES | GDK_DEBUG_GL_GLX));
-      gtk_set_display_debug_flags (display, 0);
     }
 
   if (!display)
@@ -869,6 +884,24 @@ gtk_inspector_handle_event (GdkEvent *event)
   if (iw == NULL)
     return FALSE;
 
+  if (GDK_IS_EVENT_TYPE (event, GDK_KEY_PRESS))
+    {
+      GtkInspectorRecorder *recorder = GTK_INSPECTOR_RECORDER (iw->widget_recorder);
+
+      if (gdk_key_event_matches (event, GDK_KEY_r, GDK_SUPER_MASK) == GDK_KEY_MATCH_EXACT)
+        {
+          gboolean recording = gtk_inspector_recorder_is_recording (recorder);
+
+          gtk_inspector_recorder_set_recording (recorder, !recording);
+          return TRUE;
+        }
+      else if (gdk_key_event_matches (event, GDK_KEY_c, GDK_SUPER_MASK) == GDK_KEY_MATCH_EXACT)
+        {
+          gtk_inspector_recorder_record_single_frame (recorder);
+          return TRUE;
+        }
+    }
+
   gtk_inspector_recorder_record_event (GTK_INSPECTOR_RECORDER (iw->widget_recorder),
                                        gtk_get_event_widget (event),
                                        event);
@@ -876,6 +909,27 @@ gtk_inspector_handle_event (GdkEvent *event)
   g_signal_emit (iw, signals[EVENT], 0, event, &handled);
 
   return handled;
+}
+
+void
+gtk_inspector_trace_event (GdkEvent            *event,
+                           GtkPropagationPhase  phase,
+                           GtkWidget           *widget,
+                           GtkEventController  *controller,
+                           GtkWidget           *target,
+                           gboolean             handled)
+{
+  GtkInspectorWindow *iw;
+
+  if (!any_inspector_window_constructed)
+    return;
+
+  iw = gtk_inspector_window_get_for_display (gdk_event_get_display (event));
+  if (iw == NULL)
+    return;
+
+  gtk_inspector_recorder_trace_event (GTK_INSPECTOR_RECORDER (iw->widget_recorder),
+                                      event, phase, widget, controller, target, handled);
 }
 
 GdkDisplay *
@@ -949,7 +1003,7 @@ update_go_buttons (GtkInspectorWindow *iw)
       update_go_button (iw->go_next_button,
                         GTK_IS_WIDGET (object) && gtk_widget_get_next_sibling (GTK_WIDGET (object)) != NULL,
                         "Next sibling");
-      gtk_widget_hide (iw->list_position_label);
+      gtk_widget_set_visible (iw->list_position_label, FALSE);
       break;
     case CHILD_KIND_LISTITEM:
       update_go_button (iw->go_down_button, FALSE, NULL);
@@ -959,7 +1013,7 @@ update_go_buttons (GtkInspectorWindow *iw)
         char *text = g_strdup_printf ("%u", position);
         gtk_label_set_label (GTK_LABEL (iw->list_position_label), text);
         g_free (text);
-        gtk_widget_show (iw->list_position_label);
+        gtk_widget_set_visible (iw->list_position_label, TRUE);
       }
       break;
     case CHILD_KIND_PROPERTY:
@@ -968,7 +1022,7 @@ update_go_buttons (GtkInspectorWindow *iw)
       update_go_button (iw->go_down_button, FALSE, NULL);
       update_go_button (iw->go_previous_button, FALSE, NULL);
       update_go_button (iw->go_next_button, FALSE, NULL);
-      gtk_widget_hide (iw->list_position_label);
+      gtk_widget_set_visible (iw->list_position_label, FALSE);
       break;
     default:
       g_assert_not_reached ();

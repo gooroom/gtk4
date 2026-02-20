@@ -25,8 +25,9 @@
 #include "config.h"
 
 #include "gdk/gdk.h"
-#include "gdk/gdkprivate.h"
+#include "gdk/gdkdisplayprivate.h"
 #include "gdk/gdkprofilerprivate.h"
+#include "gdk/gdkdebugprivate.h"
 #include "gsk/gskprivate.h"
 #include "gsk/gskrendernodeprivate.h"
 #include "gtknative.h"
@@ -42,14 +43,13 @@
 #include <sys/types.h>          /* For uid_t, gid_t */
 
 #ifdef G_OS_WIN32
-#define STRICT
 #include <windows.h>
-#undef STRICT
 #endif
+
+#include <hb-glib.h>
 
 #include <glib/gi18n-lib.h>
 
-#include "gtkbox.h"
 #include "gtkdebug.h"
 #include "gtkdropprivate.h"
 #include "gtkmain.h"
@@ -57,12 +57,11 @@
 #include "gtkmodulesprivate.h"
 #include "gtkprivate.h"
 #include "gtkrecentmanager.h"
-#include "gtksettingsprivate.h"
 #include "gtktooltipprivate.h"
 #include "gtkwidgetprivate.h"
 #include "gtkwindowprivate.h"
 #include "gtkwindowgroup.h"
-#include "gtkprintbackendprivate.h"
+#include "print/gtkprintbackendprivate.h"
 #include "gtkimmoduleprivate.h"
 #include "gtkroot.h"
 #include "gtknative.h"
@@ -179,12 +178,6 @@ gtk_set_debug_flags (GtkDebugFlags flags)
   gtk_set_display_debug_flags (gdk_display_get_default (), flags);
 }
 
-gboolean
-gtk_simulate_touchscreen (void)
-{
-  return (gtk_get_debug_flags () & GTK_DEBUG_TOUCHSCREEN) != 0;
-}
-
 static const GdkDebugKey gtk_debug_keys[] = {
   { "keybindings", GTK_DEBUG_KEYBINDINGS, "Information about keyboard shortcuts" },
   { "modules", GTK_DEBUG_MODULES, "Information about modules and extensions" },
@@ -197,15 +190,16 @@ static const GdkDebugKey gtk_debug_keys[] = {
   { "text", GTK_DEBUG_TEXT, "Information about GtkTextView" },
   { "tree", GTK_DEBUG_TREE, "Information about GtkTreeView" },
   { "layout", GTK_DEBUG_LAYOUT, "Information from layout managers" },
-  { "builder", GTK_DEBUG_BUILDER, "Trace GtkBuilder operation" },
+  { "builder-trace", GTK_DEBUG_BUILDER_TRACE, "Trace GtkBuilder operation" },
   { "builder-objects", GTK_DEBUG_BUILDER_OBJECTS, "Log unused GtkBuilder objects" },
   { "no-css-cache", GTK_DEBUG_NO_CSS_CACHE, "Disable style property cache" },
-  { "interactive", GTK_DEBUG_INTERACTIVE, "Enable the GTK inspector", TRUE },
-  { "touchscreen", GTK_DEBUG_TOUCHSCREEN, "Pretend the pointer is a touchscreen" },
+  { "interactive", GTK_DEBUG_INTERACTIVE, "Enable the GTK inspector" },
   { "snapshot", GTK_DEBUG_SNAPSHOT, "Generate debug render nodes" },
   { "accessibility", GTK_DEBUG_A11Y, "Information about accessibility state changes" },
   { "iconfallback", GTK_DEBUG_ICONFALLBACK, "Information about icon fallback" },
-  { "invert-text-dir", GTK_DEBUG_INVERT_TEXT_DIR, "Invert the default text direction", TRUE },
+  { "invert-text-dir", GTK_DEBUG_INVERT_TEXT_DIR, "Invert the default text direction" },
+  { "css", GTK_DEBUG_CSS, "Information about deprecated CSS features" },
+  { "builder", GTK_DEBUG_BUILDER, "Information about deprecated GtkBuilder features" },
 };
 
 /* This checks to see if the process is running suid or sgid
@@ -253,12 +247,11 @@ static gboolean do_setlocale = TRUE;
 /**
  * gtk_disable_setlocale:
  *
- * Prevents [id@gtk_init] and [id@gtk_init_check] from automatically calling
- * `setlocale (LC_ALL, "")`.
+ * Prevents [func@Gtk.init] and [func@Gtk.init_check] from calling `setlocale()`.
  *
  * You would want to use this function if you wanted to set the locale for
- * your program to something other than the user’s locale, or if
- * you wanted to set different values for different locale categories.
+ * your program to something other than the user’s locale, or if you wanted
+ * to set different values for different locale categories.
  *
  * Most programs should not need to call this function.
  **/
@@ -269,6 +262,26 @@ gtk_disable_setlocale (void)
     g_warning ("gtk_disable_setlocale() must be called before gtk_init()");
 
   do_setlocale = FALSE;
+}
+
+/**
+ * gtk_disable_portals:
+ *
+ * Prevents GTK from using portals.
+ *
+ * This is equivalent to setting `GDK_DEBUG=no-portals` in the environment.
+ *
+ * This should only be used in portal implementations, apps must not call it.
+ *
+ * Since: 4.18
+ */
+void
+gtk_disable_portals (void)
+{
+  if (pre_initialized)
+    g_warning ("gtk_disable_portals() must be called before gtk_init()");
+
+  gdk_disable_portals ();
 }
 
 #ifdef G_PLATFORM_WIN32
@@ -283,7 +296,7 @@ static char *script_to_check = NULL;
 static gboolean setlocale_called = FALSE;
 
 static BOOL CALLBACK
-enum_locale_proc (LPTSTR locale)
+enum_locale_proc (LPSTR locale)
 {
   LCID lcid;
   char iso639[10];
@@ -293,8 +306,8 @@ enum_locale_proc (LPTSTR locale)
 
   lcid = strtoul (locale, &endptr, 16);
   if (*endptr == '\0' &&
-      GetLocaleInfo (lcid, LOCALE_SISO639LANGNAME, iso639, sizeof (iso639)) &&
-      GetLocaleInfo (lcid, LOCALE_SISO3166CTRYNAME, iso3166, sizeof (iso3166)))
+      GetLocaleInfoA (lcid, LOCALE_SISO639LANGNAME, iso639, sizeof (iso639)) &&
+      GetLocaleInfoA (lcid, LOCALE_SISO3166CTRYNAME, iso3166, sizeof (iso3166)))
     {
       if (strcmp (iso639, iso639_to_check) == 0 &&
           ((iso3166_to_check != NULL &&
@@ -347,8 +360,8 @@ enum_locale_proc (LPTSTR locale)
 
           SetThreadLocale (lcid);
 
-          if (GetLocaleInfo (lcid, LOCALE_SENGLANGUAGE, language, sizeof (language)) &&
-              GetLocaleInfo (lcid, LOCALE_SENGCOUNTRY, country, sizeof (country)))
+          if (GetLocaleInfoA (lcid, LOCALE_SENGLANGUAGE, language, sizeof (language)) &&
+              GetLocaleInfoA (lcid, LOCALE_SENGCOUNTRY, country, sizeof (country)))
             {
               char str[300];
 
@@ -430,7 +443,7 @@ setlocale_initialization (void)
                     iso3166_to_check = (char *) "SP";
                 }
 
-              EnumSystemLocales (enum_locale_proc, LCID_SUPPORTED);
+              EnumSystemLocalesA (enum_locale_proc, LCID_SUPPORTED);
             }
           g_free (p);
         }
@@ -488,8 +501,11 @@ do_pre_parse_initialization (void)
   gdk_pre_parse ();
 
   debug_flags[0].flags = gdk_parse_debug_var ("GTK_DEBUG",
-                                              gtk_debug_keys,
-                                              G_N_ELEMENTS (gtk_debug_keys));
+      "GTK_DEBUG can be set to values that make GTK print out different\n"
+      "types of debugging information or change the behavior of GTK for\n"
+      "debugging purposes.\n",
+      gtk_debug_keys,
+      G_N_ELEMENTS (gtk_debug_keys));
   any_display_debug_flags_set = debug_flags[0].flags > 0;
 
   env_string = g_getenv ("GTK_SLOWDOWN");
@@ -509,10 +525,8 @@ gettext_initialization (void)
   setlocale_initialization ();
 
   bindtextdomain (GETTEXT_PACKAGE, _gtk_get_localedir ());
-  bindtextdomain (GETTEXT_PACKAGE "-properties", _gtk_get_localedir ());
 #ifdef HAVE_BIND_TEXTDOMAIN_CODESET
   bind_textdomain_codeset (GETTEXT_PACKAGE, "UTF-8");
-  bind_textdomain_codeset (GETTEXT_PACKAGE "-properties", "UTF-8");
 #endif
 }
 
@@ -557,7 +571,7 @@ do_post_parse_initialization (void)
   gsk_render_node_init_types ();
   _gtk_ensure_resources ();
 
-  gdk_profiler_end_mark (before, "basic initialization", NULL);
+  gdk_profiler_end_mark (before, "Basic initialization", NULL);
 
   gtk_initialized = TRUE;
 
@@ -567,13 +581,13 @@ do_post_parse_initialization (void)
 #endif
   gtk_im_modules_init ();
   gtk_media_file_extension_init ();
-  gdk_profiler_end_mark (before, "init modules", NULL);
+  gdk_profiler_end_mark (before, "Init modules", NULL);
 
   before = GDK_PROFILER_CURRENT_TIME;
   display_manager = gdk_display_manager_get ();
   if (gdk_display_manager_get_default_display (display_manager) != NULL)
     default_display_notify_cb (display_manager);
-  gdk_profiler_end_mark (before, "create display", NULL);
+  gdk_profiler_end_mark (before, "Create display", NULL);
 
   g_signal_connect (display_manager, "notify::default-display",
                     G_CALLBACK (default_display_notify_cb),
@@ -589,16 +603,18 @@ do_post_parse_initialization (void)
 /**
  * gtk_init_check:
  *
- * This function does the same work as gtk_init() with only a single
- * change: It does not terminate the program if the windowing system
- * can’t be initialized. Instead it returns %FALSE on failure.
+ * Initializes GTK.
+ *
+ * This function does the same work as [func@Gtk.init] with only a
+ * single change: It does not terminate the program if the windowing
+ * system can’t be initialized. Instead it returns false on failure.
  *
  * This way the application can fall back to some other means of
  * communication with the user - for example a curses or command line
  * interface.
  *
- * Returns: %TRUE if the windowing system has been successfully
- *   initialized, %FALSE otherwise
+ * Returns: true if the windowing system has been successfully
+ *   initialized, false otherwise
  */
 gboolean
 gtk_init_check (void)
@@ -634,35 +650,35 @@ gtk_init_check (void)
 /**
  * gtk_init:
  *
- * Call this function before using any other GTK functions in your GUI
- * applications.  It will initialize everything needed to operate the
- * toolkit.
+ * Initializes GTK.
  *
- * If you are using `GtkApplication`, you don't have to call gtk_init()
- * or gtk_init_check(); the `GApplication::startup` handler
- * does it for you.
+ * This function must be called before using any other GTK functions
+ * in your GUI applications.
  *
- * This function will terminate your program if it was unable to
- * initialize the windowing system for some reason. If you want
- * your program to fall back to a textual interface you want to
- * call gtk_init_check() instead.
+ * It will initialize everything needed to operate the toolkit. In particular,
+ * it will open the default display (see [func@Gdk.Display.get_default]).
  *
- * GTK calls `signal (SIGPIPE, SIG_IGN)`
- * during initialization, to ignore SIGPIPE signals, since these are
- * almost never wanted in graphical applications. If you do need to
- * handle SIGPIPE for some reason, reset the handler after gtk_init(),
- * but notice that other libraries (e.g. libdbus or gvfs) might do
- * similar things.
+ * If you are using [class@Gtk.Application], you usually don't have to call this
+ * function; the [vfunc@Gio.Application.startup] handler does it for you. Though,
+ * if you are using `GApplication` methods that will be invoked before `startup`,
+ * such as `local_command_line`, you may need to initialize GTK explicitly.
+ *
+ * This function will terminate your program if it was unable to initialize
+ * the windowing system for some reason. If you want your program to fall back
+ * to a textual interface, call [func@Gtk.init_check] instead.
+ *
+ * GTK calls `signal (SIGPIPE, SIG_IGN)` during initialization, to ignore
+ * SIGPIPE signals, since these are almost never wanted in graphical
+ * applications. If you do need to handle SIGPIPE for some reason, reset
+ * the handler after gtk_init(), but notice that other libraries (e.g.
+ * libdbus or gvfs) might do similar things.
  */
 void
 gtk_init (void)
 {
   if (!gtk_init_check ())
     {
-      const char *display_name_arg;
-
-      display_name_arg = getenv ("DISPLAY");
-      g_warning ("cannot open display: %s", display_name_arg ? display_name_arg : "");
+      g_warning ("Failed to open display");
       exit (1);
     }
 }
@@ -690,7 +706,7 @@ check_sizeof_GtkWindow (size_t sizeof_GtkWindow)
 
 /* In GTK 2.0 the GtkWindow struct actually is the same size in
  * gcc-compiled code on Win32 whether compiled with -fnative-struct or
- * not. Unfortunately this wan’t noticed until after GTK 2.0.1. So,
+ * not. Unfortunately this wasn’t noticed until after GTK 2.0.1. So,
  * from GTK 2.0.2 on, check some other struct, too, where the use of
  * -fnative-struct still matters. GtkBox is one such.
  */
@@ -732,8 +748,9 @@ gtk_init_check_abi_check (int num_checks, size_t sizeof_GtkWindow, size_t sizeof
 /**
  * gtk_is_initialized:
  *
- * Use this function to check if GTK has been initialized with gtk_init()
- * or gtk_init_check().
+ * Returns whether GTK has been initialized.
+ *
+ * See [func@Gtk.init].
  *
  * Returns: the initialization status
  */
@@ -747,53 +764,69 @@ gtk_is_initialized (void)
 /**
  * gtk_get_locale_direction:
  *
- * Get the direction of the current locale. This is the expected
- * reading direction for text and UI.
+ * Gets the direction of the current locale.
+ *
+ * This is the expected reading direction for text and UI.
  *
  * This function depends on the current locale being set with
- * setlocale() and will default to setting the %GTK_TEXT_DIR_LTR
- * direction otherwise. %GTK_TEXT_DIR_NONE will never be returned.
+ * `setlocale()` and will default to setting the `GTK_TEXT_DIR_LTR`
+ * direction otherwise. `GTK_TEXT_DIR_NONE` will never be returned.
  *
- * GTK sets the default text direction according to the locale
- * during gtk_init(), and you should normally use
- * gtk_widget_get_direction() or gtk_widget_get_default_direction()
- * to obtain the current direction.
+ * GTK sets the default text direction according to the locale during
+ * [func@Gtk.init], and you should normally use [method@Gtk.Widget.get_direction]
+ * or [func@Gtk.Widget.get_default_direction] to obtain the current direction.
  *
  * This function is only needed rare cases when the locale is
  * changed after GTK has already been initialized. In this case,
  * you can use it to update the default text direction as follows:
  *
- * |[<!-- language="C" -->
+ * ```c
  * #include <locale.h>
  *
  * static void
  * update_locale (const char *new_locale)
  * {
  *   setlocale (LC_ALL, new_locale);
- *   GtkTextDirection direction = gtk_get_locale_direction ();
- *   gtk_widget_set_default_direction (direction);
+ *   gtk_widget_set_default_direction (gtk_get_locale_direction ());
  * }
- * ]|
+ * ```
  *
- * Returns: the `GtkTextDirection` of the current locale
+ * Returns: the direction of the current locale
  */
 GtkTextDirection
 gtk_get_locale_direction (void)
 {
-  /* Translate to default:RTL if you want your widgets
-   * to be RTL, otherwise translate to default:LTR.
-   * Do *not* translate it to "predefinito:LTR", if it
-   * it isn't default:LTR or default:RTL it will not work
-   */
-  char             *e   = _("default:LTR");
-  GtkTextDirection  dir = GTK_TEXT_DIR_LTR;
+  PangoLanguage *language;
+  const PangoScript *scripts;
+  int n_scripts;
 
-  if (g_strcmp0 (e, "default:RTL") == 0)
-    dir = GTK_TEXT_DIR_RTL;
-  else if (g_strcmp0 (e, "default:LTR") != 0)
-    g_warning ("Whoever translated default:LTR did so wrongly. Defaulting to LTR.");
+  language = gtk_get_default_language ();
+  scripts = pango_language_get_scripts (language, &n_scripts);
 
-  return dir;
+  if (n_scripts > 0)
+    {
+      for (int i = 0; i < n_scripts; i++)
+        {
+          hb_script_t script;
+
+          script = hb_glib_script_to_script ((GUnicodeScript) scripts[i]);
+
+          switch (hb_script_get_horizontal_direction (script))
+            {
+            case HB_DIRECTION_LTR:
+              return GTK_TEXT_DIR_LTR;
+            case HB_DIRECTION_RTL:
+              return GTK_TEXT_DIR_RTL;
+            case HB_DIRECTION_TTB:
+            case HB_DIRECTION_BTT:
+            case HB_DIRECTION_INVALID:
+            default:
+              break;
+            }
+        }
+    }
+
+  return GTK_TEXT_DIR_LTR;
 }
 
 /**
@@ -809,12 +842,10 @@ gtk_get_locale_direction (void)
  * locale. It determines, for example, whether GTK uses
  * the right-to-left or left-to-right text direction.
  *
- * This function is equivalent to
- * [func@Pango.Language.get_default].
+ * This function is equivalent to [func@Pango.Language.get_default].
  * See that function for details.
  *
- * Returns: (transfer none): the default language as a
- *   `PangoLanguage`
+ * Returns: (transfer none): the default language
  */
 PangoLanguage *
 gtk_get_default_language (void)
@@ -1194,8 +1225,8 @@ gtk_synthesize_crossing_events (GtkRoot         *toplevel,
     {
       widget = gtk_widget_stack_get (&target_array, i);
 
-      if (i < gtk_widget_stack_get_size (&target_array) - 1)
-        crossing.new_descendent = gtk_widget_stack_get (&target_array, i + 1);
+      if (i > 0)
+        crossing.new_descendent = gtk_widget_stack_get (&target_array, i - 1);
       else
         crossing.new_descendent = NULL;
 
@@ -1215,9 +1246,10 @@ gtk_synthesize_crossing_events (GtkRoot         *toplevel,
         }
       else
         {
-          crossing.old_descendent = old_target ? crossing.new_descendent : NULL;
+          crossing.old_descendent = (old_target && ancestor) ? crossing.new_descendent : NULL;
         }
 
+      check_crossing_invariants (widget, &crossing);
       translate_coordinates (surface_x, surface_y, &x, &y, widget);
       gtk_widget_handle_crossing (widget, &crossing, x, y);
       if (crossing_type == GTK_CROSSING_POINTER)
@@ -1238,6 +1270,8 @@ update_pointer_focus_state (GtkWindow *toplevel,
   GtkWidget *old_target = NULL;
   GdkEventSequence *sequence;
   GdkDevice *device;
+  GtkWidget *event_widget;
+  graphene_point_t p;
   double x, y;
   double nx, ny;
 
@@ -1248,12 +1282,18 @@ update_pointer_focus_state (GtkWindow *toplevel,
     return old_target;
 
   gdk_event_get_position (event, &x, &y);
+  p = GRAPHENE_POINT_INIT (x, y);
+
+  event_widget  = gtk_get_event_widget (event);
+  if (!gtk_widget_compute_point (event_widget, GTK_WIDGET (toplevel), &p, &p))
+    return old_target;
+
   gtk_native_get_surface_transform (GTK_NATIVE (toplevel), &nx, &ny);
-  x -= nx;
-  y -= ny;
+  p.x -= nx;
+  p.y -= ny;
 
   gtk_window_update_pointer_focus (toplevel, device, sequence,
-                                   new_target, x, y);
+                                   new_target, p.x, p.y);
 
   return old_target;
 }
@@ -1548,7 +1588,7 @@ is_transient_for (GtkWindow *child,
   return FALSE;
 }
 
-void
+gboolean
 gtk_main_do_event (GdkEvent *event)
 {
   GtkWidget *event_widget;
@@ -1557,9 +1597,10 @@ gtk_main_do_event (GdkEvent *event)
   GtkWindowGroup *window_group;
   GdkEvent *rewritten_event = NULL;
   GList *tmp_list;
+  gboolean handled_event = FALSE;
 
   if (gtk_inspector_handle_event (event))
-    return;
+    return FALSE;
 
   /* Find the widget which got the event. We store the widget
    * in the user_data field of GdkSurface's. Ignore the event
@@ -1567,7 +1608,7 @@ gtk_main_do_event (GdkEvent *event)
    */
   event_widget = gtk_get_event_widget (event);
   if (!event_widget)
-    return;
+    return FALSE;
 
   target_widget = event_widget;
 
@@ -1645,6 +1686,7 @@ gtk_main_do_event (GdkEvent *event)
           if (GTK_IS_WINDOW (target_widget) &&
               !gtk_window_emit_close_request (GTK_WINDOW (target_widget)))
             gtk_window_destroy (GTK_WINDOW (target_widget));
+          handled_event = TRUE;
         }
       break;
 
@@ -1652,7 +1694,7 @@ gtk_main_do_event (GdkEvent *event)
       {
         GtkWidget *root = GTK_WIDGET (gtk_widget_get_root (target_widget));
         if (!_gtk_widget_captured_event (root, event, root))
-          gtk_widget_event (root, event, root);
+          handled_event = gtk_widget_event (root, event, root);
       }
       break;
 
@@ -1677,7 +1719,7 @@ gtk_main_do_event (GdkEvent *event)
     case GDK_PAD_STRIP:
     case GDK_PAD_GROUP_MODE:
     case GDK_GRAB_BROKEN:
-      gtk_propagate_event (grab_widget, event);
+      handled_event = gtk_propagate_event (grab_widget, event);
       break;
 
     case GDK_ENTER_NOTIFY:
@@ -1685,6 +1727,7 @@ gtk_main_do_event (GdkEvent *event)
     case GDK_DRAG_ENTER:
     case GDK_DRAG_LEAVE:
       /* Crossing event propagation happens during picking */
+      handled_event = TRUE;
       break;
 
     case GDK_DRAG_MOTION:
@@ -1692,7 +1735,7 @@ gtk_main_do_event (GdkEvent *event)
       {
         GdkDrop *drop = gdk_dnd_event_get_drop (event);
         gtk_drop_begin_event (drop, gdk_event_get_event_type (event));
-        gtk_propagate_event (target_widget, event);
+        handled_event = gtk_propagate_event (grab_widget, event);
         gtk_drop_end_event (drop);
       }
       break;
@@ -1714,6 +1757,7 @@ gtk_main_do_event (GdkEvent *event)
 
   if (rewritten_event)
     gdk_event_unref (rewritten_event);
+  return handled_event;
 }
 
 static GtkWindowGroup *
@@ -1916,7 +1960,7 @@ gtk_propagate_event_internal (GtkWidget *widget,
       i--;
     }
 
-  /* If not yet handled, also propagate down */
+  /* If not yet handled, also propagate back up */
   if (!handled_event)
     {
       /* Propagate event up the widget tree so that

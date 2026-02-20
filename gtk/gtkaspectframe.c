@@ -24,20 +24,27 @@
  * Modified by the GTK+ Team and others 1997-2001.  See the AUTHORS
  * file for a list of people on the GTK+ Team.  See the ChangeLog
  * files for a list of changes.  These files are distributed with
- * GTK+ at ftp://ftp.gtk.org/pub/gtk/. 
+ * GTK+ at ftp://ftp.gtk.org/pub/gtk/.
  */
 
 /**
  * GtkAspectFrame:
  *
- * `GtkAspectFrame` preserves the aspect ratio of its child.
+ * Preserves the aspect ratio of its child.
  *
  * The frame can respect the aspect ratio of the child widget,
  * or use its own aspect ratio.
  *
  * # CSS nodes
  *
- * `GtkAspectFrame` uses a CSS node with name `frame`.
+ * `GtkAspectFrame` uses a CSS node with name `aspectframe`.
+ *
+ * # Accessibility
+ *
+ * Until GTK 4.10, `GtkAspectFrame` used the [enum@Gtk.AccessibleRole.group] role.
+ *
+ * Starting from GTK 4.12, `GtkAspectFrame` uses the [enum@Gtk.AccessibleRole.generic] role.
+
  */
 
 #include "config.h"
@@ -50,6 +57,7 @@
 
 #include "gtkwidgetprivate.h"
 #include "gtkprivate.h"
+#include "gtkbuilderprivate.h"
 
 
 typedef struct _GtkAspectFrameClass GtkAspectFrameClass;
@@ -133,7 +141,7 @@ gtk_aspect_frame_class_init (GtkAspectFrameClass *class)
   widget_class->get_request_mode = gtk_aspect_frame_get_request_mode;
 
   /**
-   * GtkAspectFrame:xalign: (attributes org.gtk.Property.get=gtk_aspect_frame_get_xalign org.gtk.Property.set=gtk_aspect_frame_set_xalign)
+   * GtkAspectFrame:xalign:
    *
    * The horizontal alignment of the child.
    */
@@ -143,7 +151,7 @@ gtk_aspect_frame_class_init (GtkAspectFrameClass *class)
                                                        0.0, 1.0, 0.5,
                                                        GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY));
   /**
-   * GtkAspectFrame:yalign: (attributes org.gtk.Property.get=gtk_aspect_frame_get_yalign org.gtk.Property.set=gtk_aspect_frame_set_yalign)
+   * GtkAspectFrame:yalign:
    *
    * The vertical alignment of the child.
    */
@@ -153,7 +161,7 @@ gtk_aspect_frame_class_init (GtkAspectFrameClass *class)
                                                        0.0, 1.0, 0.5,
                                                        GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY));
   /**
-   * GtkAspectFrame:ratio: (attributes org.gtk.Property.get=gtk_aspect_frame_get_ratio org.gtk.Property.set=gtk_aspect_frame_set_ratio)
+   * GtkAspectFrame:ratio:
    *
    * The aspect ratio to be used by the `GtkAspectFrame`.
    *
@@ -166,7 +174,7 @@ gtk_aspect_frame_class_init (GtkAspectFrameClass *class)
                                                        MIN_RATIO, MAX_RATIO, 1.0,
                                                        GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY));
   /**
-   * GtkAspectFrame:obey-child: (attributes org.gtk.Property.get=gtk_aspect_frame_get_obey_child org.gtk.Property.set=gtk_aspect_frame_set_obey_child)
+   * GtkAspectFrame:obey-child:
    *
    * Whether the `GtkAspectFrame` should use the aspect ratio of its child.
    */
@@ -176,7 +184,7 @@ gtk_aspect_frame_class_init (GtkAspectFrameClass *class)
                                                          TRUE,
                                                          GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY));
   /**
-   * GtkAspectFrame:child: (attributes org.gtk.Property.get=gtk_aspect_frame_get_child org.gtk.Property.set=gtk_aspect_frame_set_child)
+   * GtkAspectFrame:child:
    *
    * The child widget.
    */
@@ -187,7 +195,7 @@ gtk_aspect_frame_class_init (GtkAspectFrameClass *class)
                                                         GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY));
 
   gtk_widget_class_set_css_name (GTK_WIDGET_CLASS (class), I_("aspectframe"));
-  gtk_widget_class_set_accessible_role (GTK_WIDGET_CLASS (class), GTK_ACCESSIBLE_ROLE_GROUP);
+  gtk_widget_class_set_accessible_role (GTK_WIDGET_CLASS (class), GTK_ACCESSIBLE_ROLE_GENERIC);
 }
 
 static void
@@ -281,9 +289,14 @@ gtk_aspect_frame_buildable_add_child (GtkBuildable *buildable,
                                       const char   *type)
 {
   if (GTK_IS_WIDGET (child))
-    gtk_aspect_frame_set_child (GTK_ASPECT_FRAME (buildable), GTK_WIDGET (child));
+    {
+      gtk_buildable_child_deprecation_warning (buildable, builder, NULL, "child");
+      gtk_aspect_frame_set_child (GTK_ASPECT_FRAME (buildable), GTK_WIDGET (child));
+    }
   else
-    parent_buildable_iface->add_child (buildable, builder, child, type);
+    {
+      parent_buildable_iface->add_child (buildable, builder, child, type);
+    }
 }
 
 static void
@@ -327,7 +340,7 @@ gtk_aspect_frame_new (float    xalign,
 }
 
 /**
- * gtk_aspect_frame_set_xalign: (attributes org.gtk.Method.set_property=xalign)
+ * gtk_aspect_frame_set_xalign:
  * @self: a `GtkAspectFrame`
  * @xalign: horizontal alignment, from 0.0 (left aligned) to 1.0 (right aligned)
  *
@@ -352,7 +365,7 @@ gtk_aspect_frame_set_xalign (GtkAspectFrame *self,
 }
 
 /**
- * gtk_aspect_frame_get_xalign: (attributes org.gtk.Method.get_property=xalign)
+ * gtk_aspect_frame_get_xalign:
  * @self: a `GtkAspectFrame`
  *
  * Returns the horizontal alignment of the child within the
@@ -369,7 +382,7 @@ gtk_aspect_frame_get_xalign (GtkAspectFrame *self)
 }
 
 /**
- * gtk_aspect_frame_set_yalign: (attributes org.gtk.Method.set_property=yalign)
+ * gtk_aspect_frame_set_yalign:
  * @self: a `GtkAspectFrame`
  * @yalign: horizontal alignment, from 0.0 (top aligned) to 1.0 (bottom aligned)
  *
@@ -394,7 +407,7 @@ gtk_aspect_frame_set_yalign (GtkAspectFrame *self,
 }
 
 /**
- * gtk_aspect_frame_get_yalign: (attributes org.gtk.Method.get_property=yalign)
+ * gtk_aspect_frame_get_yalign:
  * @self: a `GtkAspectFrame`
  *
  * Returns the vertical alignment of the child within the
@@ -407,11 +420,11 @@ gtk_aspect_frame_get_yalign (GtkAspectFrame *self)
 {
   g_return_val_if_fail (GTK_IS_ASPECT_FRAME (self), 0.5);
 
-  return self->xalign;
+  return self->yalign;
 }
 
 /**
- * gtk_aspect_frame_set_ratio: (attributes org.gtk.Method.set_property=ratio)
+ * gtk_aspect_frame_set_ratio:
  * @self: a `GtkAspectFrame`
  * @ratio: aspect ratio of the child
  *
@@ -435,7 +448,7 @@ gtk_aspect_frame_set_ratio (GtkAspectFrame *self,
 }
 
 /**
- * gtk_aspect_frame_get_ratio: (attributes org.gtk.Method.get_property=ratio)
+ * gtk_aspect_frame_get_ratio:
  * @self: a `GtkAspectFrame`
  *
  * Returns the desired aspect ratio of the child.
@@ -451,10 +464,10 @@ gtk_aspect_frame_get_ratio (GtkAspectFrame *self)
 }
 
 /**
- * gtk_aspect_frame_set_obey_child: (attributes org.gtk.Method.set_propery=obey-child)
+ * gtk_aspect_frame_set_obey_child:
  * @self: a `GtkAspectFrame`
  * @obey_child: If %TRUE, @ratio is ignored, and the aspect
- *    ratio is taken from the requistion of the child.
+ *    ratio is taken from the requisition of the child.
  *
  * Sets whether the aspect ratio of the child's size
  * request should override the set aspect ratio of
@@ -477,7 +490,7 @@ gtk_aspect_frame_set_obey_child (GtkAspectFrame *self,
 }
 
 /**
- * gtk_aspect_frame_get_obey_child: (attributes org.gtk.Method.get_property=obey-child)
+ * gtk_aspect_frame_get_obey_child:
  * @self: a `GtkAspectFrame`
  *
  * Returns whether the child's size request should override
@@ -629,7 +642,7 @@ gtk_aspect_frame_get_request_mode (GtkWidget *widget)
 }
 
 /**
- * gtk_aspect_frame_set_child: (attributes org.gtk.Method.set_property=child)
+ * gtk_aspect_frame_set_child:
  * @self: a `GtkAspectFrame`
  * @child: (nullable): the child widget
  *
@@ -640,7 +653,7 @@ gtk_aspect_frame_set_child (GtkAspectFrame  *self,
                             GtkWidget       *child)
 {
   g_return_if_fail (GTK_IS_ASPECT_FRAME (self));
-  g_return_if_fail (child == NULL || GTK_IS_WIDGET (child));
+  g_return_if_fail (child == NULL || self->child == child || gtk_widget_get_parent (child) == NULL);
 
   if (self->child == child)
     return;
@@ -657,12 +670,12 @@ gtk_aspect_frame_set_child (GtkAspectFrame  *self,
 }
 
 /**
- * gtk_aspect_frame_get_child: (attributes org.gtk.Method.get_property=child)
+ * gtk_aspect_frame_get_child:
  * @self: a `GtkAspectFrame`
  *
  * Gets the child widget of @self.
  *
- * Returns: (nullable) (transfer none): the child widget of self@
+ * Returns: (nullable) (transfer none): the child widget of @self
  */
 GtkWidget *
 gtk_aspect_frame_get_child (GtkAspectFrame *self)

@@ -21,12 +21,15 @@
 /**
  * GtkLevelBar:
  *
- * `GtkLevelBar` is a widget that can be used as a level indicator.
+ * Shows a level indicator.
  *
  * Typical use cases are displaying the strength of a password, or
  * showing the charge level of a battery.
  *
- * ![An example GtkLevelBar](levelbar.png)
+ * <picture>
+ *   <source srcset="levelbar-dark.png" media="(prefers-color-scheme: dark)">
+ *   <img alt="An example GtkLevelBar" src="levelbar.png">
+ * </picture>
  *
  * Use [method@Gtk.LevelBar.set_value] to set the current value, and
  * [method@Gtk.LevelBar.add_offset_value] to set the value offsets at which
@@ -64,7 +67,7 @@
  *   //   background-color: magenta;
  *   //   border-style: solid;
  *   //   border-color: black;
- *   //   border-style: 1px;
+ *   //   border-width: 1px;
  *   // }
  *
  *   gtk_level_bar_add_offset_value (bar, "my-offset", 0.60);
@@ -90,8 +93,8 @@
  * # GtkLevelBar as GtkBuildable
  *
  * The `GtkLevelBar` implementation of the `GtkBuildable` interface supports a
- * custom <offsets> element, which can contain any number of <offset> elements,
- * each of which must have name and value attributes.
+ * custom `<offsets>` element, which can contain any number of `<offset>` elements,
+ * each of which must have "name" and "value" attributes.
  *
  * # CSS nodes
  *
@@ -117,10 +120,11 @@
  *
  * # Accessibility
  *
- * `GtkLevelBar` uses the %GTK_ACCESSIBLE_ROLE_METER role.
+ * `GtkLevelBar` uses the [enum@Gtk.AccessibleRole.meter] role.
  */
 #include "config.h"
 
+#include "gtkaccessiblerange.h"
 #include "gtkbinlayout.h"
 #include "gtkbuildable.h"
 #include "gtkbuilderprivate.h"
@@ -195,6 +199,7 @@ static void gtk_level_bar_buildable_init (GtkBuildableIface *iface);
 
 G_DEFINE_TYPE_WITH_CODE (GtkLevelBar, gtk_level_bar, GTK_TYPE_WIDGET,
                          G_IMPLEMENT_INTERFACE (GTK_TYPE_ORIENTABLE, NULL)
+                         G_IMPLEMENT_INTERFACE (GTK_TYPE_ACCESSIBLE_RANGE, NULL)
                          G_IMPLEMENT_INTERFACE (GTK_TYPE_BUILDABLE,
                                                 gtk_level_bar_buildable_init))
 
@@ -202,7 +207,7 @@ static GtkLevelBarOffset *
 gtk_level_bar_offset_new (const char *name,
                           double       value)
 {
-  GtkLevelBarOffset *offset = g_slice_new0 (GtkLevelBarOffset);
+  GtkLevelBarOffset *offset = g_new0 (GtkLevelBarOffset, 1);
 
   offset->name = g_strdup (name);
   offset->value = value;
@@ -214,7 +219,7 @@ static void
 gtk_level_bar_offset_free (GtkLevelBarOffset *offset)
 {
   g_free (offset->name);
-  g_slice_free (GtkLevelBarOffset, offset);
+  g_free (offset);
 }
 
 static int
@@ -764,7 +769,7 @@ gtk_level_bar_buildable_custom_tag_start (GtkBuildable       *buildable,
   if (strcmp (tagname, "offsets") != 0)
     return FALSE;
 
-  data = g_slice_new0 (OffsetsParserData);
+  data = g_new0 (OffsetsParserData, 1);
   data->self = GTK_LEVEL_BAR (buildable);
   data->builder = builder;
   data->offsets = NULL;
@@ -803,7 +808,7 @@ gtk_level_bar_buildable_custom_finished (GtkBuildable *buildable,
     }
 
   g_list_free_full (data->offsets, (GDestroyNotify) gtk_level_bar_offset_free);
-  g_slice_free (OffsetsParserData, data);
+  g_free (data);
 }
 
 static void
@@ -953,7 +958,7 @@ gtk_level_bar_class_init (GtkLevelBarClass *klass)
                   1, G_TYPE_STRING);
 
   /**
-   * GtkLevelBar:value: (attributes org.gtk.Property.get=gtk_level_bar_get_value org.gtk.Property.set=gtk_level_bar_set_value)
+   * GtkLevelBar:value:
    *
    * Determines the currently filled value of the level bar.
    */
@@ -963,7 +968,7 @@ gtk_level_bar_class_init (GtkLevelBarClass *klass)
                          G_PARAM_READWRITE|G_PARAM_STATIC_STRINGS|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkLevelBar:min-value: (attributes org.gtk.Property.get=gtk_level_bar_get_min_value org.gtk.Property.set=gtk_level_bar_set_min_value)
+   * GtkLevelBar:min-value:
    *
    * Determines the minimum value of the interval that can be displayed by the bar.
    */
@@ -973,7 +978,7 @@ gtk_level_bar_class_init (GtkLevelBarClass *klass)
                          G_PARAM_READWRITE|G_PARAM_STATIC_STRINGS|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkLevelBar:max-value: (attributes org.gtk.Property.get=gtk_level_bar_get_max_value org.gtk.Property.set=gtk_level_bar_set_max_value)
+   * GtkLevelBar:max-value:
    *
    * Determines the maximum value of the interval that can be displayed by the bar.
    */
@@ -983,7 +988,7 @@ gtk_level_bar_class_init (GtkLevelBarClass *klass)
                          G_PARAM_READWRITE|G_PARAM_STATIC_STRINGS|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkLevelBar:mode: (attributes org.gtk.Property.get=gtk_level_bar_get_mode org.gtk.Property.set=gtk_level_bar_set_mode)
+   * GtkLevelBar:mode:
    *
    * Determines the way `GtkLevelBar` interprets the value properties to draw the
    * level fill area.
@@ -1003,7 +1008,7 @@ gtk_level_bar_class_init (GtkLevelBarClass *klass)
                        G_PARAM_READWRITE|G_PARAM_STATIC_STRINGS|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkLevelBar:inverted: (attributes org.gtk.Property.get=gtk_level_bar_get_inverted org.gtk.Property.set=gtk_level_bar_set_inverted)
+   * GtkLevelBar:inverted:
    *
    * Whether the `GtkLeveBar` is inverted.
    *
@@ -1096,10 +1101,10 @@ gtk_level_bar_new_for_interval (double min_value,
 }
 
 /**
- * gtk_level_bar_get_min_value: (attributes org.gtk.Method.get_property=min-value)
+ * gtk_level_bar_get_min_value:
  * @self: a `GtkLevelBar`
  *
- * Returns the `min-value of the `GtkLevelBar`.
+ * Returns the `min-value` of the `GtkLevelBar`.
  *
  * Returns: a positive value
  */
@@ -1112,7 +1117,7 @@ gtk_level_bar_get_min_value (GtkLevelBar *self)
 }
 
 /**
- * gtk_level_bar_get_max_value: (attributes org.gtk.Method.get_property=max-value)
+ * gtk_level_bar_get_max_value:
  * @self: a `GtkLevelBar`
  *
  * Returns the `max-value` of the `GtkLevelBar`.
@@ -1128,13 +1133,13 @@ gtk_level_bar_get_max_value (GtkLevelBar *self)
 }
 
 /**
- * gtk_level_bar_get_value: (attributes org.gtk.Method.get_property=value)
+ * gtk_level_bar_get_value:
  * @self: a `GtkLevelBar`
  *
  * Returns the `value` of the `GtkLevelBar`.
  *
  * Returns: a value in the interval between
- *   [property@Gtk.LevelBar:min-value[ and [property@Gtk.LevelBar:max-value]
+ *   [property@Gtk.LevelBar:min-value] and [property@Gtk.LevelBar:max-value]
  */
 double
 gtk_level_bar_get_value (GtkLevelBar *self)
@@ -1156,7 +1161,7 @@ gtk_level_bar_set_value_internal (GtkLevelBar *self,
 }
 
 /**
- * gtk_level_bar_set_min_value: (attributes org.gtk.Method.set_property=min-value)
+ * gtk_level_bar_set_min_value:
  * @self: a `GtkLevelBar`
  * @value: a positive value
  *
@@ -1192,7 +1197,7 @@ gtk_level_bar_set_min_value (GtkLevelBar *self,
 }
 
 /**
- * gtk_level_bar_set_max_value: (attributes org.gtk.Method.set_property=max-value)
+ * gtk_level_bar_set_max_value:
  * @self: a `GtkLevelBar`
  * @value: a positive value
  *
@@ -1229,7 +1234,7 @@ gtk_level_bar_set_max_value (GtkLevelBar *self,
 }
 
 /**
- * gtk_level_bar_set_value: (attributes org.gtk.Method.set_property=value)
+ * gtk_level_bar_set_value:
  * @self: a `GtkLevelBar`
  * @value: a value in the interval between
  *   [property@Gtk.LevelBar:min-value] and [property@Gtk.LevelBar:max-value]
@@ -1254,7 +1259,7 @@ gtk_level_bar_set_value (GtkLevelBar *self,
 }
 
 /**
- * gtk_level_bar_get_mode: (attributes org.gtk.Method.get_property=mode)
+ * gtk_level_bar_get_mode:
  * @self: a `GtkLevelBar`
  *
  * Returns the `mode` of the `GtkLevelBar`.
@@ -1270,7 +1275,7 @@ gtk_level_bar_get_mode (GtkLevelBar *self)
 }
 
 /**
- * gtk_level_bar_set_mode: (attributes org.gtk.Method.set_property=mode)
+ * gtk_level_bar_set_mode:
  * @self: a `GtkLevelBar`
  * @mode: a `GtkLevelBarMode`
  *
@@ -1296,7 +1301,7 @@ gtk_level_bar_set_mode (GtkLevelBar     *self,
 }
 
 /**
- * gtk_level_bar_get_inverted: (attributes org.gtk.Method.get_property=inverted)
+ * gtk_level_bar_get_inverted:
  * @self: a `GtkLevelBar`
  *
  * Returns whether the levelbar is inverted.
@@ -1312,7 +1317,7 @@ gtk_level_bar_get_inverted (GtkLevelBar *self)
 }
 
 /**
- * gtk_level_bar_set_inverted: (attributes org.gtk.Method.set_property=inverted)
+ * gtk_level_bar_set_inverted:
  * @self: a `GtkLevelBar`
  * @inverted: %TRUE to invert the level bar
  *

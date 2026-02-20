@@ -40,14 +40,8 @@
 #include <gtk/gtk.h>
 #define GTK_COMPILATION
 
-#include <gsk/gl/gskglrenderer.h>
-
 #ifdef GDK_WINDOWING_BROADWAY
 #include <gsk/broadway/gskbroadwayrenderer.h>
-#endif
-
-#ifdef GDK_RENDERING_VULKAN
-#include <gsk/vulkan/gskvulkanrenderer.h>
 #endif
 
 #ifdef GDK_WINDOWING_X11
@@ -160,7 +154,7 @@ gtk_test_list_all_types (guint *n_types)
  *
  * Force registration of all core GTK object types.
  *
- * This allowes to refer to any of those object types via
+ * This allows to refer to any of those object types via
  * g_type_from_name() after calling this function.
  **/
 void

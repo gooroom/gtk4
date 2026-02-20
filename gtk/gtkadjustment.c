@@ -32,9 +32,9 @@
 /**
  * GtkAdjustment:
  *
- * `GtkAdjustment` is a model for a numeric value.
+ * A model for a numeric value.
  *
- * The `GtkAdjustment has an associated lower and upper bound.
+ * The `GtkAdjustment` has an associated lower and upper bound.
  * It also contains step and page increments, and a page size.
  *
  * Adjustments are used within several GTK widgets, including
@@ -131,7 +131,7 @@ gtk_adjustment_class_init (GtkAdjustmentClass *class)
   class->value_changed = NULL;
 
   /**
-   * GtkAdjustment:value: (attributes org.gtk.Property.get=gtk_adjustment_get_value org.gtk.Property.set=gtk_adjustment_set_value)
+   * GtkAdjustment:value:
    *
    * The value of the adjustment.
    */
@@ -142,7 +142,7 @@ gtk_adjustment_class_init (GtkAdjustmentClass *class)
                            GTK_PARAM_READWRITE);
 
   /**
-   * GtkAdjustment:lower: (attributes org.gtk.Property.get=gtk_adjustment_get_lower org.gtk.Property.set=gtk_adjustment_set_lower)
+   * GtkAdjustment:lower:
    *
    * The minimum value of the adjustment.
    */
@@ -153,7 +153,7 @@ gtk_adjustment_class_init (GtkAdjustmentClass *class)
                            GTK_PARAM_READWRITE);
 
   /**
-   * GtkAdjustment:upper: (attributes org.gtk.Property.get=gtk_adjustment_get_upper org.gtk.Property.set=gtk_adjustment_set_upper)
+   * GtkAdjustment:upper:
    *
    * The maximum value of the adjustment.
    *
@@ -167,7 +167,7 @@ gtk_adjustment_class_init (GtkAdjustmentClass *class)
                            GTK_PARAM_READWRITE);
 
   /**
-   * GtkAdjustment:step-increment: (attributes org.gtk.Property.get=gtk_adjustment_get_step_increment org.gtk.Property.set=gtk_adjustment_set_step_increment)
+   * GtkAdjustment:step-increment:
    *
    * The step increment of the adjustment.
    */
@@ -178,7 +178,7 @@ gtk_adjustment_class_init (GtkAdjustmentClass *class)
                            GTK_PARAM_READWRITE);
 
   /**
-   * GtkAdjustment:page-increment: (attributes org.gtk.Property.get=gtk_adjustment_get_page_increment org.gtk.Property.set=gtk_adjustment_set_page_increment)
+   * GtkAdjustment:page-increment:
    *
    * The page increment of the adjustment.
    */
@@ -189,7 +189,7 @@ gtk_adjustment_class_init (GtkAdjustmentClass *class)
                            GTK_PARAM_READWRITE);
 
   /**
-   * GtkAdjustment:page-size: (attributes org.gtk.Property.get=gtk_adjustment_get_page_size org.gtk.Property.set=gtk_adjustment_set_page_size)
+   * GtkAdjustment:page-size:
    *
    * The page size of the adjustment.
    *
@@ -207,7 +207,7 @@ gtk_adjustment_class_init (GtkAdjustmentClass *class)
 
   /**
    * GtkAdjustment::changed:
-   * @adjustment: the object which received the signal
+   * @adjustment: the adjustment which emitted the signal
    *
    * Emitted when one or more of the `GtkAdjustment` properties have been
    * changed.
@@ -226,7 +226,7 @@ gtk_adjustment_class_init (GtkAdjustmentClass *class)
 
   /**
    * GtkAdjustment::value-changed:
-   * @adjustment: the object which received the signal
+   * @adjustment: the adjustment which emitted the signal
    *
    * Emitted when the value has been changed.
    */
@@ -352,6 +352,25 @@ gtk_adjustment_dispatch_properties_changed (GObject     *object,
     }
 }
 
+double
+gtk_adjustment_get_bounded_upper (GtkAdjustment *self)
+{
+  GtkAdjustmentPrivate *priv = gtk_adjustment_get_instance_private (self);
+
+  /* The real upper value is upper - page_size and not below the lower value. */
+  return MAX (priv->lower, priv->upper - priv->page_size);
+}
+
+static double
+gtk_adjustment_sanitize_value (GtkAdjustment *self,
+                               double         value)
+{
+  GtkAdjustmentPrivate *priv = gtk_adjustment_get_instance_private (self);
+  gdouble upper = gtk_adjustment_get_bounded_upper (self);
+
+  return CLAMP (value, priv->lower, upper);
+}
+
 /**
  * gtk_adjustment_new:
  * @value: the initial value
@@ -384,12 +403,12 @@ gtk_adjustment_new (double value,
 }
 
 /**
- * gtk_adjustment_get_value: (attributes org.gtk.Method.get_property=value)
- * @adjustment: a `GtkAdjustment`
+ * gtk_adjustment_get_value:
+ * @adjustment: an adjustment
  *
  * Gets the current value of the adjustment.
  *
- * Returns: The current value of the adjustment
+ * Returns: the current value
  */
 double
 gtk_adjustment_get_value (GtkAdjustment *adjustment)
@@ -418,6 +437,8 @@ adjustment_set_value (GtkAdjustment *adjustment,
                       double         value)
 {
   GtkAdjustmentPrivate *priv = gtk_adjustment_get_instance_private (adjustment);
+
+  value = gtk_adjustment_sanitize_value (adjustment, value);
 
   if (priv->value != value)
     {
@@ -497,11 +518,7 @@ gtk_adjustment_set_value_internal (GtkAdjustment *adjustment,
 {
   GtkAdjustmentPrivate *priv = gtk_adjustment_get_instance_private (adjustment);
 
-  /* don't use CLAMP() so we don't end up below lower if upper - page_size
-   * is smaller than lower
-   */
-  value = MIN (value, priv->upper - priv->page_size);
-  value = MAX (value, priv->lower);
+  value = gtk_adjustment_sanitize_value (adjustment, value);
 
   if (animate && priv->duration != 0 && priv->clock != NULL)
     {
@@ -522,8 +539,8 @@ gtk_adjustment_set_value_internal (GtkAdjustment *adjustment,
 }
 
 /**
- * gtk_adjustment_set_value: (attributes org.gtk.Method.set_property=value)
- * @adjustment: a `GtkAdjustment`
+ * gtk_adjustment_set_value:
+ * @adjustment: an adjustment
  * @value: the new value
  *
  * Sets the `GtkAdjustment` value.
@@ -541,6 +558,7 @@ gtk_adjustment_set_value (GtkAdjustment *adjustment,
 			  double         value)
 {
   g_return_if_fail (GTK_IS_ADJUSTMENT (adjustment));
+  g_return_if_fail (isfinite (value));
 
   gtk_adjustment_set_value_internal (adjustment, value, FALSE);
 }
@@ -550,17 +568,18 @@ gtk_adjustment_animate_to_value (GtkAdjustment *adjustment,
 			         double         value)
 {
   g_return_if_fail (GTK_IS_ADJUSTMENT (adjustment));
+  g_return_if_fail (isfinite (value));
 
   gtk_adjustment_set_value_internal (adjustment, value, TRUE);
 }
 
 /**
- * gtk_adjustment_get_lower: (attributes org.gtk.Method.get_property=lower)
- * @adjustment: a `GtkAdjustment`
+ * gtk_adjustment_get_lower:
+ * @adjustment: an adjustment
  *
  * Retrieves the minimum value of the adjustment.
  *
- * Returns: The current minimum value of the adjustment
+ * Returns: the minimum value
  **/
 double
 gtk_adjustment_get_lower (GtkAdjustment *adjustment)
@@ -573,8 +592,8 @@ gtk_adjustment_get_lower (GtkAdjustment *adjustment)
 }
 
 /**
- * gtk_adjustment_set_lower: (attributes org.gtk.Method.set_property=lower)
- * @adjustment: a `GtkAdjustment`
+ * gtk_adjustment_set_lower:
+ * @adjustment: an adjustment
  * @lower: the new minimum value
  *
  * Sets the minimum value of the adjustment.
@@ -598,6 +617,7 @@ gtk_adjustment_set_lower (GtkAdjustment *adjustment,
   GtkAdjustmentPrivate *priv = gtk_adjustment_get_instance_private (adjustment);
 
   g_return_if_fail (GTK_IS_ADJUSTMENT (adjustment));
+  g_return_if_fail (isfinite (lower));
 
   if (lower != priv->lower)
     {
@@ -607,12 +627,12 @@ gtk_adjustment_set_lower (GtkAdjustment *adjustment,
 }
 
 /**
- * gtk_adjustment_get_upper: (attributes org.gtk.Method.get_property=upper)
- * @adjustment: a `GtkAdjustment`
+ * gtk_adjustment_get_upper:
+ * @adjustment: an adjustment
  *
  * Retrieves the maximum value of the adjustment.
  *
- * Returns: The current maximum value of the adjustment
+ * Returns: the maximum value
  */
 double
 gtk_adjustment_get_upper (GtkAdjustment *adjustment)
@@ -625,8 +645,8 @@ gtk_adjustment_get_upper (GtkAdjustment *adjustment)
 }
 
 /**
- * gtk_adjustment_set_upper: (attributes org.gtk.Method.set_property=upper)
- * @adjustment: a `GtkAdjustment`
+ * gtk_adjustment_set_upper:
+ * @adjustment: an adjustment
  * @upper: the new maximum value
  *
  * Sets the maximum value of the adjustment.
@@ -645,6 +665,7 @@ gtk_adjustment_set_upper (GtkAdjustment *adjustment,
   GtkAdjustmentPrivate *priv = gtk_adjustment_get_instance_private (adjustment);
 
   g_return_if_fail (GTK_IS_ADJUSTMENT (adjustment));
+  g_return_if_fail (isfinite (upper));
 
   if (upper != priv->upper)
     {
@@ -654,12 +675,12 @@ gtk_adjustment_set_upper (GtkAdjustment *adjustment,
 }
 
 /**
- * gtk_adjustment_get_step_increment: (attributes org.gtk.Method.get_property=step-increment)
- * @adjustment: a `GtkAdjustment`
+ * gtk_adjustment_get_step_increment:
+ * @adjustment: an adjustment
  *
  * Retrieves the step increment of the adjustment.
  *
- * Returns: The current step increment of the adjustment.
+ * Returns: the step increment
  */
 double
 gtk_adjustment_get_step_increment (GtkAdjustment *adjustment)
@@ -672,8 +693,8 @@ gtk_adjustment_get_step_increment (GtkAdjustment *adjustment)
 }
 
 /**
- * gtk_adjustment_set_step_increment: (attributes org.gtk.Method.set_property=step-increment)
- * @adjustment: a `GtkAdjustment`
+ * gtk_adjustment_set_step_increment:
+ * @adjustment: an adjustment
  * @step_increment: the new step increment
  *
  * Sets the step increment of the adjustment.
@@ -689,6 +710,7 @@ gtk_adjustment_set_step_increment (GtkAdjustment *adjustment,
   GtkAdjustmentPrivate *priv = gtk_adjustment_get_instance_private (adjustment);
 
   g_return_if_fail (GTK_IS_ADJUSTMENT (adjustment));
+  g_return_if_fail (isfinite (step_increment));
 
   if (step_increment != priv->step_increment)
     {
@@ -698,12 +720,12 @@ gtk_adjustment_set_step_increment (GtkAdjustment *adjustment,
 }
 
 /**
- * gtk_adjustment_get_page_increment: (attributes org.gtk.Method.get_property=page-increment)
- * @adjustment: a `GtkAdjustment`
+ * gtk_adjustment_get_page_increment:
+ * @adjustment: an adjustment
  *
  * Retrieves the page increment of the adjustment.
  *
- * Returns: The current page increment of the adjustment
+ * Returns: the page increment
  **/
 double
 gtk_adjustment_get_page_increment (GtkAdjustment *adjustment)
@@ -716,8 +738,8 @@ gtk_adjustment_get_page_increment (GtkAdjustment *adjustment)
 }
 
 /**
- * gtk_adjustment_set_page_increment: (attributes org.gtk.Method.set_property=page-increment)
- * @adjustment: a `GtkAdjustment`
+ * gtk_adjustment_set_page_increment:
+ * @adjustment: an adjustment
  * @page_increment: the new page increment
  *
  * Sets the page increment of the adjustment.
@@ -733,6 +755,7 @@ gtk_adjustment_set_page_increment (GtkAdjustment *adjustment,
   GtkAdjustmentPrivate *priv = gtk_adjustment_get_instance_private (adjustment);
 
   g_return_if_fail (GTK_IS_ADJUSTMENT (adjustment));
+  g_return_if_fail (isfinite (page_increment));
 
   if (page_increment != priv->page_increment)
     {
@@ -742,12 +765,12 @@ gtk_adjustment_set_page_increment (GtkAdjustment *adjustment,
 }
 
 /**
- * gtk_adjustment_get_page_size: (attributes org.gtk.Method.get_property=page-size)
- * @adjustment: a `GtkAdjustment`
+ * gtk_adjustment_get_page_size:
+ * @adjustment: an adjustment
  *
  * Retrieves the page size of the adjustment.
  *
- * Returns: The current page size of the adjustment
+ * Returns: the page size
  **/
 double
 gtk_adjustment_get_page_size (GtkAdjustment *adjustment)
@@ -760,8 +783,8 @@ gtk_adjustment_get_page_size (GtkAdjustment *adjustment)
 }
 
 /**
- * gtk_adjustment_set_page_size: (attributes org.gtk.Method.set_property=page-size)
- * @adjustment: a `GtkAdjustment`
+ * gtk_adjustment_set_page_size:
+ * @adjustment: an adjustment
  * @page_size: the new page size
  *
  * Sets the page size of the adjustment.
@@ -777,6 +800,7 @@ gtk_adjustment_set_page_size (GtkAdjustment *adjustment,
   GtkAdjustmentPrivate *priv = gtk_adjustment_get_instance_private (adjustment);
 
   g_return_if_fail (GTK_IS_ADJUSTMENT (adjustment));
+  g_return_if_fail (isfinite (page_size));
 
   if (page_size != priv->page_size)
     {
@@ -787,7 +811,7 @@ gtk_adjustment_set_page_size (GtkAdjustment *adjustment,
 
 /**
  * gtk_adjustment_configure:
- * @adjustment: a `GtkAdjustment`
+ * @adjustment: an adjustment
  * @value: the new value
  * @lower: the new minimum value
  * @upper: the new maximum value
@@ -825,11 +849,7 @@ gtk_adjustment_configure (GtkAdjustment *adjustment,
   gtk_adjustment_set_page_increment (adjustment, page_increment);
   gtk_adjustment_set_page_size (adjustment, page_size);
 
-  /* don't use CLAMP() so we don't end up below lower if upper - page_size
-   * is smaller than lower
-   */
-  value = MIN (value, upper - page_size);
-  value = MAX (value, lower);
+  value = gtk_adjustment_sanitize_value (adjustment, value);
 
   if (value != priv->value)
     {
@@ -849,12 +869,12 @@ gtk_adjustment_configure (GtkAdjustment *adjustment,
 
 /**
  * gtk_adjustment_clamp_page:
- * @adjustment: a `GtkAdjustment`
+ * @adjustment: an adjustment
  * @lower: the lower value
  * @upper: the upper value
  *
- * Updates the value property to ensure that the range
- * between @lower and @upper is in the current page.
+ * Updates the value of the adjustment to ensure that the
+ * given range is contained in the current page.
  *
  * The current page goes from `value` to `value` + `page-size`.
  * If the range is larger than the page size, then only the
@@ -872,6 +892,7 @@ gtk_adjustment_clamp_page (GtkAdjustment *adjustment,
   gboolean need_emission;
 
   g_return_if_fail (GTK_IS_ADJUSTMENT (adjustment));
+  g_return_if_fail (isfinite (lower) && isfinite (upper));
 
   lower = CLAMP (lower, priv->lower, priv->upper);
   upper = CLAMP (upper, priv->lower, priv->upper);
@@ -895,11 +916,11 @@ gtk_adjustment_clamp_page (GtkAdjustment *adjustment,
 
 /**
  * gtk_adjustment_get_minimum_increment:
- * @adjustment: a `GtkAdjustment`
+ * @adjustment: an adjustment
  *
  * Gets the smaller of step increment and page increment.
  *
- * Returns: the minimum increment of @adjustment
+ * Returns: the minimum increment
  */
 double
 gtk_adjustment_get_minimum_increment (GtkAdjustment *adjustment)

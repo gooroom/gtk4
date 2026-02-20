@@ -26,7 +26,12 @@
 /**
  * GtkFlowBox:
  *
- * A `GtkFlowBox` puts child widgets in reflowing grid.
+ * Puts child widgets in a reflowing grid.
+ *
+ * <picture>
+ *   <source srcset="flow-box-dark.png" media="(prefers-color-scheme: dark)">
+ *   <img alt="An example GtkFlowBox" src="flow-box.png">
+ * </picture>
  *
  * For instance, with the horizontal orientation, the widgets will be
  * arranged from left to right, starting a new row under the previous
@@ -52,6 +57,15 @@
  *
  * Also see [class@Gtk.ListBox].
  *
+ * # Shortcuts and Gestures
+ *
+ * The following signals have default keybindings:
+ *
+ * - [signal@Gtk.FlowBox::move-cursor]
+ * - [signal@Gtk.FlowBox::select-all]
+ * - [signal@Gtk.FlowBox::toggle-cursor-child]
+ * - [signal@Gtk.FlowBox::unselect-all]
+ *
  * # CSS nodes
  *
  * ```
@@ -70,14 +84,17 @@
  *
  * # Accessibility
  *
- * `GtkFlowBox` uses the %GTK_ACCESSIBLE_ROLE_GRID role, and `GtkFlowBoxChild`
- * uses the %GTK_ACCESSIBLE_ROLE_GRID_CELL role.
+ * `GtkFlowBox` uses the [enum@Gtk.AccessibleRole.grid] role, and `GtkFlowBoxChild`
+ * uses the [enum@Gtk.AccessibleRole.grid_cell] role.
  */
 
 /**
  * GtkFlowBoxChild:
  *
- * `GtkFlowBoxChild` is the kind of widget that can be added to a `GtkFlowBox`.
+ * The kind of widget that can be added to a `GtkFlowBox`.
+ *
+ * [class@Gtk.FlowBox] will automatically wrap its children in a `GtkFlowBoxChild`
+ * when necessary.
  */
 
 #include <config.h>
@@ -88,6 +105,7 @@
 #include "gtkadjustment.h"
 #include "gtkbinlayout.h"
 #include "gtkbuildable.h"
+#include "gtkbuilderprivate.h"
 #include "gtkcsscolorvalueprivate.h"
 #include "gtkeventcontrollerkey.h"
 #include "gtkgestureclick.h"
@@ -96,10 +114,9 @@
 #include "gtkmarshalers.h"
 #include "gtkorientable.h"
 #include "gtkprivate.h"
-#include "gtkrender.h"
 #include "gtksizerequest.h"
 #include "gtksnapshot.h"
-#include "gtkstylecontextprivate.h"
+#include "gtkrenderbackgroundprivate.h"
 #include "gtktypebuiltins.h"
 #include "gtkviewport.h"
 #include "gtkwidgetprivate.h"
@@ -248,7 +265,7 @@ path_from_vertical_line_rects (cairo_t      *cr,
     }
   while (end_line < n_lines);
 }
- 
+
 /* GtkFlowBoxChild {{{1 */
 
 /* GObject boilerplate {{{2 */
@@ -314,9 +331,14 @@ gtk_flow_box_child_buildable_add_child (GtkBuildable *buildable,
                                         const char   *type)
 {
   if (GTK_IS_WIDGET (child))
-    gtk_flow_box_child_set_child (GTK_FLOW_BOX_CHILD (buildable), GTK_WIDGET (child));
+    {
+      gtk_buildable_child_deprecation_warning (buildable, builder, NULL, "child");
+      gtk_flow_box_child_set_child (GTK_FLOW_BOX_CHILD (buildable), GTK_WIDGET (child));
+    }
   else
-    parent_child_buildable_iface->add_child (buildable, builder, child, type);
+    {
+      parent_child_buildable_iface->add_child (buildable, builder, child, type);
+    }
 }
 
 static void
@@ -407,18 +429,6 @@ gtk_flow_box_child_activate (GtkFlowBoxChild *child)
 }
 
 /* Size allocation {{{3 */
-
-static GtkSizeRequestMode
-gtk_flow_box_child_get_request_mode (GtkWidget *widget)
-{
-  GtkFlowBox *box;
-
-  box = gtk_flow_box_child_get_box (GTK_FLOW_BOX_CHILD (widget));
-  if (box)
-    return gtk_widget_get_request_mode (GTK_WIDGET (box));
-  else
-    return GTK_SIZE_REQUEST_HEIGHT_FOR_WIDTH;
-}
 
 static void
 gtk_flow_box_child_dispose (GObject *object)
@@ -516,14 +526,13 @@ gtk_flow_box_child_class_init (GtkFlowBoxChildClass *class)
   object_class->set_property = gtk_flow_box_child_set_property;
 
   widget_class->root = gtk_flow_box_child_root;
-  widget_class->get_request_mode = gtk_flow_box_child_get_request_mode;
   widget_class->compute_expand = gtk_flow_box_child_compute_expand;
   widget_class->focus = gtk_flow_box_child_focus;
 
   class->activate = gtk_flow_box_child_activate;
 
   /**
-   * GtkFlowBoxChild:child: (attributes org.gtk.Property.get=gtk_flow_box_child_get_child org.gtk.Property.set=gtk_flow_box_child_set_child)
+   * GtkFlowBoxChild:child:
    *
    * The child widget.
    */
@@ -539,7 +548,7 @@ gtk_flow_box_child_class_init (GtkFlowBoxChildClass *class)
    *
    * Emitted when the user activates a child widget in a `GtkFlowBox`.
    *
-   * This can be happen either by clicking or double-clicking,
+   * This can happen either by clicking or double-clicking,
    * or via a keybinding.
    *
    * This is a [keybinding signal](class.SignalAction.html),
@@ -567,7 +576,7 @@ gtk_flow_box_child_init (GtkFlowBoxChild *child)
 {
   gtk_widget_set_focusable (GTK_WIDGET (child), TRUE);
 }
- 
+
 /* Public API {{{2 */
 
 /**
@@ -586,7 +595,7 @@ gtk_flow_box_child_new (void)
 }
 
 /**
- * gtk_flow_box_child_set_child: (attributes org.gtk.Method.set_property=child)
+ * gtk_flow_box_child_set_child:
  * @self: a `GtkFlowBoxChild`
  * @child: (nullable): the child widget
  *
@@ -598,6 +607,12 @@ gtk_flow_box_child_set_child (GtkFlowBoxChild *self,
 {
   GtkFlowBoxChildPrivate *priv = CHILD_PRIV (self);
 
+  g_return_if_fail (GTK_IS_FLOW_BOX_CHILD (self));
+  g_return_if_fail (child == NULL || priv->child == child || gtk_widget_get_parent (child) == NULL);
+
+  if (priv->child == child)
+    return;
+
   g_clear_pointer (&priv->child, gtk_widget_unparent);
 
   priv->child = child;
@@ -607,7 +622,7 @@ gtk_flow_box_child_set_child (GtkFlowBoxChild *self,
 }
 
 /**
- * gtk_flow_box_child_get_child: (attributes org.gtk.Method.get_property=child)
+ * gtk_flow_box_child_get_child:
  * @self: a `GtkFlowBoxChild`
  *
  * Gets the child widget of @self.
@@ -702,8 +717,8 @@ gtk_flow_box_child_changed (GtkFlowBoxChild *child)
   gtk_flow_box_apply_sort (box, child);
   gtk_flow_box_apply_filter (box, child);
 }
- 
-/* G tkFlowBox  {{{1 */
+
+/* GtkFlowBox  {{{1 */
 
  /* Constants {{{2 */
 
@@ -834,8 +849,8 @@ G_DEFINE_TYPE_WITH_CODE (GtkFlowBox, gtk_flow_box, GTK_TYPE_WIDGET,
                          G_IMPLEMENT_INTERFACE (GTK_TYPE_ORIENTABLE, NULL)
                          G_IMPLEMENT_INTERFACE (GTK_TYPE_BUILDABLE,
                                                 gtk_flow_box_buildable_iface_init))
- 
-/*  Internal API, utilities {{{2 */ 
+
+/*  Internal API, utilities {{{2 */
 
 #define ORIENTATION_ALIGN(box)                              \
   (BOX_PRIV(box)->orientation == GTK_ORIENTATION_HORIZONTAL \
@@ -1525,7 +1540,8 @@ get_offset_pixels (GtkAlign align,
   case GTK_ALIGN_END:
     offset = pixels;
     break;
-  case GTK_ALIGN_BASELINE:
+  case GTK_ALIGN_BASELINE_FILL:
+  case GTK_ALIGN_BASELINE_CENTER:
   default:
     g_assert_not_reached ();
     break;
@@ -1784,6 +1800,12 @@ gtk_flow_box_size_allocate (GtkWidget *widget,
       GtkWidget *child;
       int position;
       int this_item_size;
+      int last_line_n_items = n_children % line_length;
+
+      if (last_line_n_items == 0)
+        last_line_n_items = line_length;
+
+      int last_line_extra_items = line_length - last_line_n_items;
 
       child = g_sequence_get (iter);
 
@@ -1831,18 +1853,16 @@ gtk_flow_box_size_allocate (GtkWidget *widget,
                * any leading items */
               if (line_count == n_lines -1)
                 {
-                  int extra_items = n_children % line_length;
-
                   if (priv->homogeneous)
                     {
-                      item_offset += item_size * (line_length - extra_items);
-                      item_offset += item_spacing * (line_length - extra_items);
+                      item_offset += item_size * last_line_extra_items;
+                      item_offset += item_spacing * last_line_extra_items;
                     }
                   else
                     {
                       int j;
 
-                      for (j = 0; j < (line_length - extra_items); j++)
+                      for (j = 0; j < last_line_extra_items; j++)
                         {
                           item_offset += item_sizes[j].minimum_size;
                           item_offset += item_spacing;
@@ -1854,11 +1874,7 @@ gtk_flow_box_size_allocate (GtkWidget *widget,
 
       /* Push the index along for the last line when spreading to the end */
       if (item_align == GTK_ALIGN_END && line_count == n_lines -1)
-        {
-          int extra_items = n_children % line_length;
-
-          position += line_length - extra_items;
-        }
+        position += last_line_extra_items;
 
       if (priv->homogeneous)
         this_item_size = item_size;
@@ -1908,9 +1924,31 @@ static GtkSizeRequestMode
 gtk_flow_box_get_request_mode (GtkWidget *widget)
 {
   GtkFlowBox *box = GTK_FLOW_BOX (widget);
+  GtkWidget *visible_child = NULL;
+  GSequenceIter *iter;
 
-  return (BOX_PRIV (box)->orientation == GTK_ORIENTATION_HORIZONTAL) ?
-    GTK_SIZE_REQUEST_HEIGHT_FOR_WIDTH : GTK_SIZE_REQUEST_WIDTH_FOR_HEIGHT;
+  for (iter = g_sequence_get_begin_iter (BOX_PRIV (box)->children);
+       !g_sequence_iter_is_end (iter);
+       iter = g_sequence_iter_next (iter))
+    {
+      GtkWidget *child;
+
+      child = g_sequence_get (iter);
+      if (!child_is_visible (child))
+        continue;
+
+      if (!visible_child)
+        visible_child = child;
+      else
+        /* Multiple visible children */
+        return (BOX_PRIV (box)->orientation == GTK_ORIENTATION_HORIZONTAL) ?
+                GTK_SIZE_REQUEST_HEIGHT_FOR_WIDTH : GTK_SIZE_REQUEST_WIDTH_FOR_HEIGHT;
+    }
+
+  if (visible_child)
+    return gtk_widget_get_request_mode (visible_child);
+
+  return GTK_SIZE_REQUEST_CONSTANT_SIZE;
 }
 
 /* Gets the largest minimum and natural length of
@@ -2013,36 +2051,23 @@ gtk_flow_box_measure (GtkWidget      *widget,
                   /* When not homogeneous; horizontally oriented boxes
                    * need enough width for the widest row
                    */
-                  if (min_items == 1)
-                    {
-                      get_max_item_size (box,
-                                         GTK_ORIENTATION_HORIZONTAL,
-                                         &min_item_width,
-                                         &nat_item_width);
+                  int min_line_length, nat_line_length;
 
-                      min_width += min_item_width;
-                      nat_width += nat_item_width;
-                    }
-                  else
-                    {
-                      int min_line_length, nat_line_length;
+                  get_largest_aligned_line_length (box,
+                                                   GTK_ORIENTATION_HORIZONTAL,
+                                                   min_items,
+                                                   &min_line_length,
+                                                   &nat_line_length);
 
-                      get_largest_aligned_line_length (box,
-                                                       GTK_ORIENTATION_HORIZONTAL,
-                                                       min_items,
-                                                       &min_line_length,
-                                                       &nat_line_length);
+                  if (nat_items > min_items)
+                    get_largest_aligned_line_length (box,
+                                                     GTK_ORIENTATION_HORIZONTAL,
+                                                     nat_items,
+                                                     NULL,
+                                                     &nat_line_length);
 
-                      if (nat_items > min_items)
-                        get_largest_aligned_line_length (box,
-                                                         GTK_ORIENTATION_HORIZONTAL,
-                                                         nat_items,
-                                                         NULL,
-                                                         &nat_line_length);
-
-                      min_width += min_line_length;
-                      nat_width += nat_line_length;
-                    }
+                  min_width += min_line_length;
+                  nat_width += nat_line_length;
                 }
               else /* In homogeneous mode; horizontally oriented boxes
                     * give the same width to all children */
@@ -2092,12 +2117,40 @@ gtk_flow_box_measure (GtkWidget      *widget,
 
           if (priv->orientation == GTK_ORIENTATION_HORIZONTAL)
             {
-              /* Return the minimum width */
+              /* Binary search :( */
+              int min, max;
+              int min_height, nat_height;
+
               gtk_flow_box_measure (widget,
                                     GTK_ORIENTATION_HORIZONTAL,
                                     -1,
                                     &min_width, &nat_width,
                                     NULL, NULL);
+              min = min_width;
+              max = G_MAXINT;
+
+              while (min < max)
+                {
+                  int test;
+
+                  if (max != G_MAXINT)
+                    test = (min + max) / 2;
+                  else if (min == min_width)
+                    test = min;
+                  else
+                    test = min * 2;
+
+                  gtk_flow_box_measure (widget, GTK_ORIENTATION_VERTICAL,
+                                        test, &min_height, &nat_height,
+                                        NULL, NULL);
+                  if (min_height > for_size)
+                    min = test + 1;
+                  else
+                    max = test;
+                }
+              /* TODO: calculate natural size properly */
+              min_width = min;
+              nat_width = MAX (min, nat_width);
             }
           else /* GTK_ORIENTATION_VERTICAL */
             {
@@ -2252,18 +2305,17 @@ gtk_flow_box_measure (GtkWidget      *widget,
 
           if (priv->orientation == GTK_ORIENTATION_HORIZONTAL)
             {
-              /* Return the height for the minimum width */
-              int min_width;
-              int dummy;
+              /* Return the height for the natural width */
+              int nat_width, dummy;
 
               gtk_flow_box_measure (widget,
                                     GTK_ORIENTATION_HORIZONTAL,
                                     -1,
-                                    &min_width, &dummy,
-                                   NULL, NULL);
+                                    &dummy, &nat_width,
+                                    NULL, NULL);
               gtk_flow_box_measure (widget,
                                     GTK_ORIENTATION_VERTICAL,
-                                    min_width,
+                                    nat_width,
                                     &min_height, &nat_height,
                                     NULL, NULL);
             }
@@ -2498,6 +2550,7 @@ gtk_flow_box_snapshot (GtkWidget   *widget,
   GtkFlowBox *box = GTK_FLOW_BOX (widget);
   GtkFlowBoxPrivate *priv = BOX_PRIV (box);
   int x, y, width, height;
+  GtkCssBoxes boxes;
 
   GTK_WIDGET_CLASS (gtk_flow_box_parent_class)->snapshot (widget, snapshot);
 
@@ -2508,7 +2561,7 @@ gtk_flow_box_snapshot (GtkWidget   *widget,
 
   if (priv->rubberband_first && priv->rubberband_last)
     {
-      GtkStyleContext *context;
+      GtkCssStyle *style;
       GSequenceIter *iter, *iter1, *iter2;
       GdkRectangle line_rect, rect;
       GArray *lines;
@@ -2520,8 +2573,7 @@ gtk_flow_box_snapshot (GtkWidget   *widget,
       cr = gtk_snapshot_append_cairo (snapshot,
                                       &GRAPHENE_RECT_INIT (x, y, width, height));
 
-      context = gtk_widget_get_style_context (widget);
-      gtk_style_context_save_to_node (context, priv->rubberband_node);
+      style = gtk_css_node_get_style (priv->rubberband_node);
 
       iter1 = CHILD_PRIV (priv->rubberband_first)->iter;
       iter2 = CHILD_PRIV (priv->rubberband_last)->iter;
@@ -2543,7 +2595,9 @@ gtk_flow_box_snapshot (GtkWidget   *widget,
           GtkWidget *child;
 
           child = g_sequence_get (iter);
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
           gtk_widget_get_allocation (GTK_WIDGET (child), &rect);
+G_GNUC_END_IGNORE_DEPRECATIONS
           if (line_rect.width == 0)
             line_rect = rect;
           else
@@ -2568,8 +2622,10 @@ gtk_flow_box_snapshot (GtkWidget   *widget,
       if (lines->len > 0)
         {
           cairo_path_t *path;
-          GtkBorder border;
           const GdkRGBA *border_color;
+          int border_width;
+          GtkSnapshot *bg_snapshot;
+          GskRenderNode *node;
 
           if (vertical)
             path_from_vertical_line_rects (cr, (GdkRectangle *)lines->data, lines->len);
@@ -2583,22 +2639,31 @@ gtk_flow_box_snapshot (GtkWidget   *widget,
 
           cairo_save (cr);
           cairo_clip (cr);
-          gtk_render_background (context, cr, x, y, width, height);
+
+          bg_snapshot = gtk_snapshot_new ();
+          gtk_css_boxes_init_border_box (&boxes, style, x, y, width, height);
+          gtk_css_style_snapshot_background (&boxes, bg_snapshot);
+          node = gtk_snapshot_free_to_node (bg_snapshot);
+          if (node)
+            {
+              gsk_render_node_draw (node, cr);
+              gsk_render_node_unref (node);
+            }
+
           cairo_restore (cr);
 
           cairo_append_path (cr, path);
           cairo_path_destroy (path);
 
-          border_color = gtk_css_color_value_get_rgba (_gtk_style_context_peek_property (context, GTK_CSS_PROPERTY_BORDER_TOP_COLOR));
-          gtk_style_context_get_border (context, &border);
+          border_color = gtk_css_color_value_get_rgba (style->used->border_top_color);
+          border_width = round (gtk_css_number_value_get (style->border->border_left_width, 100));
 
-          cairo_set_line_width (cr, border.left);
+          cairo_set_line_width (cr, border_width);
           gdk_cairo_set_source_rgba (cr, border_color);
           cairo_stroke (cr);
         }
       g_array_free (lines, TRUE);
 
-      gtk_style_context_restore (context);
       cairo_destroy (cr);
     }
 }
@@ -2787,7 +2852,7 @@ gtk_flow_box_drag_gesture_update (GtkGestureDrag *gesture,
     {
       priv->rubberband_select = TRUE;
       priv->rubberband_first = gtk_flow_box_get_child_at_pos (box, start_x, start_y);
-  
+
       widget_node = gtk_widget_get_css_node (GTK_WIDGET (box));
       priv->rubberband_node = gtk_css_node_new ();
       gtk_css_node_set_name (priv->rubberband_node, g_quark_from_static_string ("rubberband"));
@@ -3082,6 +3147,32 @@ gtk_flow_box_remove (GtkFlowBox *box,
     g_signal_emit (box, signals[SELECTED_CHILDREN_CHANGED], 0);
 }
 
+/**
+ * gtk_flow_box_remove_all:
+ * @box: a `GtkFlowBox`
+ *
+ * Removes all children from @box.
+ *
+ * This function does nothing if @box is backed by a model.
+ *
+ * Since: 4.12
+ */
+void
+gtk_flow_box_remove_all (GtkFlowBox *box)
+{
+  GtkFlowBoxPrivate *priv = BOX_PRIV (box);
+  GtkWidget *widget = GTK_WIDGET (box);
+  GtkWidget *child;
+
+  g_return_if_fail (GTK_IS_FLOW_BOX (box));
+
+  if (priv->bound_model)
+    return;
+
+  while ((child = gtk_widget_get_first_child (widget)) != NULL)
+    gtk_flow_box_remove (box, child);
+}
+
 /* Keynav {{{2 */
 
 static gboolean
@@ -3200,7 +3291,7 @@ void
 gtk_flow_box_disable_move_cursor (GtkFlowBox *box)
 {
   GtkFlowBoxPrivate *priv = BOX_PRIV (box);
-  
+
   priv->disable_move_cursor = TRUE;
 }
 
@@ -3308,7 +3399,9 @@ gtk_flow_box_move_cursor (GtkFlowBox      *box,
         {
           child = priv->cursor_child;
           iter = CHILD_PRIV (child)->iter;
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
           gtk_widget_get_allocation (GTK_WIDGET (child), &allocation);
+G_GNUC_END_IGNORE_DEPRECATIONS
           start = vertical ? allocation.x : allocation.y;
 
           if (count < 0)
@@ -3327,7 +3420,9 @@ gtk_flow_box_move_cursor (GtkFlowBox      *box,
                   /* go up an even number of rows */
                   if (i % priv->cur_children_per_line == 0)
                     {
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
                       gtk_widget_get_allocation (GTK_WIDGET (prev), &allocation);
+G_GNUC_END_IGNORE_DEPRECATIONS
                       if ((vertical ? allocation.x : allocation.y) < start - page_size)
                         break;
                     }
@@ -3351,7 +3446,9 @@ gtk_flow_box_move_cursor (GtkFlowBox      *box,
 
                   if (i % priv->cur_children_per_line == 0)
                     {
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
                       gtk_widget_get_allocation (GTK_WIDGET (next), &allocation);
+G_GNUC_END_IGNORE_DEPRECATIONS
                       if ((vertical ? allocation.x : allocation.y) > start + page_size)
                         break;
                     }
@@ -3360,7 +3457,9 @@ gtk_flow_box_move_cursor (GtkFlowBox      *box,
                   i++;
                 }
             }
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
           gtk_widget_get_allocation (GTK_WIDGET (child), &allocation);
+G_GNUC_END_IGNORE_DEPRECATIONS
         }
       break;
 
@@ -3600,7 +3699,7 @@ gtk_flow_box_class_init (GtkFlowBoxClass *class)
   g_object_class_override_property (object_class, PROP_ORIENTATION, "orientation");
 
   /**
-   * GtkFlowBox:selection-mode: (attributes org.gtk.Property.get=gtk_flow_box_get_selection_mode org.gtk.Property.set=gtk_flow_box_set_selection_mode)
+   * GtkFlowBox:selection-mode:
    *
    * The selection mode used by the flow box.
    */
@@ -3611,7 +3710,7 @@ gtk_flow_box_class_init (GtkFlowBoxClass *class)
                        GTK_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkFlowBox:activate-on-single-click: (attributes org.gtk.Property.get=gtk_flow_box_get_activate_on_single_click org.gtk.Property.set=gtk_flow_box_set_activate_on_single_click)
+   * GtkFlowBox:activate-on-single-click:
    *
    * Determines whether children can be activated with a single
    * click, or require a double-click.
@@ -3622,7 +3721,7 @@ gtk_flow_box_class_init (GtkFlowBoxClass *class)
                           GTK_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkFlwoBox:accept-unpaired-release:
+   * GtkFlowBox:accept-unpaired-release:
    *
    * Whether to accept unpaired release events.
    */
@@ -3632,7 +3731,7 @@ gtk_flow_box_class_init (GtkFlowBoxClass *class)
                           GTK_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkFlowBox:homogeneous: (attributes org.gtk.Property.get=gtk_flow_box_get_homogeneous org.gtk.Property.set=gtk_flow_box_set_homogeneous)
+   * GtkFlowBox:homogeneous:
    *
    * Determines whether all children should be allocated the
    * same size.
@@ -3643,7 +3742,7 @@ gtk_flow_box_class_init (GtkFlowBoxClass *class)
                           GTK_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkFlowBox:min-children-per-line: (attributes org.gtk.Property.get=gtk_flow_box_get_min_children_per_line org.gtk.Property.set=gtk_flow_box_set_min_children_per_line)
+   * GtkFlowBox:min-children-per-line:
    *
    * The minimum number of children to allocate consecutively
    * in the given orientation.
@@ -3658,7 +3757,7 @@ gtk_flow_box_class_init (GtkFlowBoxClass *class)
                        GTK_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkFlowBox:max-children-per-line: (attributes org.gtk.Property.get=gtk_flow_box_get_max_children_per_line org.gtk.Property.set=gtk_flow_box_set_max_children_per_line)
+   * GtkFlowBox:max-children-per-line:
    *
    * The maximum amount of children to request space for consecutively
    * in the given orientation.
@@ -3669,7 +3768,7 @@ gtk_flow_box_class_init (GtkFlowBoxClass *class)
                        GTK_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkFlowBox:row-spacing: (attributes org.gtk.Property.get=gtk_flow_box_get_row_spacing org.gtk.Property.set=gtk_flow_box_set_row_spacing)
+   * GtkFlowBox:row-spacing:
    *
    * The amount of vertical space between two children.
    */
@@ -3679,7 +3778,7 @@ gtk_flow_box_class_init (GtkFlowBoxClass *class)
                        GTK_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkFlowBox:column-spacing: (attributes org.gtk.Property.get=gtk_flow_box_get_column_spacing org.gtk.Property.set=gtk_flow_box_set_column_spacing)
+   * GtkFlowBox:column-spacing:
    *
    * The amount of horizontal space between two children.
    */
@@ -3761,7 +3860,7 @@ gtk_flow_box_class_init (GtkFlowBoxClass *class)
   /**
    * GtkFlowBox::move-cursor:
    * @box: the `GtkFlowBox` on which the signal is emitted
-   * @step: the granularity fo the move, as a `GtkMovementStep`
+   * @step: the granularity of the move, as a `GtkMovementStep`
    * @count: the number of @step units to move
    * @extend: whether to extend the selection
    * @modify: whether to modify the selection
@@ -3782,9 +3881,9 @@ gtk_flow_box_class_init (GtkFlowBoxClass *class)
    *   move by individual children
    * - <kbd>Home</kbd>, <kbd>End</kbd> move to the ends of the box
    * - <kbd>PgUp</kbd>, <kbd>PgDn</kbd> move vertically by pages
-
+   *
    * Returns: %TRUE to stop other handlers from being invoked for the event.
-   * %FALSE to propagate the event further.
+   *   %FALSE to propagate the event further.
    */
   signals[MOVE_CURSOR] = g_signal_new (I_("move-cursor"),
                                        GTK_TYPE_FLOW_BOX,
@@ -3987,7 +4086,7 @@ gtk_flow_box_bound_model_changed (GListModel *list,
       if (g_object_is_floating (widget))
         g_object_ref_sink (widget);
 
-      gtk_widget_show (widget);
+      gtk_widget_set_visible (widget, TRUE);
       gtk_flow_box_insert (box, widget, position + i);
 
       g_object_unref (widget);
@@ -4017,7 +4116,7 @@ gtk_flow_box_buildable_iface_init (GtkBuildableIface *iface)
   parent_buildable_iface = g_type_interface_peek_parent (iface);
 
   iface->add_child = gtk_flow_box_buildable_add_child;
-} 
+}
    /* Public API {{{2 */
 
 /**
@@ -4291,8 +4390,9 @@ gtk_flow_box_check_model_compat (GtkFlowBox *box)
  * gtk_flow_box_bind_model:
  * @box: a `GtkFlowBox`
  * @model: (nullable): the `GListModel` to be bound to @box
- * @create_widget_func: a function that creates widgets for items
- * @user_data: (closure): user data passed to @create_widget_func
+ * @create_widget_func: (scope notified) (closure user_data) (destroy user_data_free_func): a function
+ *   that creates widgets for items
+ * @user_data: user data passed to @create_widget_func
  * @user_data_free_func: function for freeing @user_data
  *
  * Binds @model to @box.
@@ -4354,7 +4454,7 @@ gtk_flow_box_bind_model (GtkFlowBox                 *box,
 /*  Setters and getters {{{2 */
 
 /**
- * gtk_flow_box_get_homogeneous: (attributes org.gtk.Method.get_property=homogeneous)
+ * gtk_flow_box_get_homogeneous:
  * @box: a `GtkFlowBox`
  *
  * Returns whether the box is homogeneous.
@@ -4370,7 +4470,7 @@ gtk_flow_box_get_homogeneous (GtkFlowBox *box)
 }
 
 /**
- * gtk_flow_box_set_homogeneous: (attributes org.gtk.Method.set_property=homogeneous)
+ * gtk_flow_box_set_homogeneous:
  * @box: a `GtkFlowBox`
  * @homogeneous: %TRUE to create equal allotments,
  *   %FALSE for variable allotments
@@ -4396,7 +4496,7 @@ gtk_flow_box_set_homogeneous (GtkFlowBox *box,
 }
 
 /**
- * gtk_flow_box_set_row_spacing: (attributes org.gtk.Method.set_property=row-spacing)
+ * gtk_flow_box_set_row_spacing:
  * @box: a `GtkFlowBox`
  * @spacing: the spacing to use
  *
@@ -4418,7 +4518,7 @@ gtk_flow_box_set_row_spacing (GtkFlowBox *box,
 }
 
 /**
- * gtk_flow_box_get_row_spacing: (attributes org.gtk.Method.get_property=row-spacing)
+ * gtk_flow_box_get_row_spacing:
  * @box: a `GtkFlowBox`
  *
  * Gets the vertical spacing.
@@ -4434,7 +4534,7 @@ gtk_flow_box_get_row_spacing (GtkFlowBox *box)
 }
 
 /**
- * gtk_flow_box_set_column_spacing: (attributes org.gtk.Method.set_property=column-spacing)
+ * gtk_flow_box_set_column_spacing:
  * @box: a `GtkFlowBox`
  * @spacing: the spacing to use
  *
@@ -4456,7 +4556,7 @@ gtk_flow_box_set_column_spacing (GtkFlowBox *box,
 }
 
 /**
- * gtk_flow_box_get_column_spacing: (attributes org.gtk.Method.get_property=column-spacing)
+ * gtk_flow_box_get_column_spacing:
  * @box: a `GtkFlowBox`
  *
  * Gets the horizontal spacing.
@@ -4472,7 +4572,7 @@ gtk_flow_box_get_column_spacing (GtkFlowBox *box)
 }
 
 /**
- * gtk_flow_box_set_min_children_per_line: (attributes org.gtk.Method.set_property=min-children-per-line)
+ * gtk_flow_box_set_min_children_per_line:
  * @box: a `GtkFlowBox`
  * @n_children: the minimum number of children per line
  *
@@ -4495,7 +4595,7 @@ gtk_flow_box_set_min_children_per_line (GtkFlowBox *box,
 }
 
 /**
- * gtk_flow_box_get_min_children_per_line: (attributes org.gtk.Method.get_property=min-children-per-line)
+ * gtk_flow_box_get_min_children_per_line:
  * @box: a `GtkFlowBox`
  *
  * Gets the minimum number of children per line.
@@ -4511,7 +4611,7 @@ gtk_flow_box_get_min_children_per_line (GtkFlowBox *box)
 }
 
 /**
- * gtk_flow_box_set_max_children_per_line: (attributes org.gtk.Method.set_property=max-children-per-line)
+ * gtk_flow_box_set_max_children_per_line:
  * @box: a `GtkFlowBox`
  * @n_children: the maximum number of children per line
  *
@@ -4539,7 +4639,7 @@ gtk_flow_box_set_max_children_per_line (GtkFlowBox *box,
 }
 
 /**
- * gtk_flow_box_get_max_children_per_line: (attributes org.gtk.Method.get_property=max-children-per-line)
+ * gtk_flow_box_get_max_children_per_line:
  * @box: a `GtkFlowBox`
  *
  * Gets the maximum number of children per line.
@@ -4555,7 +4655,7 @@ gtk_flow_box_get_max_children_per_line (GtkFlowBox *box)
 }
 
 /**
- * gtk_flow_box_set_activate_on_single_click: (attributes org.gtk.Method.set_property=activate-on-single-click)
+ * gtk_flow_box_set_activate_on_single_click:
  * @box: a `GtkFlowBox`
  * @single: %TRUE to emit child-activated on a single click
  *
@@ -4578,7 +4678,7 @@ gtk_flow_box_set_activate_on_single_click (GtkFlowBox *box,
 }
 
 /**
- * gtk_flow_box_get_activate_on_single_click: (attributes org.gtk.Method.get_property=activate-on-single-click)
+ * gtk_flow_box_get_activate_on_single_click:
  * @box: a `GtkFlowBox`
  *
  * Returns whether children activate on single clicks.
@@ -4762,7 +4862,7 @@ gtk_flow_box_selected_foreach (GtkFlowBox            *box,
 }
 
 /**
- * gtk_flow_box_set_selection_mode: (attributes org.gtk.Method.set_property=selection-mode)
+ * gtk_flow_box_set_selection_mode:
  * @box: a `GtkFlowBox`
  * @mode: the new selection mode
  *
@@ -4799,7 +4899,7 @@ gtk_flow_box_set_selection_mode (GtkFlowBox       *box,
 }
 
 /**
- * gtk_flow_box_get_selection_mode: (attributes org.gtk.Method.get_property=selection-mode)
+ * gtk_flow_box_get_selection_mode:
  * @box: a `GtkFlowBox`
  *
  * Gets the selection mode of @box.
@@ -4813,7 +4913,7 @@ gtk_flow_box_get_selection_mode (GtkFlowBox *box)
 
   return BOX_PRIV (box)->selection_mode;
 }
- 
+
 /* Filtering {{{2 */
 
 /**
@@ -4832,9 +4932,9 @@ gtk_flow_box_get_selection_mode (GtkFlowBox *box)
 /**
  * gtk_flow_box_set_filter_func:
  * @box: a `GtkFlowBox`
- * @filter_func: (nullable): callback that
- *   lets you filter which children to show
- * @user_data: (closure): user data passed to @filter_func
+ * @filter_func: (nullable) (scope notified) (closure user_data) (destroy destroy): callback
+ *   that lets you filter which children to show
+ * @user_data: user data passed to @filter_func
  * @destroy: destroy notifier for @user_data
  *
  * By setting a filter function on the @box one can decide dynamically
@@ -4882,7 +4982,7 @@ gtk_flow_box_set_filter_func (GtkFlowBox           *box,
  * Updates the filtering for all children.
  *
  * Call this function when the result of the filter
- * function on the @box is changed due ot an external
+ * function on the @box is changed due to an external
  * factor. For instance, this would be used if the
  * filter function just looked for a specific search
  * term, and the entry with the string has changed.
@@ -4895,7 +4995,7 @@ gtk_flow_box_invalidate_filter (GtkFlowBox *box)
   if (BOX_PRIV (box)->filter_func != NULL)
     gtk_flow_box_apply_filter_all (box);
 }
- 
+
 /* Sorting {{{2 */
 
 /**
@@ -4908,14 +5008,14 @@ gtk_flow_box_invalidate_filter (GtkFlowBox *box)
  * should come first.
  *
  * Returns: < 0 if @child1 should be before @child2, 0 if
- *   the are equal, and > 0 otherwise
+ *   they are equal, and > 0 otherwise
  */
 
 /**
  * gtk_flow_box_set_sort_func:
  * @box: a `GtkFlowBox`
- * @sort_func: (nullable): the sort function
- * @user_data: (closure): user data passed to @sort_func
+ * @sort_func: (nullable) (scope notified) (closure user_data) (destroy destroy): the sort function
+ * @user_data: user data passed to @sort_func
  * @destroy: destroy notifier for @user_data
  *
  * By setting a sort function on the @box, one can dynamically
@@ -5004,4 +5104,4 @@ gtk_flow_box_invalidate_sort (GtkFlowBox *box)
     }
 }
 
-/* vim:set foldmethod=marker expandtab: */
+/* vim:set foldmethod=marker: */

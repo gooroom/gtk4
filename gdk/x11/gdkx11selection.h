@@ -22,8 +22,7 @@
  * GTK+ at ftp://ftp.gtk.org/pub/gtk/. 
  */
 
-#ifndef __GDK_X11_SELECTION_H__
-#define __GDK_X11_SELECTION_H__
+#pragma once
 
 #if !defined (__GDKX_H_INSIDE__) && !defined (GTK_COMPILATION)
 #error "Only <gdk/x11/gdkx.h> can be included directly."
@@ -36,32 +35,31 @@
 
 G_BEGIN_DECLS
 
-GDK_AVAILABLE_IN_ALL
+GDK_DEPRECATED_IN_4_18
 int      gdk_x11_display_text_property_to_text_list (GdkDisplay   *display,
                                                      const char   *encoding,
                                                      int           format,
                                                      const guchar *text,
                                                      int           length,
                                                      char       ***list);
-GDK_AVAILABLE_IN_ALL
+GDK_DEPRECATED_IN_4_18
 void     gdk_x11_free_text_list                     (char        **list);
-GDK_AVAILABLE_IN_ALL
+GDK_DEPRECATED_IN_4_18
 int      gdk_x11_display_string_to_compound_text    (GdkDisplay   *display,
                                                      const char   *str,
                                                      const char  **encoding,
                                                      int          *format,
                                                      guchar      **ctext,
                                                      int          *length);
-GDK_AVAILABLE_IN_ALL
+GDK_DEPRECATED_IN_4_18
 gboolean gdk_x11_display_utf8_to_compound_text      (GdkDisplay   *display,
                                                      const char   *str,
                                                      const char  **encoding,
                                                      int          *format,
                                                      guchar      **ctext,
                                                      int          *length);
-GDK_AVAILABLE_IN_ALL
+GDK_DEPRECATED_IN_4_18
 void     gdk_x11_free_compound_text                 (guchar       *ctext);
 
 G_END_DECLS
 
-#endif /* __GDK_X11_SELECTION_H__ */

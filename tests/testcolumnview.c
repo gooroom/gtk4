@@ -1,5 +1,7 @@
 #include <gtk/gtk.h>
 
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+
 GSList *pending = NULL;
 guint active = 0;
 
@@ -117,10 +119,15 @@ row_data_update_info (RowData   *data,
       icon = g_file_icon_new (thumbnail_file);
       g_object_unref (thumbnail_file);
     }
-  else
+  else if (g_file_info_has_attribute (info, G_FILE_ATTRIBUTE_STANDARD_ICON))
     {
       icon = g_file_info_get_icon (info);
     }
+  else
+    {
+      icon = NULL;
+    }
+
 
   gtk_widget_set_visible (data->icon, icon != NULL);
   gtk_image_set_from_gicon (GTK_IMAGE (data->icon), icon);
@@ -220,7 +227,7 @@ row_data_free (gpointer _data)
 
   row_data_unbind (data);
 
-  g_slice_free (RowData, data);
+  g_free (data);
 }
 
 static void
@@ -230,7 +237,7 @@ setup_widget (GtkListItem *list_item,
   GtkWidget *box, *child;
   RowData *data;
 
-  data = g_slice_new0 (RowData);
+  data = g_new0 (RowData, 1);
   g_signal_connect (list_item, "notify::item", G_CALLBACK (row_data_notify_item), data);
   g_object_set_data_full (G_OBJECT (list_item), "row-data", data, row_data_free);
 
@@ -421,11 +428,11 @@ const char *ui_file =
 "            <property name='bytes'><![CDATA[\n"
 "<?xml version='1.0' encoding='UTF-8'?>\n"
 "<interface>\n"
-"  <template class='GtkListItem'>\n"
+"  <template class='GtkColumnViewCell'>\n"
 "    <property name='child'>\n"
 "      <object class='GtkTreeExpander' id='expander'>\n"
 "        <binding name='list-row'>\n"
-"          <lookup name='item'>GtkListItem</lookup>\n"
+"          <lookup name='item'>GtkColumnViewCell</lookup>\n"
 "        </binding>\n"
 "        <property name='child'>\n"
 "          <object class='GtkBox'>\n"
@@ -475,12 +482,12 @@ const char *ui_file =
 #define SIMPLE_STRING_FACTORY(attr, type) \
 "<?xml version='1.0' encoding='UTF-8'?>\n" \
 "<interface>\n" \
-"  <template class='GtkListItem'>\n" \
+"  <template class='GtkColumnViewCell'>\n" \
 "    <property name='child'>\n" \
 "      <object class='GtkInscription'>\n" \
 "        <binding name='text'>\n" \
 "          <closure type='gchararray' function='get_string'>\n" \
-"            <lookup name='item' type='GtkTreeListRow'><lookup name='item'>GtkListItem</lookup></lookup>\n" \
+"            <lookup name='item' type='GtkTreeListRow'><lookup name='item'>GtkColumnViewCell</lookup></lookup>\n" \
 "            <constant type='gchararray'>" attr "</constant>" \
 "          </closure>\n" \
 "        </binding>\n" \
@@ -492,12 +499,12 @@ const char *ui_file =
 #define BOOLEAN_FACTORY(attr) \
 "<?xml version='1.0' encoding='UTF-8'?>\n" \
 "<interface>\n" \
-"  <template class='GtkListItem'>\n" \
+"  <template class='GtkColumnViewCell'>\n" \
 "    <property name='child'>\n" \
 "      <object class='GtkCheckButton'>\n" \
 "        <binding name='active'>\n" \
 "          <closure type='gboolean' function='get_boolean'>\n" \
-"            <lookup name='item' type='GtkTreeListRow'><lookup name='item'>GtkListItem</lookup></lookup>\n" \
+"            <lookup name='item' type='GtkTreeListRow'><lookup name='item'>GtkColumnViewCell</lookup></lookup>\n" \
 "            <constant type='gchararray'>" attr "</constant>" \
 "          </closure>\n" \
 "        </binding>\n" \
@@ -509,12 +516,12 @@ const char *ui_file =
 #define ICON_FACTORY(attr) \
 "<?xml version='1.0' encoding='UTF-8'?>\n" \
 "<interface>\n" \
-"  <template class='GtkListItem'>\n" \
+"  <template class='GtkColumnViewCell'>\n" \
 "    <property name='child'>\n" \
 "      <object class='GtkImage'>\n" \
 "        <binding name='gicon'>\n" \
 "          <closure type='GIcon' function='get_object'>\n" \
-"            <lookup name='item' type='GtkTreeListRow'><lookup name='item'>GtkListItem</lookup></lookup>\n" \
+"            <lookup name='item' type='GtkTreeListRow'><lookup name='item'>GtkColumnViewCell</lookup></lookup>\n" \
 "            <constant type='gchararray'>" attr "</constant>" \
 "          </closure>\n" \
 "        </binding>\n" \
@@ -775,7 +782,7 @@ main (int argc, char *argv[])
 
   g_object_unref (scope);
 
-  gtk_widget_show (win);
+  gtk_window_present (GTK_WINDOW (win));
 
   toplevels = gtk_window_get_toplevels ();
   while (g_list_model_get_n_items (toplevels))

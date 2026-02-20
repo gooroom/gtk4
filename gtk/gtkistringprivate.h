@@ -1,5 +1,4 @@
-#ifndef __GTK_ISTRING_PRIVATE_H__
-#define __GTK_ISTRING_PRIVATE_H__
+#pragma once
 
 #include <glib.h>
 #include <string.h>
@@ -118,7 +117,7 @@ static inline void
 istring_prepend (IString *str,
                  IString *other)
 {
-  if G_LIKELY (str->n_bytes + other->n_bytes < sizeof str->u.buf - 1)
+  if G_LIKELY (str->n_bytes + other->n_bytes <= (sizeof str->u.buf - 1))
     {
       memmove (str->u.buf + other->n_bytes, str->u.buf, str->n_bytes);
       memcpy (str->u.buf, other->u.buf, other->n_bytes);
@@ -133,7 +132,7 @@ istring_prepend (IString *str,
       if (!istring_is_inline (str))
         old = str->u.str;
 
-      str->u.str = g_strconcat (istring_str (str), istring_str (other), NULL);
+      str->u.str = g_strconcat (istring_str (other), istring_str (str), NULL);
       str->n_bytes += other->n_bytes;
       str->n_chars += other->n_chars;
 
@@ -168,4 +167,3 @@ istring_append (IString *str,
   istring_str (str)[str->n_bytes] = 0;
 }
 
-#endif /* __GTK_ISTRING_PRIVATE_H__ */

@@ -589,6 +589,34 @@ gtk_reference_list_accessible_value_get (const GtkAccessibleValue *value)
   return self->refs;
 }
 
+void
+gtk_reference_list_accessible_value_append (GtkAccessibleValue *value,
+                                            GtkAccessible      *ref)
+{
+  GtkReferenceListAccessibleValue *self = (GtkReferenceListAccessibleValue *) value;
+
+  g_return_if_fail (value != NULL);
+  g_return_if_fail (value->value_class == &GTK_REFERENCE_LIST_ACCESSIBLE_VALUE);
+
+  self->refs = g_list_append (self->refs, ref);
+
+  g_object_weak_ref (G_OBJECT (ref), remove_weak_ref_from_list, self);
+}
+
+void
+gtk_reference_list_accessible_value_remove (GtkAccessibleValue *value,
+                                            GtkAccessible      *ref)
+{
+  GtkReferenceListAccessibleValue *self = (GtkReferenceListAccessibleValue *) value;
+
+  g_return_if_fail (value != NULL);
+  g_return_if_fail (value->value_class == &GTK_REFERENCE_LIST_ACCESSIBLE_VALUE);
+
+  self->refs = g_list_remove (self->refs, ref);
+
+  g_object_weak_unref (G_OBJECT (ref), remove_weak_ref_from_list, self);
+}
+
 /* }}} */
 
 /* {{{ Collection API */
@@ -688,6 +716,11 @@ static const GtkAccessibleCollect collect_states[] = {
     .ctype = GTK_ACCESSIBLE_COLLECT_BOOLEAN | GTK_ACCESSIBLE_COLLECT_UNDEFINED,
     .name = "selected"
   },
+  [GTK_ACCESSIBLE_STATE_VISITED] = {
+    .value = GTK_ACCESSIBLE_STATE_VISITED,
+    .ctype = GTK_ACCESSIBLE_COLLECT_BOOLEAN|GTK_ACCESSIBLE_COLLECT_UNDEFINED,
+    .name = "visited"
+  }
 };
 
 /* § 6.6.1 Widget attributes */
@@ -803,6 +836,11 @@ static const GtkAccessibleCollect collect_props[] = {
     .ctype = GTK_ACCESSIBLE_COLLECT_STRING,
     .name = "valuetext"
   },
+  [GTK_ACCESSIBLE_PROPERTY_HELP_TEXT] = {
+    .value = GTK_ACCESSIBLE_PROPERTY_HELP_TEXT,
+    .ctype = GTK_ACCESSIBLE_COLLECT_STRING,
+    .name = "helptext"
+  },
 };
 
 /* § 6.6.4 Relationship Attributes */
@@ -849,7 +887,7 @@ static const GtkAccessibleCollect collect_rels[] = {
   },
   [GTK_ACCESSIBLE_RELATION_ERROR_MESSAGE] = {
     .value = GTK_ACCESSIBLE_RELATION_ERROR_MESSAGE,
-    .ctype = GTK_ACCESSIBLE_COLLECT_REFERENCE,
+    .ctype = GTK_ACCESSIBLE_COLLECT_REFERENCE_LIST,
     .name = "errormessage"
   },
   [GTK_ACCESSIBLE_RELATION_FLOW_TO] = {
@@ -895,7 +933,37 @@ static const GtkAccessibleCollect collect_rels[] = {
   [GTK_ACCESSIBLE_RELATION_SET_SIZE] = {
     .value = GTK_ACCESSIBLE_RELATION_SET_SIZE,
     .ctype = GTK_ACCESSIBLE_COLLECT_INTEGER,
-    .name = "posinset"
+    .name = "setsize"
+  },
+  [GTK_ACCESSIBLE_RELATION_LABEL_FOR] = {
+    .value = GTK_ACCESSIBLE_RELATION_LABEL_FOR,
+    .ctype = GTK_ACCESSIBLE_COLLECT_REFERENCE_LIST,
+    .name = "labelfor"
+  },
+  [GTK_ACCESSIBLE_RELATION_DESCRIPTION_FOR] = {
+    .value = GTK_ACCESSIBLE_RELATION_DESCRIPTION_FOR,
+    .ctype = GTK_ACCESSIBLE_COLLECT_REFERENCE_LIST,
+    .name = "descriptionfor"
+  },
+  [GTK_ACCESSIBLE_RELATION_CONTROLLED_BY] = {
+    .value = GTK_ACCESSIBLE_RELATION_CONTROLLED_BY,
+    .ctype = GTK_ACCESSIBLE_COLLECT_REFERENCE_LIST,
+    .name = "controlledby"
+  },
+  [GTK_ACCESSIBLE_RELATION_DETAILS_FOR] = {
+    .value = GTK_ACCESSIBLE_RELATION_DETAILS_FOR,
+    .ctype = GTK_ACCESSIBLE_COLLECT_REFERENCE_LIST,
+    .name = "detailsfor"
+  },
+  [GTK_ACCESSIBLE_RELATION_ERROR_MESSAGE_FOR] = {
+    .value = GTK_ACCESSIBLE_RELATION_ERROR_MESSAGE_FOR,
+    .ctype = GTK_ACCESSIBLE_COLLECT_REFERENCE_LIST,
+    .name = "errormessagefor"
+  },
+  [GTK_ACCESSIBLE_RELATION_FLOW_FROM] = {
+    .value = GTK_ACCESSIBLE_RELATION_FLOW_FROM,
+    .ctype = GTK_ACCESSIBLE_COLLECT_REFERENCE_LIST,
+    .name = "flowfrom"
   },
 };
 
@@ -927,7 +995,7 @@ gtk_accessible_value_get_default_for_state (GtkAccessibleState state)
 {
   const GtkAccessibleCollect *cstate = &collect_states[state];
 
-  g_return_val_if_fail (state <= GTK_ACCESSIBLE_STATE_SELECTED, NULL);
+  g_return_val_if_fail (state <= GTK_ACCESSIBLE_STATE_VISITED, NULL);
 
   switch (cstate->value)
     {
@@ -940,6 +1008,7 @@ gtk_accessible_value_get_default_for_state (GtkAccessibleState state)
     case GTK_ACCESSIBLE_STATE_EXPANDED:
     case GTK_ACCESSIBLE_STATE_PRESSED:
     case GTK_ACCESSIBLE_STATE_SELECTED:
+    case GTK_ACCESSIBLE_STATE_VISITED:
       return gtk_undefined_accessible_value_new ();
 
     case GTK_ACCESSIBLE_STATE_INVALID:
@@ -1326,7 +1395,18 @@ gtk_accessible_value_collect_value (const GtkAccessibleCollect  *cstate,
         GtkAccessibleValueRefListCtor ctor =
           (GtkAccessibleValueRefListCtor) cstate->ctor;
 
-        GList *value = g_value_get_pointer (value_);
+        GList *value;
+
+        if (g_type_is_a (G_VALUE_TYPE(value_), GTK_ACCESSIBLE_LIST))
+          {
+            GtkAccessibleList *boxed = g_value_get_boxed (value_);
+
+            value = gtk_accessible_list_get_objects (boxed);
+          }
+        else 
+          {
+            value = g_value_get_pointer (value_);
+          }
 
         if (ctor == NULL)
           {
@@ -1564,7 +1644,7 @@ gtk_accessible_value_collect_for_state (GtkAccessibleState   state,
 {
   const GtkAccessibleCollect *cstate = &collect_states[state];
 
-  g_return_val_if_fail (state <= GTK_ACCESSIBLE_STATE_SELECTED, NULL);
+  g_return_val_if_fail (state <= GTK_ACCESSIBLE_STATE_VISITED, NULL);
 
   return gtk_accessible_value_collect_valist (cstate, error, args);
 }
@@ -1592,7 +1672,7 @@ gtk_accessible_value_collect_for_state_value (GtkAccessibleState   state,
 {
   const GtkAccessibleCollect *cstate = &collect_states[state];
 
-  g_return_val_if_fail (state <= GTK_ACCESSIBLE_STATE_SELECTED, NULL);
+  g_return_val_if_fail (state <= GTK_ACCESSIBLE_STATE_VISITED, NULL);
 
   return gtk_accessible_value_collect_value (cstate, value, error);
 }
@@ -1605,7 +1685,7 @@ gtk_accessible_value_parse_for_state (GtkAccessibleState   state,
 {
   const GtkAccessibleCollect *cstate = &collect_states[state];
 
-  g_return_val_if_fail (state <= GTK_ACCESSIBLE_STATE_SELECTED, NULL);
+  g_return_val_if_fail (state <= GTK_ACCESSIBLE_STATE_VISITED, NULL);
 
   return gtk_accessible_value_parse (cstate, str, len, error);
 }
@@ -1645,7 +1725,7 @@ gtk_accessible_value_get_default_for_property (GtkAccessibleProperty property)
 {
   const GtkAccessibleCollect *cstate = &collect_props[property];
 
-  g_return_val_if_fail (property <= GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT, NULL);
+  g_return_val_if_fail (property <= GTK_ACCESSIBLE_PROPERTY_HELP_TEXT, NULL);
 
   switch (cstate->value)
     {
@@ -1675,6 +1755,7 @@ gtk_accessible_value_get_default_for_property (GtkAccessibleProperty property)
     case GTK_ACCESSIBLE_PROPERTY_PLACEHOLDER:
     case GTK_ACCESSIBLE_PROPERTY_ROLE_DESCRIPTION:
     case GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT:
+    case GTK_ACCESSIBLE_PROPERTY_HELP_TEXT:
       return gtk_undefined_accessible_value_new ();
 
     /* Token properties */
@@ -1715,7 +1796,7 @@ gtk_accessible_value_collect_for_property (GtkAccessibleProperty   property,
 {
   const GtkAccessibleCollect *cstate = &collect_props[property];
 
-  g_return_val_if_fail (property <= GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT, NULL);
+  g_return_val_if_fail (property <= GTK_ACCESSIBLE_PROPERTY_HELP_TEXT, NULL);
 
   return gtk_accessible_value_collect_valist (cstate, error, args);
 }
@@ -1743,7 +1824,7 @@ gtk_accessible_value_collect_for_property_value (GtkAccessibleProperty   propert
 {
   const GtkAccessibleCollect *cstate = &collect_props[property];
 
-  g_return_val_if_fail (property <= GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT, NULL);
+  g_return_val_if_fail (property <= GTK_ACCESSIBLE_PROPERTY_HELP_TEXT, NULL);
 
   return gtk_accessible_value_collect_value (cstate, value, error);
 }
@@ -1756,7 +1837,7 @@ gtk_accessible_value_parse_for_property (GtkAccessibleProperty   property,
 {
   const GtkAccessibleCollect *cstate = &collect_props[property];
 
-  g_return_val_if_fail (property <= GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT, NULL);
+  g_return_val_if_fail (property <= GTK_ACCESSIBLE_PROPERTY_HELP_TEXT, NULL);
 
   return gtk_accessible_value_parse (cstate, str, len, error);
 }
@@ -1777,7 +1858,7 @@ gtk_accessible_property_init_value (GtkAccessibleProperty  property,
 {
   const GtkAccessibleCollect *cstate = &collect_props[property];
 
-  g_return_if_fail (property <= GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT);
+  g_return_if_fail (property <= GTK_ACCESSIBLE_PROPERTY_HELP_TEXT);
 
   gtk_accessible_attribute_init_value (cstate, value);
 }
@@ -1796,18 +1877,24 @@ gtk_accessible_value_get_default_for_relation (GtkAccessibleRelation relation)
 {
   const GtkAccessibleCollect *cstate = &collect_rels[relation];
 
-  g_return_val_if_fail (relation <= GTK_ACCESSIBLE_RELATION_SET_SIZE, NULL);
+  g_return_val_if_fail (relation <= GTK_ACCESSIBLE_RELATION_FLOW_FROM, NULL);
 
   switch (cstate->value)
     {
     /* References */
     case GTK_ACCESSIBLE_RELATION_ACTIVE_DESCENDANT:
     case GTK_ACCESSIBLE_RELATION_CONTROLS:
+    case GTK_ACCESSIBLE_RELATION_CONTROLLED_BY:
     case GTK_ACCESSIBLE_RELATION_DESCRIBED_BY:
+    case GTK_ACCESSIBLE_RELATION_DESCRIPTION_FOR:
     case GTK_ACCESSIBLE_RELATION_DETAILS:
+    case GTK_ACCESSIBLE_RELATION_DETAILS_FOR:
     case GTK_ACCESSIBLE_RELATION_ERROR_MESSAGE:
+    case GTK_ACCESSIBLE_RELATION_ERROR_MESSAGE_FOR:
+    case GTK_ACCESSIBLE_RELATION_FLOW_FROM:
     case GTK_ACCESSIBLE_RELATION_FLOW_TO:
     case GTK_ACCESSIBLE_RELATION_LABELLED_BY:
+    case GTK_ACCESSIBLE_RELATION_LABEL_FOR:
     case GTK_ACCESSIBLE_RELATION_OWNS:
       return gtk_undefined_accessible_value_new ();
 
@@ -1858,7 +1945,7 @@ gtk_accessible_value_collect_for_relation (GtkAccessibleRelation   relation,
 {
   const GtkAccessibleCollect *cstate = &collect_rels[relation];
 
-  g_return_val_if_fail (relation <= GTK_ACCESSIBLE_RELATION_SET_SIZE, NULL);
+  g_return_val_if_fail (relation <= GTK_ACCESSIBLE_RELATION_FLOW_FROM, NULL);
 
   return gtk_accessible_value_collect_valist (cstate, error, args);
 }
@@ -1886,8 +1973,8 @@ gtk_accessible_value_collect_for_relation_value (GtkAccessibleRelation   relatio
 {
   const GtkAccessibleCollect *cstate = &collect_rels[relation];
 
-  g_return_val_if_fail (relation <= GTK_ACCESSIBLE_RELATION_SET_SIZE, NULL);
- 
+  g_return_val_if_fail (relation <= GTK_ACCESSIBLE_RELATION_FLOW_FROM, NULL);
+
   return gtk_accessible_value_collect_value (cstate, value, error);
 }
 
@@ -1899,7 +1986,7 @@ gtk_accessible_value_parse_for_relation (GtkAccessibleRelation   relation,
 {
   const GtkAccessibleCollect *cstate = &collect_rels[relation];
 
-  g_return_val_if_fail (relation <= GTK_ACCESSIBLE_RELATION_SET_SIZE, NULL);
+  g_return_val_if_fail (relation <= GTK_ACCESSIBLE_RELATION_FLOW_FROM, NULL);
 
   return gtk_accessible_value_parse (cstate, str, len, error);
 }
@@ -1920,7 +2007,7 @@ gtk_accessible_relation_init_value (GtkAccessibleRelation  relation,
 {
   const GtkAccessibleCollect *cstate = &collect_rels[relation];
 
-  g_return_if_fail (relation <= GTK_ACCESSIBLE_RELATION_SET_SIZE);
+  g_return_if_fail (relation <= GTK_ACCESSIBLE_RELATION_FLOW_FROM);
 
   gtk_accessible_attribute_init_value (cstate, value);
 }

@@ -31,9 +31,12 @@
 /**
  * GtkMediaControls:
  *
- * `GtkMediaControls` is a widget to show controls for a video.
+ * Shows controls for video playback.
  *
- * ![An example GtkMediaControls](media-controls.png)
+ * <picture>
+ *   <source srcset="media-controls-dark.png" media="(prefers-color-scheme: dark)">
+ *   <img alt="An example GtkMediaControls" src="media-controls.png">
+ * </picture>
  *
  * Usually, `GtkMediaControls` is used as part of [class@Gtk.Video].
  */
@@ -268,7 +271,7 @@ gtk_media_controls_class_init (GtkMediaControlsClass *klass)
   gobject_class->set_property = gtk_media_controls_set_property;
 
   /**
-   * GtkMediaControls:media-stream: (attributes org.gtk.Property.get=gtk_media_controls_get_media_stream org.gtk.Property.set=gtk_media_controls_set_media_stream)
+   * GtkMediaControls:media-stream:
    *
    * The media-stream managed by this object or %NULL if none.
    */
@@ -320,7 +323,7 @@ gtk_media_controls_new (GtkMediaStream *stream)
 }
 
 /**
- * gtk_media_controls_get_media_stream: (attributes org.gtk.Method.get_property=media-stream)
+ * gtk_media_controls_get_media_stream:
  * @controls: a `GtkMediaControls`
  *
  * Gets the media stream managed by @controls or %NULL if none.
@@ -399,6 +402,7 @@ update_playing (GtkMediaControls *controls)
 {
   gboolean playing;
   const char *icon_name;
+  const char *tooltip_text;
 
   if (controls->stream)
     playing = gtk_media_stream_get_playing (controls->stream);
@@ -406,11 +410,18 @@ update_playing (GtkMediaControls *controls)
     playing = FALSE;
 
   if (playing)
-    icon_name = "media-playback-pause-symbolic";
+    {
+      icon_name = "media-playback-pause-symbolic";
+      tooltip_text = C_("media controls tooltip", "Stop");
+    }
   else
-    icon_name = "media-playback-start-symbolic";
+    {
+      icon_name = "media-playback-start-symbolic";
+      tooltip_text = C_("media controls tooltip", "Play");
+    }
 
   gtk_button_set_icon_name (GTK_BUTTON (controls->play_button), icon_name);
+  gtk_widget_set_tooltip_text (controls->play_button, tooltip_text);
 }
 
 static void
@@ -477,7 +488,7 @@ gtk_media_controls_notify_cb (GtkMediaStream   *stream,
 }
 
 /**
- * gtk_media_controls_set_media_stream: (attributes org.gtk.Method.set_property=media-stream)
+ * gtk_media_controls_set_media_stream:
  * @controls: a `GtkMediaControls` widget
  * @stream: (nullable):  a `GtkMediaStream`
  *

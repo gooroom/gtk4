@@ -47,21 +47,7 @@ gtk_css_image_url_load_image (GtkCssImageUrl  *url,
       return url->loaded_image;
     }
 
-  /* We special case resources here so we can use gdk_texture_new_from_resource. */
-  if (g_file_has_uri_scheme (url->file, "resource"))
-    {
-      char *uri = g_file_get_uri (url->file);
-      char *resource_path = g_uri_unescape_string (uri + strlen ("resource://"), NULL);
-
-      texture = gdk_texture_new_from_resource (resource_path);
-
-      g_free (resource_path);
-      g_free (uri);
-    }
-  else
-    {
-      texture = gdk_texture_new_from_file (url->file, &local_error);
-    }
+  texture = gdk_texture_new_from_file (url->file, &local_error);
 
   if (texture == NULL)
     {
@@ -126,11 +112,9 @@ gtk_css_image_url_snapshot (GtkCssImage *image,
 }
 
 static GtkCssImage *
-gtk_css_image_url_compute (GtkCssImage      *image,
-                           guint             property_id,
-                           GtkStyleProvider *provider,
-                           GtkCssStyle      *style,
-                           GtkCssStyle      *parent_style)
+gtk_css_image_url_compute (GtkCssImage          *image,
+                           guint                 property_id,
+                           GtkCssComputeContext *context)
 {
   GtkCssImageUrl *url = GTK_CSS_IMAGE_URL (image);
   GtkCssImage *copy;
@@ -139,8 +123,8 @@ gtk_css_image_url_compute (GtkCssImage      *image,
   copy = gtk_css_image_url_load_image (url, &error);
   if (error)
     {
-      GtkCssSection *section = gtk_css_style_get_section (style, property_id);
-      gtk_style_provider_emit_error (provider, section, error);
+      GtkCssSection *section = gtk_css_style_get_section (context->style, property_id);
+      gtk_style_provider_emit_error (context->provider, section, error);
       g_error_free (error);
     }
 
@@ -174,6 +158,21 @@ gtk_css_image_url_is_computed (GtkCssImage *image)
 {
   return TRUE;
 }
+
+static GtkCssImage *
+gtk_css_image_url_resolve (GtkCssImage          *image,
+                           GtkCssComputeContext *context,
+                           GtkCssValue          *current)
+{
+  return g_object_ref (image);
+}
+
+static gboolean
+gtk_css_image_url_contains_current_color (GtkCssImage *image)
+{
+  return FALSE;
+}
+
 
 static gboolean
 gtk_css_image_url_parse (GtkCssImage  *image,
@@ -269,6 +268,8 @@ _gtk_css_image_url_class_init (GtkCssImageUrlClass *klass)
   image_class->equal = gtk_css_image_url_equal;
   image_class->is_invalid = gtk_css_image_url_is_invalid;
   image_class->is_computed = gtk_css_image_url_is_computed;
+  image_class->contains_current_color = gtk_css_image_url_contains_current_color;
+  image_class->resolve = gtk_css_image_url_resolve;
 
   object_class->dispose = gtk_css_image_url_dispose;
 }

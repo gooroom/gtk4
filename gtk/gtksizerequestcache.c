@@ -37,9 +37,9 @@ free_sizes_x (SizeRequestX **sizes)
   int i;
 
   for (i = 0; i < GTK_SIZE_REQUEST_CACHED_SIZES && sizes[i] != NULL; i++)
-    g_slice_free (SizeRequestX, sizes[i]);
+    g_free (sizes[i]);
 
-  g_slice_free1 (sizeof (SizeRequestY *) * GTK_SIZE_REQUEST_CACHED_SIZES, sizes);
+  g_free (sizes);
 }
 
 static void
@@ -48,9 +48,9 @@ free_sizes_y (SizeRequestY **sizes)
   int i;
 
   for (i = 0; i < GTK_SIZE_REQUEST_CACHED_SIZES && sizes[i] != NULL; i++)
-    g_slice_free (SizeRequestY, sizes[i]);
+    g_free (sizes[i]);
 
-  g_slice_free1 (sizeof (SizeRequestY *) * GTK_SIZE_REQUEST_CACHED_SIZES, sizes);
+  g_free (sizes);
 }
 
 void
@@ -118,6 +118,35 @@ _gtk_size_request_cache_commit (SizeRequestCache *cache,
       SizeRequestX **cached_sizes = cache->requests_x;
       SizeRequestX  *cached_size;
 
+#ifdef G_ENABLE_DEBUG
+      if (cache->flags[GTK_ORIENTATION_HORIZONTAL].cached_size_valid &&
+          minimum_size < cache->cached_size_x.minimum_size)
+        g_warning ("Widget reports min width of %d for height of %d, but overall min width of %d",
+                   minimum_size, for_size, cache->cached_size_x.minimum_size);
+
+      for (i = 0; i < cache->flags[GTK_ORIENTATION_VERTICAL].n_cached_requests; i++)
+        {
+          if (cache->requests_y[i]->upper_for_size >= minimum_size &&
+              cache->requests_y[i]->cached_size.minimum_size > for_size)
+            {
+              g_warning ("Widget reports min width of %d for height of %d, but min height of %d for width of %d",
+                         minimum_size, for_size,
+                         cache->requests_y[i]->cached_size.minimum_size,
+                         cache->requests_y[i]->upper_for_size);
+              break;
+            }
+          else if (cache->requests_y[i]->lower_for_size < minimum_size &&
+                   cache->requests_y[i]->cached_size.minimum_size <= for_size)
+            {
+              g_warning ("Widget reports min width of %d for height of %d, but min height of %d for width of %d",
+                         minimum_size, for_size,
+                         cache->requests_y[i]->cached_size.minimum_size,
+                         cache->requests_y[i]->lower_for_size);
+              break;
+            }
+        }
+#endif
+
       for (i = 0; i < n_sizes; i++)
 	{
 	  if (cached_sizes[i]->cached_size.minimum_size == minimum_size &&
@@ -144,10 +173,10 @@ _gtk_size_request_cache_commit (SizeRequestCache *cache,
 	}
 
       if (cache->requests_x == NULL)
-	cache->requests_x = g_slice_alloc0 (sizeof (SizeRequestX *) * GTK_SIZE_REQUEST_CACHED_SIZES);
+	cache->requests_x = g_new0 (SizeRequestX *, GTK_SIZE_REQUEST_CACHED_SIZES);
 
       if (cache->requests_x[cache->flags[orientation].last_cached_request] == NULL)
-	cache->requests_x[cache->flags[orientation].last_cached_request] = g_slice_new (SizeRequestX);
+	cache->requests_x[cache->flags[orientation].last_cached_request] = g_new (SizeRequestX, 1);
 
       cached_size = cache->requests_x[cache->flags[orientation].last_cached_request];
       cached_size->lower_for_size = for_size;
@@ -159,6 +188,35 @@ _gtk_size_request_cache_commit (SizeRequestCache *cache,
     {
       SizeRequestY **cached_sizes = cache->requests_y;
       SizeRequestY  *cached_size;
+
+#ifdef G_ENABLE_DEBUG
+      if (cache->flags[GTK_ORIENTATION_VERTICAL].cached_size_valid &&
+          minimum_size < cache->cached_size_y.minimum_size)
+        g_warning ("Widget reports min height of %d for width of %d, but overall min height of %d",
+                   minimum_size, for_size, cache->cached_size_y.minimum_size);
+
+      for (i = 0; i < cache->flags[GTK_ORIENTATION_HORIZONTAL].n_cached_requests; i++)
+        {
+          if (cache->requests_x[i]->upper_for_size >= minimum_size &&
+              cache->requests_x[i]->cached_size.minimum_size > for_size)
+            {
+              g_warning ("Widget reports min height of %d for width of %d, but min width of %d for height of %d",
+                         minimum_size, for_size,
+                         cache->requests_x[i]->cached_size.minimum_size,
+                         cache->requests_x[i]->upper_for_size);
+              break;
+            }
+          else if (cache->requests_x[i]->lower_for_size < minimum_size &&
+                   cache->requests_x[i]->cached_size.minimum_size <= for_size)
+            {
+              g_warning ("Widget reports min height of %d for width of %d, but min width of %d for height of %d",
+                         minimum_size, for_size,
+                         cache->requests_x[i]->cached_size.minimum_size,
+                         cache->requests_x[i]->lower_for_size);
+              break;
+            }
+        }
+#endif
 
       for (i = 0; i < n_sizes; i++)
 	{
@@ -188,10 +246,10 @@ _gtk_size_request_cache_commit (SizeRequestCache *cache,
 	}
 
       if (cache->requests_y == NULL)
-	cache->requests_y = g_slice_alloc0 (sizeof (SizeRequestY *) * GTK_SIZE_REQUEST_CACHED_SIZES);
+	cache->requests_y = g_new0 (SizeRequestY *, GTK_SIZE_REQUEST_CACHED_SIZES);
 
       if (cache->requests_y[cache->flags[orientation].last_cached_request] == NULL)
-	cache->requests_y[cache->flags[orientation].last_cached_request] = g_slice_new (SizeRequestY);
+	cache->requests_y[cache->flags[orientation].last_cached_request] = g_new (SizeRequestY, 1);
 
       cached_size = cache->requests_y[cache->flags[orientation].last_cached_request];
       cached_size->lower_for_size = for_size;

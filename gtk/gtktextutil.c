@@ -25,15 +25,15 @@
 #include "config.h"
 
 #include "gtktextview.h"
-#include "gtktextutil.h"
+#include "gtktextutilprivate.h"
 
 #include "gtkcsscolorvalueprivate.h"
-#include "gtkstylecontextprivate.h"
 #include "gtktextbuffer.h"
 #include "gtktextlayoutprivate.h"
 #include "gtkwidgetprivate.h"
 #include "gtkcssstyleprivate.h"
 #include "gtkcsscolorvalueprivate.h"
+#include "gtkrenderbackgroundprivate.h"
 
 #define DRAG_ICON_MAX_WIDTH 250
 #define DRAG_ICON_MAX_HEIGHT 250
@@ -132,7 +132,7 @@ gtk_text_util_create_drag_icon (GtkWidget *widget,
   snapshot = gtk_snapshot_new ();
 
   style = gtk_css_node_get_style (gtk_widget_get_css_node (widget));
-  color = gtk_css_color_value_get_rgba (style->core->color);
+  color = gtk_css_color_value_get_rgba (style->used->color);
 
   display = gtk_widget_get_display (widget);
 
@@ -140,16 +140,21 @@ gtk_text_util_create_drag_icon (GtkWidget *widget,
       !gdk_display_is_composited (display))
     {
       GtkWidget *bg_widget;
+      GtkCssBoxes boxes;
 
       if (GTK_IS_TEXT (widget))
         bg_widget = gtk_widget_get_parent (widget);
       else
         bg_widget = widget;
+
       pango_layout_get_size (layout, &layout_width, &layout_height);
-      gtk_snapshot_render_background (snapshot,
-                                      gtk_widget_get_style_context (bg_widget),
-                                      0, 0, layout_width / PANGO_SCALE,
-                                      layout_height / PANGO_SCALE);
+
+      style = gtk_css_node_get_style (gtk_widget_get_css_node (bg_widget));
+      gtk_css_boxes_init_border_box (&boxes, style,
+                                     0, 0,
+                                     layout_width / PANGO_SCALE,
+                                     layout_height / PANGO_SCALE);
+      gtk_css_style_snapshot_background (&boxes, snapshot);
     }
 
   gtk_snapshot_append_layout (snapshot, layout, color);
@@ -174,8 +179,8 @@ set_attributes_from_style (GtkWidget         *widget,
 
   style = gtk_css_node_get_style (gtk_widget_get_css_node (widget));
 
-  *values->appearance.bg_rgba = *gtk_css_color_value_get_rgba (style->background->background_color);
-  *values->appearance.fg_rgba = *gtk_css_color_value_get_rgba (style->core->color);
+  *values->appearance.bg_rgba = *gtk_css_color_value_get_rgba (style->used->background_color);
+  *values->appearance.fg_rgba = *gtk_css_color_value_get_rgba (style->used->color);
 
   if (values->font)
     pango_font_description_free (values->font);
@@ -202,7 +207,6 @@ gtk_text_util_create_rich_drag_icon (GtkWidget     *widget,
                                      GtkTextIter   *start,
                                      GtkTextIter   *end)
 {
-  GtkAllocation      allocation;
   GdkPaintable      *paintable;
   GtkSnapshot       *snapshot;
   int                layout_width, layout_height;
@@ -239,8 +243,7 @@ gtk_text_util_create_rich_drag_icon (GtkWidget     *widget,
 
   style = gtk_text_attributes_new ();
 
-  gtk_widget_get_allocation (widget, &allocation);
-  layout_width = allocation.width;
+  layout_width = gtk_widget_get_width (widget);
 
   set_attributes_from_style (widget, style);
 
@@ -274,12 +277,21 @@ gtk_text_util_create_rich_drag_icon (GtkWidget     *widget,
   if (!gdk_display_is_rgba (display) ||
       !gdk_display_is_composited (display))
     {
-      gtk_snapshot_render_background (snapshot,
-                                      gtk_widget_get_style_context (widget),
-                                      0, 0, layout_width, layout_height);
+      GtkCssBoxes boxes;
+      GtkCssStyle *css_style;
+
+      css_style = gtk_css_node_get_style (gtk_widget_get_css_node (widget));
+      gtk_css_boxes_init_border_box (&boxes, css_style,
+                                     0, 0, layout_width, layout_height);
+      gtk_css_style_snapshot_background (&boxes, snapshot);
     }
 
-  gtk_text_layout_snapshot (layout, widget, snapshot, &(GdkRectangle) { 0, 0, layout_width, layout_height }, 1.0);
+  gtk_text_layout_snapshot (layout,
+                            widget,
+                            snapshot,
+                            &GRAPHENE_RECT_INIT (0, 0, layout_width, layout_height),
+                            FALSE,
+                            1.0);
 
   g_object_unref (layout);
   g_object_unref (new_buffer);

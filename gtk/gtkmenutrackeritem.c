@@ -86,7 +86,7 @@ struct _GtkMenuTrackerItem
   char *action_namespace;
   char *action_and_target;
   GMenuItem *item;
-  GtkMenuTrackerItemRole role : 4;
+  guint role : 4; /* GtkMenuTrackerItemRole */
   guint is_separator : 1;
   guint can_activate : 1;
   guint sensitive : 1;
@@ -562,14 +562,12 @@ _gtk_menu_tracker_item_new (GtkActionObservable *observable,
 
       action_name = strrchr (self->action_and_target, '|') + 1;
 
-#ifdef G_ENABLE_DEBUG
       if (GTK_DEBUG_CHECK (ACTIONS))
         {
           if (!strchr (action_name, '.'))
             gdk_debug_message ("menutracker: action name %s doesn't look like 'app.' or 'win.'; "
                                "it is unlikely to work", action_name);
         }
-#endif
 
       state = NULL;
 
@@ -737,6 +735,16 @@ gtk_menu_tracker_item_get_accel (GtkMenuTrackerItem *self)
     return NULL;
 
   return gtk_action_muxer_get_primary_accel (GTK_ACTION_MUXER (self->observable), self->action_and_target);
+}
+
+const char *
+gtk_menu_tracker_item_get_action_name (GtkMenuTrackerItem *self)
+{
+
+  if (!self->action_and_target)
+    return NULL;
+
+  return strrchr (self->action_and_target, '|') + 1;
 }
 
 const char *

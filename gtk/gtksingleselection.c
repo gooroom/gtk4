@@ -22,13 +22,13 @@
 #include "gtksingleselection.h"
 
 #include "gtkbitset.h"
+#include "gtksectionmodelprivate.h"
 #include "gtkselectionmodel.h"
 
 /**
  * GtkSingleSelection:
  *
- * `GtkSingleSelection` is a `GtkSelectionModel` that allows selecting a single
- * item.
+ * A selection model that allows selecting a single item.
  *
  * Note that the selection is *persistent* -- if the selected item is removed
  * and re-added in the same [signal@Gio.ListModel::items-changed] emission, it
@@ -103,6 +103,23 @@ gtk_single_selection_list_model_init (GListModelInterface *iface)
   iface->get_item = gtk_single_selection_get_item;
 }
 
+static void
+gtk_single_selection_get_section (GtkSectionModel *model,
+                                  guint            position,
+                                  guint           *out_start,
+                                  guint           *out_end)
+{
+  GtkSingleSelection *self = GTK_SINGLE_SELECTION (model);
+
+  gtk_list_model_get_section (self->model, position, out_start, out_end);
+}
+
+static void
+gtk_single_selection_section_model_init (GtkSectionModelInterface *iface)
+{
+  iface->get_section = gtk_single_selection_get_section;
+}
+
 static gboolean
 gtk_single_selection_is_selected (GtkSelectionModel *model,
                                   guint              position)
@@ -146,7 +163,7 @@ gtk_single_selection_unselect_item (GtkSelectionModel *model,
 {
   GtkSingleSelection *self = GTK_SINGLE_SELECTION (model);
 
-  if (!self->can_unselect)
+  if (!self->can_unselect || self->autoselect)
     return FALSE;
 
   if (self->selected == position)
@@ -155,18 +172,29 @@ gtk_single_selection_unselect_item (GtkSelectionModel *model,
   return TRUE;
 }
 
+static gboolean
+gtk_single_selection_unselect_all (GtkSelectionModel *model)
+{
+  GtkSingleSelection *self = GTK_SINGLE_SELECTION (model);
+
+  return gtk_single_selection_unselect_item (model, self->selected);
+}
+
 static void
 gtk_single_selection_selection_model_init (GtkSelectionModelInterface *iface)
 {
   iface->is_selected = gtk_single_selection_is_selected; 
   iface->get_selection_in_range = gtk_single_selection_get_selection_in_range; 
   iface->select_item = gtk_single_selection_select_item; 
+  iface->unselect_all = gtk_single_selection_unselect_all;
   iface->unselect_item = gtk_single_selection_unselect_item; 
 }
 
 G_DEFINE_TYPE_EXTENDED (GtkSingleSelection, gtk_single_selection, G_TYPE_OBJECT, 0,
                         G_IMPLEMENT_INTERFACE (G_TYPE_LIST_MODEL,
                                                gtk_single_selection_list_model_init)
+                        G_IMPLEMENT_INTERFACE (GTK_TYPE_SECTION_MODEL,
+                                               gtk_single_selection_section_model_init)
                         G_IMPLEMENT_INTERFACE (GTK_TYPE_SELECTION_MODEL,
                                                gtk_single_selection_selection_model_init))
 
@@ -200,7 +228,6 @@ gtk_single_selection_items_changed_cb (GListModel         *model,
     {
       self->selected += added - removed;
       g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_SELECTED]);
-      g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_SELECTED_ITEM]);
     }
   else
     {
@@ -216,7 +243,6 @@ gtk_single_selection_items_changed_cb (GListModel         *model,
                 {
                   self->selected = position + i;
                   g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_SELECTED]);
-                  g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_SELECTED_ITEM]);
                 }
 
               g_object_unref (item);
@@ -226,6 +252,8 @@ gtk_single_selection_items_changed_cb (GListModel         *model,
         }
       if (i == added)
         {
+          guint old_selected = self->selected;
+
           /* the item really was deleted */
           g_clear_object (&self->selected_item);
           if (self->autoselect)
@@ -266,7 +294,9 @@ gtk_single_selection_items_changed_cb (GListModel         *model,
               g_clear_object (&self->selected_item);
               self->selected = GTK_INVALID_LIST_POSITION;
             }
-          g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_SELECTED]);
+          if (old_selected != self->selected)
+            g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_SELECTED]);
+          /* the item was deleted above, so this is guaranteed to be new, even if the position didn't change */
           g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_SELECTED_ITEM]);
         }
     }
@@ -279,13 +309,27 @@ gtk_single_selection_items_changed_cb (GListModel         *model,
 }
 
 static void
+gtk_single_selection_sections_changed_cb (GtkSectionModel *model,
+                                          unsigned int     position,
+                                          unsigned int     n_items,
+                                          gpointer         user_data)
+{
+  GtkSingleSelection *self = GTK_SINGLE_SELECTION (user_data);
+
+  gtk_section_model_sections_changed (GTK_SECTION_MODEL (self), position, n_items);
+}
+
+static void
 gtk_single_selection_clear_model (GtkSingleSelection *self)
 {
   if (self->model == NULL)
     return;
 
-  g_signal_handlers_disconnect_by_func (self->model, 
+  g_signal_handlers_disconnect_by_func (self->model,
                                         gtk_single_selection_items_changed_cb,
+                                        self);
+  g_signal_handlers_disconnect_by_func (self->model,
+                                        gtk_single_selection_sections_changed_cb,
                                         self);
   g_clear_object (&self->model);
 }
@@ -390,7 +434,7 @@ gtk_single_selection_class_init (GtkSingleSelectionClass *klass)
   gobject_class->dispose = gtk_single_selection_dispose;
 
   /**
-   * GtkSingleSelection:autoselect: (attributes org.gtk.Property.get=gtk_single_selection_get_autoselect org.gtk.Property.set=gtk_single_selection_set_autoselect)
+   * GtkSingleSelection:autoselect:
    *
    * If the selection will always select an item.
    */
@@ -400,7 +444,7 @@ gtk_single_selection_class_init (GtkSingleSelectionClass *klass)
                           G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
   /**
-   * GtkSingleSelection:can-unselect: (attributes org.gtk.Property.get=gtk_single_selection_get_can_unselect org.gtk.Property.set=gtk_single_selection_set_can_unselect)
+   * GtkSingleSelection:can-unselect:
    *
    * If unselecting the selected item is allowed.
    */
@@ -422,14 +466,14 @@ gtk_single_selection_class_init (GtkSingleSelectionClass *klass)
                         G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
 
   /**
-   * GtkSingleSelection:model: (attributes org.gtk.Property.get=gtk_single_selection_get_model org.gtk.Property.set=gtk_single_selection_set_model)
+   * GtkSingleSelection:model:
    *
    * The model being managed.
    */
   properties[PROP_MODEL] =
     g_param_spec_object ("model", NULL, NULL,
                          G_TYPE_LIST_MODEL,
-                         G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+                         G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 
   /**
    * GtkSingleSelection:n-items:
@@ -444,7 +488,7 @@ gtk_single_selection_class_init (GtkSingleSelectionClass *klass)
                        G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
 
   /**
-   * GtkSingleSelection:selected: (attributes org.gtk.Property.get=gtk_single_selection_get_selected org.gtk.Property.set=gtk_single_selection_set_selected)
+   * GtkSingleSelection:selected:
    *
    * Position of the selected item.
    */
@@ -454,7 +498,7 @@ gtk_single_selection_class_init (GtkSingleSelectionClass *klass)
                        G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 
   /**
-   * GtkSingleSelection:selected-item: (attributes org.gtk.Property.get=gtk_single_selection_get_selected_item)
+   * GtkSingleSelection:selected-item:
    *
    * The selected item.
    */
@@ -499,7 +543,7 @@ gtk_single_selection_new (GListModel *model)
 }
 
 /**
- * gtk_single_selection_get_model: (attributes org.gtk.Method.get_property=model)
+ * gtk_single_selection_get_model:
  * @self: a `GtkSingleSelection`
  *
  * Gets the model that @self is wrapping.
@@ -515,7 +559,7 @@ gtk_single_selection_get_model (GtkSingleSelection *self)
 }
 
 /**
- * gtk_single_selection_set_model: (attributes org.gtk.Method.set_property=model)
+ * gtk_single_selection_set_model:
  * @self: a `GtkSingleSelection`
  * @model: (nullable): A `GListModel` to wrap
  *
@@ -536,7 +580,7 @@ gtk_single_selection_set_model (GtkSingleSelection *self,
     return;
 
   g_object_freeze_notify (G_OBJECT (self));
-  
+
   n_items_before = self->model ? g_list_model_get_n_items (self->model) : 0;
   gtk_single_selection_clear_model (self);
 
@@ -545,6 +589,9 @@ gtk_single_selection_set_model (GtkSingleSelection *self,
       self->model = g_object_ref (model);
       g_signal_connect (self->model, "items-changed",
                         G_CALLBACK (gtk_single_selection_items_changed_cb), self);
+      if (GTK_IS_SECTION_MODEL (self->model))
+        g_signal_connect (self->model, "sections-changed",
+                          G_CALLBACK (gtk_single_selection_sections_changed_cb), self);
       gtk_single_selection_items_changed_cb (self->model,
                                              0,
                                              n_items_before,
@@ -574,7 +621,7 @@ gtk_single_selection_set_model (GtkSingleSelection *self,
 }
 
 /**
- * gtk_single_selection_get_selected: (attributes org.gtk.Method.get_property=selected)
+ * gtk_single_selection_get_selected:
  * @self: a `GtkSingleSelection`
  *
  * Gets the position of the selected item.
@@ -592,7 +639,7 @@ gtk_single_selection_get_selected (GtkSingleSelection *self)
 }
 
 /**
- * gtk_single_selection_set_selected: (attributes org.gtk.Method.set_property=selected)
+ * gtk_single_selection_set_selected:
  * @self: a `GtkSingleSelection`
  * @position: the item to select or %GTK_INVALID_LIST_POSITION
  *
@@ -603,7 +650,8 @@ gtk_single_selection_get_selected (GtkSingleSelection *self)
  * value of the [property@Gtk.SingleSelection:autoselect] property:
  * If it is set, no change will occur and the old item will stay
  * selected. If it is unset, the selection will be unset and no item
- * will be selected.
+ * will be selected. This also applies if [property@Gtk.SingleSelection:can-unselect]
+ * is set to %FALSE.
  */
 void
 gtk_single_selection_set_selected (GtkSingleSelection *self,
@@ -621,7 +669,12 @@ gtk_single_selection_set_selected (GtkSingleSelection *self,
     new_selected = g_list_model_get_item (self->model, position);
 
   if (new_selected == NULL)
-    position = GTK_INVALID_LIST_POSITION;
+    {
+      if (!self->can_unselect || self->autoselect)
+        return;
+
+      position = GTK_INVALID_LIST_POSITION;
+    }
 
   if (self->selected == position)
     return;
@@ -645,7 +698,7 @@ gtk_single_selection_set_selected (GtkSingleSelection *self,
 }
 
 /**
- * gtk_single_selection_get_selected_item: (attributes org.gtk.Method.get_property=selected-item)
+ * gtk_single_selection_get_selected_item:
  * @self: a `GtkSingleSelection`
  *
  * Gets the selected item.
@@ -663,7 +716,7 @@ gtk_single_selection_get_selected_item (GtkSingleSelection *self)
 }
 
 /**
- * gtk_single_selection_get_autoselect: (attributes org.gtk.Method.get_property=autoselect)
+ * gtk_single_selection_get_autoselect:
  * @self: a `GtkSingleSelection`
  *
  * Checks if autoselect has been enabled or disabled via
@@ -680,7 +733,7 @@ gtk_single_selection_get_autoselect (GtkSingleSelection *self)
 }
 
 /**
- * gtk_single_selection_set_autoselect: (attributes org.gtk.Method.set_property=autoselect)
+ * gtk_single_selection_set_autoselect:
  * @self: a `GtkSingleSelection`
  * @autoselect: %TRUE to always select an item
  *
@@ -712,7 +765,7 @@ gtk_single_selection_set_autoselect (GtkSingleSelection *self,
 }
 
 /**
- * gtk_single_selection_get_can_unselect: (attributes org.gtk.Method.get_property=can-unselect)
+ * gtk_single_selection_get_can_unselect:
  * @self: a `GtkSingleSelection`
  *
  * If %TRUE, gtk_selection_model_unselect_item() is supported and allows
@@ -729,7 +782,7 @@ gtk_single_selection_get_can_unselect (GtkSingleSelection *self)
 }
 
 /**
- * gtk_single_selection_set_can_unselect: (attributes org.gtk.Method.set_property=can-unselect)
+ * gtk_single_selection_set_can_unselect:
  * @self: a `GtkSingleSelection`
  * @can_unselect: %TRUE to allow unselecting
  *
@@ -738,7 +791,7 @@ gtk_single_selection_get_can_unselect (GtkSingleSelection *self)
  *
  * Note that setting [property@Gtk.SingleSelection:autoselect] will
  * cause unselecting to not work, so it practically makes no sense
- * to set both at the same time the same time.
+ * to set both at the same time.
  */
 void
 gtk_single_selection_set_can_unselect (GtkSingleSelection *self,

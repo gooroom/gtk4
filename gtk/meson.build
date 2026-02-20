@@ -1,6 +1,7 @@
 subdir('a11y')
 subdir('deprecated')
 subdir('inspector')
+subdir('print')
 
 gtk_cargs = [
   '-DGTK_COMPILATION',
@@ -15,10 +16,9 @@ gtk_cargs = [
 # introspected
 gtk_private_sources = files([
   'fnmatch.c',
-  'gdkpixbufutils.c',
+  'gdktextureutils.c',
   'gsettings-mapping.c',
   'gtkaccessibleattributeset.c',
-  'gtkaccessiblevalue.c',
   'gtkaccessiblevaluestatic.c',
   'gtkactionhelper.c',
   'gtkactionmuxer.c',
@@ -31,8 +31,6 @@ gtk_private_sources = files([
   'gtkbuilder-menus.c',
   'gtkbuilderprecompile.c',
   'gtkbuiltinicon.c',
-  'gtkcellareaboxcontext.c',
-  'gtkcoloreditor.c',
   'gtkcolorplane.c',
   'gtkcolorpicker.c',
   'gtkcolorpickerkwin.c',
@@ -40,9 +38,8 @@ gtk_private_sources = files([
   'gtkcolorpickershell.c',
   'gtkcolorscale.c',
   'gtkcolorswatch.c',
-  'gtkcolumnlistitemfactory.c',
-  'gtkcolumnviewcell.c',
-  'gtkcolumnviewlayout.c',
+  'gtkcolumnviewcellwidget.c',
+  'gtkcolumnviewrowwidget.c',
   'gtkcolumnviewtitle.c',
   'gtkconstraintexpression.c',
   'gtkconstraintsolver.c',
@@ -53,8 +50,10 @@ gtk_private_sources = files([
   'gtkcssbgsizevalue.c',
   'gtkcssbordervalue.c',
   'gtkcsscalcvalue.c',
+  'gtkcsscolor.c',
   'gtkcsscolorvalue.c',
   'gtkcsscornervalue.c',
+  'gtkcsscustompropertypool.c',
   'gtkcssdimensionvalue.c',
   'gtkcssdynamic.c',
   'gtkcsseasevalue.c',
@@ -86,6 +85,7 @@ gtk_private_sources = files([
   'gtkcssnumbervalue.c',
   'gtkcsspalettevalue.c',
   'gtkcsspositionvalue.c',
+  'gtkcssreferencevalue.c',
   'gtkcssrepeatvalue.c',
   'gtkcssselector.c',
   'gtkcssshadowvalue.c',
@@ -103,13 +103,17 @@ gtk_private_sources = files([
   'gtkcsstypes.c',
   'gtkcssunsetvalue.c',
   'gtkcssvalue.c',
+  'gtkcssvariableset.c',
   'gtkcsswidgetnode.c',
   'gtkdrop.c',
   'gtkfilechooserentry.c',
   'gtkfilechoosererrorstack.c',
   'gtkfilechoosernativeportal.c',
   'gtkfilechooserutils.c',
+  'gtkfilechoosercell.c',
   'gtkfilesystemmodel.c',
+  'gtkfilethumbnail.c',
+  'gtkfontfilter.c',
   'gtkgizmo.c',
   'gtkiconcache.c',
   'gtkiconcachevalidator.c',
@@ -122,14 +126,12 @@ gtk_private_sources = files([
   'gtkmenutrackeritem.c',
   'gtkpanedhandle.c',
   'gtkpango.c',
-  'gskpango.c',
   'gtkpathbar.c',
   'gtkplacessidebar.c',
   'gtkplacesview.c',
   'gtkplacesviewrow.c',
   'gtkpointerfocus.c',
   'gtkpopovercontent.c',
-  'gtkprintutils.c',
   'gtkprivate.c',
   'gtkprogresstracker.c',
   'gtkrbtree.c',
@@ -140,33 +142,33 @@ gtk_private_sources = files([
   'gtksecurememory.c',
   'gtksizerequestcache.c',
   'gtksortkeys.c',
+  'gtkstringpair.c',
   'gtkstyleanimation.c',
   'gtkstylecascade.c',
   'gtkstyleproperty.c',
-  'gtktextbtree.c',
+  'gtktextencoding.c',
   'gtktexthistory.c',
   'gtktextviewchild.c',
   'timsort/gtktimsort.c',
   'gtktrashmonitor.c',
-  'gtktreedatalist.c',
 ])
 
 # List of files that contain public API, and should be introspected
 gtk_public_sources = files([
+  'gskpango.c',
   'gtkaboutdialog.c',
   'gtkaccelgroup.c',
   'gtkaccessible.c',
+  'gtkaccessiblerange.c',
+  'gtkaccessibletext.c',
+  'gtkaccessiblevalue.c',
   'gtkactionable.c',
   'gtkactionbar.c',
   'gtkadjustment.c',
-  'gtkappchooser.c',
-  'gtkappchooserbutton.c',
-  'gtkappchooserdialog.c',
-  'gtkappchooserwidget.c',
+  'gtkalertdialog.c',
   'gtkapplication.c',
   'gtkapplicationwindow.c',
   'gtkaspectframe.c',
-  'gtkassistant.c',
   'gtkatcontext.c',
   'gtkbinlayout.c',
   'gtkbitset.c',
@@ -182,34 +184,20 @@ gtk_public_sources = files([
   'gtkbuilderscope.c',
   'gtkbutton.c',
   'gtkcalendar.c',
-  'gtkcellarea.c',
-  'gtkcellareabox.c',
-  'gtkcellareacontext.c',
-  'gtkcelleditable.c',
-  'gtkcelllayout.c',
-  'gtkcellrenderer.c',
-  'gtkcellrendereraccel.c',
-  'gtkcellrenderercombo.c',
-  'gtkcellrendererpixbuf.c',
-  'gtkcellrendererprogress.c',
-  'gtkcellrendererspin.c',
-  'gtkcellrendererspinner.c',
-  'gtkcellrenderertext.c',
-  'gtkcellrenderertoggle.c',
-  'gtkcellview.c',
   'gtkcenterbox.c',
   'gtkcenterlayout.c',
   'gtkcheckbutton.c',
-  'gtkcolorbutton.c',
-  'gtkcolorchooser.c',
+  'gtkcoloreditor.c',
   'gtkcolorchooserdialog.c',
   'gtkcolorchooserwidget.c',
+  'gtkcolordialog.c',
+  'gtkcolordialogbutton.c',
   'gtkcolorutils.c',
   'gtkcolumnview.c',
+  'gtkcolumnviewcell.c',
   'gtkcolumnviewcolumn.c',
+  'gtkcolumnviewrow.c',
   'gtkcolumnviewsorter.c',
-  'gtkcombobox.c',
-  'gtkcomboboxtext.c',
   'gtkcomposetable.c',
   'gtkconstraintguide.c',
   'gtkconstraintlayout.c',
@@ -218,7 +206,7 @@ gtk_public_sources = files([
   'gtkcustomfilter.c',
   'gtkcustomlayout.c',
   'gtkcustomsorter.c',
-  'gtkdialog.c',
+  'gtkdialogerror.c',
   'gtkdirectorylist.c',
   'gtkdragicon.c',
   'gtkdragsource.c',
@@ -233,7 +221,6 @@ gtk_public_sources = files([
   'gtkemojicompletion.c',
   'gtkentry.c',
   'gtkentrybuffer.c',
-  'gtkentrycompletion.c',
   'gtkeventcontroller.c',
   'gtkeventcontrollerfocus.c',
   'gtkeventcontrollerkey.c',
@@ -242,22 +229,23 @@ gtk_public_sources = files([
   'gtkeventcontrollerscroll.c',
   'gtkexpander.c',
   'gtkexpression.c',
-  'gtkfilechooser.c',
   'gtkfilechooserdialog.c',
   'gtkfilechoosernative.c',
   'gtkfilechooserwidget.c',
+  'gtkfiledialog.c',
   'gtkfilefilter.c',
+  'gtkfilelauncher.c',
   'gtkfilter.c',
   'gtkfilterlistmodel.c',
   'gtkfixed.c',
   'gtkfixedlayout.c',
   'gtkflattenlistmodel.c',
   'gtkflowbox.c',
-  'gtkfontbutton.c',
-  'gtkfontchooser.c',
   'gtkfontchooserdialog.c',
   'gtkfontchooserutils.c',
   'gtkfontchooserwidget.c',
+  'gtkfontdialog.c',
+  'gtkfontdialogbutton.c',
   'gtkframe.c',
   'gtkgesture.c',
   'gtkgesturedrag.c',
@@ -270,19 +258,18 @@ gtk_public_sources = files([
   'gtkgestureswipe.c',
   'gtkgesturezoom.c',
   'gtkglarea.c',
+  'gtkgraphicsoffload.c',
   'gtkgrid.c',
   'gtkgridlayout.c',
   'gtkgridview.c',
   'gtkheaderbar.c',
   'gtkicontheme.c',
-  'gtkiconview.c',
   'gtkimage.c',
   'gtkimagedefinition.c',
   'gtkimcontext.c',
   'gtkimcontextsimple.c',
   'gtkimmodule.c',
   'gtkimmulticontext.c',
-  'gtkinfobar.c',
   'gtkinscription.c',
   'gtklabel.c',
   'gtklayoutchild.c',
@@ -291,14 +278,17 @@ gtk_public_sources = files([
   'gtklistbase.c',
   'gtklinkbutton.c',
   'gtklistbox.c',
+  'gtklistfactorywidget.c',
+  'gtklistheader.c',
+  'gtklistheaderbase.c',
+  'gtklistheaderwidget.c',
   'gtklistitem.c',
+  'gtklistitembase.c',
   'gtklistitemfactory.c',
   'gtklistitemmanager.c',
   'gtklistitemwidget.c',
   'gtklistlistmodel.c',
-  'gtkliststore.c',
   'gtklistview.c',
-  'gtklockbutton.c',
   'gtkmain.c',
   'gtkmaplistmodel.c',
   'gtkmediacontrols.c',
@@ -321,28 +311,22 @@ gtk_public_sources = files([
   'gtkoverlay.c',
   'gtkoverlaylayout.c',
   'gtkpadcontroller.c',
-  'gtkpagesetup.c',
   'gtkpaned.c',
-  'gtkpapersize.c',
   'gtkpasswordentry.c',
   'gtkpasswordentrybuffer.c',
   'gtkpicture.c',
   'gtkpopover.c',
   'gtkpopovermenu.c',
   'gtkpopovermenubar.c',
-  'gtkprintcontext.c',
-  'gtkprintoperation.c',
-  'gtkprintoperationpreview.c',
-  'gtkprintsettings.c',
+  'gtkprintdialog.c',
   'gtkprogressbar.c',
   'gtkpropertylookuplistmodel.c',
   'gtkrange.c',
-  'gtktreerbtree.c',
   'gtkrecentmanager.c',
-  'gtkrender.c',
   'gtkrenderbackground.c',
   'gtkrenderborder.c',
   'gtkrendericon.c',
+  'gtkrenderlayout.c',
   'gtkrendernodepaintable.c',
   'gtkrevealer.c',
   'gtkroot.c',
@@ -352,9 +336,11 @@ gtk_public_sources = files([
   'gtkscalebutton.c',
   'gtkscrollable.c',
   'gtkscrollbar.c',
+  'gtkscrollinfo.c',
   'gtkscrolledwindow.c',
   'gtksearchbar.c',
   'gtksearchentry.c',
+  'gtksectionmodel.c',
   'gtkselectionfiltermodel.c',
   'gtkselectionmodel.c',
   'gtkseparator.c',
@@ -362,14 +348,8 @@ gtk_public_sources = files([
   'gtkshortcut.c',
   'gtkshortcutaction.c',
   'gtkshortcutcontroller.c',
-  'gtkshortcutlabel.c',
   'gtkshortcutmanager.c',
-  'gtkshortcutsgroup.c',
-  'gtkshortcutssection.c',
-  'gtkshortcutsshortcut.c',
-  'gtkshortcutswindow.c',
   'gtkshortcuttrigger.c',
-  'gtkshow.c',
   'gtksidebarrow.c',
   'gtksignallistitemfactory.c',
   'gtksingleselection.c',
@@ -384,11 +364,9 @@ gtk_public_sources = files([
   'gtkstack.c',
   'gtkstacksidebar.c',
   'gtkstackswitcher.c',
-  'gtkstatusbar.c',
   'gtkstringfilter.c',
   'gtkstringlist.c',
   'gtkstringsorter.c',
-  'gtkstylecontext.c',
   'gtkstyleprovider.c',
   'gtkswitch.c',
   'gtksymbolicpaintable.c',
@@ -396,6 +374,7 @@ gtk_public_sources = files([
   'gtktestutils.c',
   'gtktext.c',
   'gtktextattributes.c',
+  'gtktextbtree.c',
   'gtktextbuffer.c',
   'gtktextchild.c',
   'gtktexthandle.c',
@@ -412,23 +391,13 @@ gtk_public_sources = files([
   'gtktogglebutton.c',
   'gtktooltip.c',
   'gtktooltipwindow.c',
-  'gtktreednd.c',
   'gtktreeexpander.c',
   'gtktreelistmodel.c',
   'gtktreelistrowsorter.c',
-  'gtktreemodel.c',
-  'gtktreemodelfilter.c',
-  'gtktreemodelsort.c',
-  'gtktreepopover.c',
-  'gtktreeselection.c',
-  'gtktreesortable.c',
-  'gtktreestore.c',
-  'gtktreeview.c',
-  'gtktreeviewcolumn.c',
+  'gtkurilauncher.c',
   'gtkversion.c',
   'gtkvideo.c',
   'gtkviewport.c',
-  'gtkvolumebutton.c',
   'gtkwidget.c',
   'gtkwidgetfocus.c',
   'gtkwidgetpaintable.c',
@@ -438,8 +407,11 @@ gtk_public_sources = files([
   'gtkwindowhandle.c',
 ])
 
+gtk_public_sources += gtk_print_sources
+
 gtk_private_type_headers = files([
   'gtkcsstypesprivate.h',
+  'gtkfontfilterprivate.h',
   'gtktexthandleprivate.h',
   'gtkplacessidebarprivate.h',
 ])
@@ -448,17 +420,15 @@ gtk_public_headers = files([
   'gtkaboutdialog.h',
   'gtkaccelgroup.h',
   'gtkaccessible.h',
+  'gtkaccessiblerange.h',
+  'gtkaccessibletext.h',
   'gtkactionable.h',
   'gtkactionbar.h',
   'gtkadjustment.h',
-  'gtkappchooser.h',
-  'gtkappchooserbutton.h',
-  'gtkappchooserdialog.h',
-  'gtkappchooserwidget.h',
+  'gtkalertdialog.h',
   'gtkapplication.h',
   'gtkapplicationwindow.h',
   'gtkaspectframe.h',
-  'gtkassistant.h',
   'gtkatcontext.h',
   'gtkbinlayout.h',
   'gtkbitset.h',
@@ -475,31 +445,15 @@ gtk_public_headers = files([
   'gtkcalendar.h',
   'gtkcenterbox.h',
   'gtkcenterlayout.h',
-  'gtkcellarea.h',
-  'gtkcellareabox.h',
-  'gtkcellareacontext.h',
-  'gtkcelleditable.h',
-  'gtkcelllayout.h',
-  'gtkcellrenderer.h',
-  'gtkcellrendereraccel.h',
-  'gtkcellrenderercombo.h',
-  'gtkcellrendererpixbuf.h',
-  'gtkcellrendererprogress.h',
-  'gtkcellrendererspin.h',
-  'gtkcellrendererspinner.h',
-  'gtkcellrenderertext.h',
-  'gtkcellrenderertoggle.h',
-  'gtkcellview.h',
   'gtkcheckbutton.h',
-  'gtkcolorbutton.h',
-  'gtkcolorchooser.h',
-  'gtkcolorchooserdialog.h',
-  'gtkcolorchooserwidget.h',
+  'gtkcolordialog.h',
+  'gtkcolordialogbutton.h',
   'gtkcolorutils.h',
   'gtkcolumnview.h',
+  'gtkcolumnviewcell.h',
   'gtkcolumnviewcolumn.h',
-  'gtkcombobox.h',
-  'gtkcomboboxtext.h',
+  'gtkcolumnviewrow.h',
+  'gtkcolumnviewsorter.h',
   'gtkconstraintguide.h',
   'gtkconstraintlayout.h',
   'gtkconstraint.h',
@@ -508,7 +462,7 @@ gtk_public_headers = files([
   'gtkcustomlayout.h',
   'gtkcustomsorter.h',
   'gtkdebug.h',
-  'gtkdialog.h',
+  'gtkdialogerror.h',
   'gtkdirectorylist.h',
   'gtkdragicon.h',
   'gtkdragsource.h',
@@ -522,7 +476,6 @@ gtk_public_headers = files([
   'gtkemojichooser.h',
   'gtkentry.h',
   'gtkentrybuffer.h',
-  'gtkentrycompletion.h',
   'gtkenums.h',
   'gtkeventcontroller.h',
   'gtkeventcontrollerfocus.h',
@@ -532,21 +485,17 @@ gtk_public_headers = files([
   'gtkeventcontrollerlegacy.h',
   'gtkexpander.h',
   'gtkexpression.h',
-  'gtkfilechooser.h',
-  'gtkfilechooserdialog.h',
-  'gtkfilechoosernative.h',
-  'gtkfilechooserwidget.h',
+  'gtkfiledialog.h',
   'gtkfilefilter.h',
+  'gtkfilelauncher.h',
   'gtkfilter.h',
   'gtkfilterlistmodel.h',
   'gtkfixed.h',
   'gtkfixedlayout.h',
   'gtkflattenlistmodel.h',
   'gtkflowbox.h',
-  'gtkfontbutton.h',
-  'gtkfontchooser.h',
-  'gtkfontchooserdialog.h',
-  'gtkfontchooserwidget.h',
+  'gtkfontdialog.h',
+  'gtkfontdialogbutton.h',
   'gtkframe.h',
   'gtkgesture.h',
   'gtkgesturedrag.h',
@@ -559,18 +508,17 @@ gtk_public_headers = files([
   'gtkgestureswipe.h',
   'gtkgesturezoom.h',
   'gtkglarea.h',
+  'gtkgraphicsoffload.h',
   'gtkgrid.h',
   'gtkgridlayout.h',
   'gtkgridview.h',
   'gtkheaderbar.h',
   'gtkicontheme.h',
-  'gtkiconview.h',
   'gtkimage.h',
   'gtkimcontext.h',
   'gtkimcontextsimple.h',
   'gtkimmodule.h',
   'gtkimmulticontext.h',
-  'gtkinfobar.h',
   'gtkinscription.h',
   'gtklabel.h',
   'gtklayoutchild.h',
@@ -579,18 +527,16 @@ gtk_public_headers = files([
   'gtklinkbutton.h',
   'gtklistbase.h',
   'gtklistbox.h',
+  'gtklistheader.h',
   'gtklistitem.h',
   'gtklistitemfactory.h',
-  'gtkliststore.h',
   'gtklistview.h',
-  'gtklockbutton.h',
   'gtkmain.h',
   'gtkmaplistmodel.h',
   'gtkmediacontrols.h',
   'gtkmediafile.h',
   'gtkmediastream.h',
   'gtkmenubutton.h',
-  'gtkmessagedialog.h',
   'gtkmountoperation.h',
   'gtkmultifilter.h',
   'gtkmultiselection.h',
@@ -604,32 +550,28 @@ gtk_public_headers = files([
   'gtkoverlay.h',
   'gtkoverlaylayout.h',
   'gtkpadcontroller.h',
-  'gtkpagesetup.h',
   'gtkpaned.h',
-  'gtkpapersize.h',
   'gtkpasswordentry.h',
   'gtkpasswordentrybuffer.h',
   'gtkpicture.h',
   'gtkpopover.h',
   'gtkpopovermenu.h',
   'gtkpopovermenubar.h',
-  'gtkprintcontext.h',
-  'gtkprintoperation.h',
-  'gtkprintoperationpreview.h',
-  'gtkprintsettings.h',
+  'gtkprintdialog.h',
   'gtkprogressbar.h',
   'gtkrange.h',
   'gtkrecentmanager.h',
-  'gtkrender.h',
   'gtkrevealer.h',
   'gtkroot.h',
   'gtkscale.h',
   'gtkscalebutton.h',
   'gtkscrollable.h',
   'gtkscrollbar.h',
+  'gtkscrollinfo.h',
   'gtkscrolledwindow.h',
   'gtksearchbar.h',
   'gtksearchentry.h',
+  'gtksectionmodel.h',
   'gtkselectionfiltermodel.h',
   'gtkselectionmodel.h',
   'gtkseparator.h',
@@ -637,14 +579,8 @@ gtk_public_headers = files([
   'gtkshortcut.h',
   'gtkshortcutaction.h',
   'gtkshortcutcontroller.h',
-  'gtkshortcutlabel.h',
   'gtkshortcutmanager.h',
-  'gtkshortcutsgroup.h',
-  'gtkshortcutssection.h',
-  'gtkshortcutsshortcut.h',
-  'gtkshortcutswindow.h',
   'gtkshortcuttrigger.h',
-  'gtkshow.h',
   'gtksignallistitemfactory.h',
   'gtksingleselection.h',
   'gtksizegroup.h',
@@ -658,11 +594,9 @@ gtk_public_headers = files([
   'gtkstack.h',
   'gtkstacksidebar.h',
   'gtkstackswitcher.h',
-  'gtkstatusbar.h',
   'gtkstringfilter.h',
   'gtkstringlist.h',
   'gtkstringsorter.h',
-  'gtkstylecontext.h',
   'gtkstyleprovider.h',
   'gtkswitch.h',
   'gtksymbolicpaintable.h',
@@ -678,22 +612,13 @@ gtk_public_headers = files([
   'gtktextview.h',
   'gtktogglebutton.h',
   'gtktooltip.h',
-  'gtktreednd.h',
   'gtktreeexpander.h',
   'gtktreelistmodel.h',
   'gtktreelistrowsorter.h',
-  'gtktreemodel.h',
-  'gtktreemodelfilter.h',
-  'gtktreemodelsort.h',
-  'gtktreeselection.h',
-  'gtktreesortable.h',
-  'gtktreestore.h',
-  'gtktreeview.h',
-  'gtktreeviewcolumn.h',
   'gtktypes.h',
+  'gtkurilauncher.h',
   'gtkvideo.h',
   'gtkviewport.h',
-  'gtkvolumebutton.h',
   'gtkwidget.h',
   'gtkwidgetpaintable.h',
   'gtkwindow.h',
@@ -704,102 +629,34 @@ gtk_public_headers = files([
 ])
 
 install_headers(gtk_public_headers, subdir: 'gtk-4.0/gtk/')
+install_headers(gtk_deprecated_headers, subdir: 'gtk-4.0/gtk/deprecated')
+install_headers(gtk_print_headers, subdir: 'gtk-4.0/gtk/print')
 
 gtk_sources = gtk_public_sources + gtk_private_sources
-
-proto_sources = [
-  ['text-input', 'unstable', 'v3', ],
-]
-
-im_wayland_sources = files('gtkimcontextwayland.c')
-
-foreach p: proto_sources
-  proto_name = p.get(0)
-  proto_stability = p.get(1)
-
-  if wayland_enabled
-    if proto_stability == 'stable'
-      output_base = proto_name
-      input = files('@0@.xml'.format(proto_name))
-    else
-      proto_version = p.get(2)
-      output_base = '@0@-@1@-@2@'.format(proto_name, proto_stability, proto_version)
-      input = files(join_paths(wlproto_dir, '@0@/@1@/@2@.xml'.format(proto_stability, proto_name, output_base)))
-    endif
-
-    # wayland_scanner is defined in gdk/wayland/meson.build
-    im_wayland_sources += custom_target('@0@ client header'.format(output_base),
-      input: input,
-      output: '@0@-client-protocol.h'.format(output_base),
-      command: [
-        wayland_scanner,
-        'client-header',
-        '@INPUT@', '@OUTPUT@',
-      ],
-    )
-
-    im_wayland_sources += custom_target('@0@ source'.format(output_base),
-      input: input,
-      output: '@0@-protocol.c'.format(output_base),
-      command: [
-        wayland_scanner,
-        'private-code',
-        '@INPUT@', '@OUTPUT@',
-      ],
-    )
-  endif
-endforeach
 
 if os_unix and tracker3_dep.found()
   gtk_sources += 'gtksearchenginetracker3.c'
 endif
 
+gtk_unix_print_main_header = [
+  'gtkunixprint.h'
+]
+
 if os_unix
-  gtk_unix_print_headers = [
-    'gtkpagesetupunixdialog.h',
-    'gtkprintunixdialog.h',
-    'gtkprinter.h',
-    'gtkprintjob.h',
-    'gtkunixprint-autocleanups.h',
-    'gtkunixprint.h',
-  ]
-  install_headers(gtk_unix_print_headers, subdir: 'gtk-4.0/unix-print/gtk')
-
-  gtk_unix_print_sources = files([
-    'gtkcustompaperunixdialog.c',
-    'gtkpagesetupunixdialog.c',
-    'gtkprintbackend.c',
-    'gtkprinter.c',
-    'gtkprinteroption.c',
-    'gtkprinteroptionset.c',
-    'gtkprinteroptionwidget.c',
-    'gtkprintjob.c',
-    'gtkprintoperation-unix.c',
-    'gtkprintoperation-portal.c',
-    'gtkprintunixdialog.c',
-  ])
-
+  install_headers(gtk_unix_print_main_header, subdir: 'gtk-4.0/unix-print/gtk')
+  install_headers(gtk_unix_print_headers, subdir: 'gtk-4.0/unix-print/gtk/print')
   gtk_sources += gtk_unix_print_sources
 endif
 
 if os_win32
-  gtk_win32_print_headers = []
-  gtk_win32_print_sources = files([
-    'gtkprint-win32.c',
-    'gtkprintoperation-win32.c',
-    'gtkfilechoosernativewin32.c',
-    'gtkwin32.c',
-  ])
-
   gtk_sources += gtk_win32_print_sources
   gtk_sources += [
     'gtkcolorpickerwin32.c',
-    'gtkimcontextime.c'
+    'gtkimcontextime.c',
+    'gtkfilechoosernativewin32.c',
+    'gtkwin32.c',
+    'gtkshowwin32.c',
   ]
-
-  if cc.has_header_symbol('windows.h', 'IPrintDialogCallback')
-    cdata.set('HAVE_IPRINTDIALOGCALLBACK', 1)
-  endif
 endif
 
 if x11_enabled
@@ -807,8 +664,12 @@ if x11_enabled
 endif
 
 if wayland_enabled
-  gtk_sources += ['gtkapplication-wayland.c']
-  gtk_sources += im_wayland_sources
+  xml = wlmod.find_protocol('text-input', state: 'unstable', version: 3)
+  gtk_sources += [
+    wlmod.scan_xml(xml),
+    'gtkimcontextwayland.c',
+    'gtkapplication-wayland.c',
+  ]
 endif
 
 if x11_enabled or wayland_enabled
@@ -824,16 +685,30 @@ if macos_enabled
     'gtksearchenginequartz.c',
     'gtkapplication-quartz.c',
     'gtkapplication-quartz-menu.c',
+    'gtkcolorpickerquartz.c',
     'gtkfilechoosernativequartz.c',
     'gtkimcontextquartz.c',
     'gtkquartz.c',
+    'gtkwindowbuttonsquartz.c',
   ])
 
   gtk_cargs += ['-xobjective-c']  # FIXME? maybe add_languages() instead?
 endif
 
+if android_enabled
+  gtk_sources += files([
+    'gtkapplication-android.c',
+    'gtkfilechoosernativeandroid.c',
+    'gtkimcontextandroid.c',
+  ])
+endif
+
 if not (x11_enabled or win32_enabled)
   gtk_sources += ['gtkmountoperation-stub.c', ]
+endif
+
+if not os_win32
+  gtk_sources += ['gtkopenuriportal.c', ]
 endif
 
 gen_gtk_gresources_xml = find_program('gen-gtk-gresources-xml.py')
@@ -850,35 +725,18 @@ theme_deps = []
 # For git checkouts, but not for tarballs...
 if not fs.exists('theme/Default/Default-light.css')
   # ... build the theme files
-  sassc = find_program('sassc', required: false)
-  if not sassc.found()
-    subproject('sassc')
-    sassc = find_program('sassc', required: true)
-  endif
+  sassc = find_program('sassc', native: true)
+  sassc_opts = [ '-a', '-M', '-t', 'compact' ]
 
-  if sassc.found()
-    sassc_opts = [ '-a', '-M', '-t', 'compact' ]
+  subdir('theme/Default')
 
-    subdir('theme/Default')
-
-    theme_deps += [
-      default_theme_deps,
-    ]
-  endif
+  theme_deps += [
+    default_theme_deps,
+  ]
 endif
 
 
-objcopy_supports_add_symbol = false
-objcopy = find_program('objcopy', required : false)
-if objcopy.found()
-  objcopy_supports_add_symbol = run_command(objcopy, '--help').stdout().contains('--add-symbol')
-endif
-
-ld = find_program('ld', required : false)
-
-if not meson.is_cross_build() and build_machine.cpu_family() == 'x86_64' and build_machine.system() == 'linux' and objcopy.found() and objcopy_supports_add_symbol and ld.found()
-  glib_compile_resources = find_program('glib-compile-resources')
-
+if can_use_objcopy_for_resources
   # Create the resource blob
   gtk_gresource = custom_target('gtk.gresource',
       input : gtk_gresources_xml,
@@ -971,20 +829,27 @@ else
 endif
 
 foreach lang : [
+    'bn',
     'de',
     'da',
     'fr',
     'es',
+    'et',
+    'fi',
+    'hi',
     'hu',
     'it',
+    'ja',
     'ko',
     'lt',
     'ms',
+    'nb',
     'nl',
     'pl',
     'pt',
     'ru',
     'sv',
+    'th',
     'uk',
     'zh'
   ]
@@ -997,7 +862,7 @@ foreach lang : [
 
   gnome.compile_resources(lang,
     resxml,
-    source_dir: 'emoji',
+    source_dir: meson.current_source_dir() / 'emoji',
     gresource_bundle: true,
     install: true,
     install_dir: gtk_datadir / 'gtk-4.0/emoji',
@@ -1018,7 +883,7 @@ gtk_use_wayland_or_x11_c_sources = files([
 ])
 
 gtk_dbus_src = gnome.gdbus_codegen('gtkdbusgenerated',
-  'gtkdbusinterfaces.xml',
+  sources:'gtkdbusinterfaces.xml',
   interface_prefix: 'org.Gtk.',
   namespace: '_Gtk',
 )
@@ -1031,11 +896,10 @@ gtkmarshalers = gnome.genmarshal('gtkmarshalers',
 
 gtkmarshal_h = gtkmarshalers[1]
 
-gtktypebuiltins = gnome.mkenums_simple('gtktypebuiltins',
-  sources: gtk_public_headers + gtk_deprecated_headers,
-  decorator: 'GDK_AVAILABLE_IN_ALL',
-  body_prefix: '#include "config.h"',
-  header_prefix: '#include <gdk/gdk.h>',
+gtktypebuiltins = gnome.mkenums('gtktypebuiltins',
+  sources: gtk_public_headers + gtk_deprecated_headers + gtk_print_headers,
+  c_template: 'gtktypebuiltins.c.template',
+  h_template: 'gtktypebuiltins.h.template',
   install_dir: gtk_includedir / 'gtk-4.0/gtk',
   install_header: true,
 )
@@ -1068,6 +932,26 @@ typefuncs = custom_target('gtktypefuncs.inc',
   install: false,
 )
 
+if os_win32
+  xdp_dbus_generated = []
+else
+  xdp_dbus_generated = gnome.gdbus_codegen('xdp-dbus',
+    sources : 'org.freedesktop.portal.OpenURI.xml',
+    interface_prefix : 'org.freedesktop.portal.',
+    namespace : 'GtkXdp',
+  )
+endif
+
+gtkconfig_cdata = configuration_data()
+gtkconfig_cdata.set('GTK_ACCESSIBILITY_ATSPI', gtk_a11y_backends.contains('atspi'))
+
+gtkconfig = configure_file(
+  input: 'gtkconfig.h.meson',
+  output: 'gtkconfig.h',
+  configuration: gtkconfig_cdata,
+  install_dir: gtk_includedir / 'gtk-4.0/gtk',
+)
+
 gtkversion_cdata = configuration_data()
 gtkversion_cdata.set('GTK_MAJOR_VERSION', gtk_major_version)
 gtkversion_cdata.set('GTK_MINOR_VERSION', gtk_minor_version)
@@ -1078,7 +962,9 @@ gtkversion_cdata.set('GTK_VERSION', gtk_version)
 gtkversion_cdata.set('GTK_API_VERSION', gtk_api_version)
 
 if host_machine.system() == 'windows'
-  gtkversion_cdata.set('EXE_MANIFEST_ARCHITECTURE', '*')
+  v = gtk_binary_version.split('.')
+  gtk_manifest_version = '.'.join(v.get(0, '0'), v.get(1, '0'), v.get(2, '0'), v.get(3, '0'))
+  gtkversion_cdata.set('GTK_MANIFEST_VERSION', gtk_manifest_version)
 endif
 
 gtkversion = configure_file(input: 'gtkversion.h.in',
@@ -1092,6 +978,7 @@ gtk_gen_headers = [
   gtkmarshal_h,
   gtktypebuiltins_h,
   gtkprivatetypebuiltins_h,
+  gtkconfig,
   gtkversion,
 ]
 
@@ -1117,6 +1004,7 @@ gtk_deps = [
   platform_gio_dep,
   pangocairo_dep,
   harfbuzz_dep,
+  hb_subset_dep,
   fribidi_dep,
   cairogobj_dep,
   fontconfig_dep,
@@ -1124,6 +1012,8 @@ gtk_deps = [
   epoxy_dep,
   libm,
   graphene_dep,
+  accesskit_dep,
+  profile_conf_h,
 ]
 
 if x11_enabled
@@ -1161,8 +1051,8 @@ if win32_enabled
     configuration: gtkversion_cdata,
   )
 
-  win32_manifest = configure_file(input: 'libgtk4.manifest.in',
-    output: 'libgtk4.manifest',
+  win32_manifest = configure_file(input: 'libgtk.manifest.in',
+    output: 'libgtk.manifest',
     configuration: gtkversion_cdata,
   )
 
@@ -1182,7 +1072,6 @@ endif
 if macos_enabled
   gtk_macos_frameworks = [
     'AppKit',
-    'Foundation',
   ]
   gtk_deps += [dependency('appleframeworks', modules: gtk_macos_frameworks)]
 endif
@@ -1202,8 +1091,10 @@ gtk_settings_schemas = [
   'org.gtk.gtk4.Settings.ColorChooser.gschema.xml',
   'org.gtk.gtk4.Settings.EmojiChooser.gschema.xml',
   'org.gtk.gtk4.Settings.Debug.gschema.xml',
+  'org.gtk.gtk4.Inspector.gschema.xml',
 ]
-install_data(gtk_settings_schemas, install_dir: gtk_schemasdir)
+
+install_data(gtk_settings_schemas, install_dir: gtk_schemasdir, install_tag: 'runtime')
 gnome.compile_schemas(depend_files: files(gtk_settings_schemas), build_by_default: true)
 gtk_schema_build_dir = meson.current_build_dir()
 
@@ -1227,7 +1118,7 @@ darwin_versions = [
 
 # Library
 libgtk_static = static_library('gtk',
-  sources: [typefuncs, gtk_sources, gtkmarshal_h, gtkprivatetypebuiltins_h],
+  sources: [typefuncs, gtk_sources, gtkmarshal_h, gtkprivatetypebuiltins_h, xdp_dbus_generated],
   c_args: gtk_cargs + common_cflags,
   include_directories: [confinc, gdkinc, gskinc, gtkinc],
   dependencies: gtk_deps + [libgtk_css_dep, libgdk_dep, libgsk_dep],
@@ -1243,15 +1134,13 @@ libgtk = shared_library('gtk-4',
   soversion: gtk_soversion,
   version: gtk_library_version,
   darwin_versions: darwin_versions,
+  gnu_symbol_visibility: 'hidden',
   install: true,
 )
 
-gtk_dep_sources = [gtkversion, gtktypebuiltins_h]
+gtk_dep_sources = [gtkconfig, gtkversion, gtktypebuiltins_h]
 
 # Introspection
-gir = find_program('g-ir-scanner', required : get_option('introspection'))
-build_gir = gir.found() and (not meson.is_cross_build() or get_option('introspection').enabled())
-
 if build_gir
   gir_args = [
     '-DGTK_COMPILATION',
@@ -1261,7 +1150,7 @@ if build_gir
   gdk_gir_inc = [ 'cairo-1.0', 'Gio-2.0', 'GdkPixbuf-2.0', 'Pango-1.0', 'PangoCairo-1.0' ]
 
   gdk_gir = gnome.generate_gir(libgtk,
-    sources: gdk_public_headers + gdk_public_sources + [ gdkenum_h ],
+    sources: gdk_public_headers + gdk_deprecated_headers + gdk_public_sources + gdk_deprecated_sources + [ gdkenum_h ],
     namespace: 'Gdk',
     nsversion: gtk_api_version,
     identifier_prefix: 'Gdk',
@@ -1272,7 +1161,7 @@ if build_gir
     install: true,
     dependencies: libgdk_dep,
     extra_args: gir_args,
-    fatal_warnings: get_option('werror'),
+    fatal_warnings: false,
   )
   gtk_dep_sources += gdk_gir
 
@@ -1330,6 +1219,24 @@ if build_gir
     gtk_dep_sources += gdk_win32_gir
   endif
 
+  if macos_enabled
+    gdk_macos_gir = gnome.generate_gir(libgtk,
+      sources: gdk_macos_public_headers + gdk_macos_public_sources,
+      namespace: 'GdkMacos',
+      nsversion: gtk_api_version,
+      identifier_prefix: 'Gdk',
+      symbol_prefix: 'gdk',
+      export_packages: 'gtk4-macos',
+      includes: [ gdk_gir[0], ],
+      install: true,
+      dependencies: libgdk_dep,
+      header: 'gdk/macos/gdkmacos.h',
+      extra_args: gir_args,
+      fatal_warnings: get_option('werror'),
+    )
+    gtk_dep_sources += gdk_macos_gir
+  endif
+
   gsk_gir_inc = [ gdk_gir[0], 'Graphene-1.0' ]
 
   gsk_gir = gnome.generate_gir(libgtk,
@@ -1344,23 +1251,25 @@ if build_gir
     install: true,
     dependencies: libgsk_dep,
     extra_args: gir_args,
-    fatal_warnings: get_option('werror'),
+    fatal_warnings: false,
   )
   gtk_dep_sources += gsk_gir
 
   gtk_introspection_sources = [
     gtk_public_headers,
     gtk_public_sources,
+    gtk_print_headers,
     gtk_css_public_headers,
     gtk_css_public_sources,
     gtk_deprecated_headers,
     gtk_deprecated_sources,
     gtktypebuiltins_h,
     gtkversion,
+    gtkconfig,
   ]
 
   if os_unix
-    gtk_introspection_sources += [ gtk_unix_print_headers, gtk_unix_print_sources ]
+    gtk_introspection_sources += [ gtk_unix_print_headers + gtk_unix_print_main_header, gtk_unix_print_sources ]
   endif
 
   if os_win32
@@ -1379,7 +1288,7 @@ if build_gir
     install: true,
     dependencies: [gtk_deps, libgsk_dep],
     extra_args: gir_args,
-    fatal_warnings: get_option('werror'),
+    fatal_warnings: false,
   )
   gtk_dep_sources += gtk_gir
 endif

@@ -77,7 +77,7 @@ on_application_activate (GApplication *gapplication,
 
   widget = gtk_window_new ();
   gtk_box_append (GTK_BOX (widget), box);
-  gtk_widget_show (widget);
+  gtk_window_present (GTK_WINDOW (widget))
   gtk_application_add_window (GTK_APPLICATION (application), GTK_WINDOW (widget));
 }
 
@@ -86,7 +86,7 @@ main (int   argc,
       char *argv[])
 {
   GtkApplication *application = gtk_application_new ("org.gtk.test.modelbutton",
-                                                     G_APPLICATION_FLAGS_NONE);
+                                                     G_APPLICATION_DEFAULT_FLAGS);
   int result;
 
   g_signal_connect (application, "activate",

@@ -29,48 +29,90 @@
 
 #include <string.h>
 
+#include <glib/gi18n-lib.h>
+
+#include "gtkaccessibletextprivate.h"
 #include "gtkadjustmentprivate.h"
 #include "gtkcsscolorvalueprivate.h"
+#include "gtkcssenumvalueprivate.h"
+#include "gtkcsslineheightvalueprivate.h"
 #include "gtkdebug.h"
 #include "gtkdragsourceprivate.h"
 #include "gtkdropcontrollermotion.h"
-#include <glib/gi18n-lib.h>
+#include "gtkemojichooser.h"
+#include "gtkimmulticontext.h"
+#include "gtkjoinedmenuprivate.h"
+#include "gtkmagnifierprivate.h"
 #include "gtkmain.h"
 #include "gtkmarshalers.h"
+#include "gtknative.h"
+#include "gtkpangoprivate.h"
 #include "gtkrenderbackgroundprivate.h"
+#include "gtkrenderborderprivate.h"
+#include "gtkscrollable.h"
 #include "gtksettings.h"
+#include "gtksnapshot.h"
 #include "gtktextiterprivate.h"
-#include "gtkimmulticontext.h"
+#include "gtktexthandleprivate.h"
+#include "gtktextviewchildprivate.h"
+#include "gtkpopover.h"
 #include "gtkprivate.h"
-#include "gtktextutil.h"
+#include "gtktextbufferprivate.h"
+#include "gtktextutilprivate.h"
+#include "gtktypebuiltins.h"
 #include "gtkwidgetprivate.h"
 #include "gtkwindow.h"
-#include "gtkscrollable.h"
-#include "gtktypebuiltins.h"
-#include "gtktextviewchildprivate.h"
-#include "gtktexthandleprivate.h"
-#include "gtkstylecontextprivate.h"
-#include "gtkpopover.h"
-#include "gtkmagnifierprivate.h"
-#include "gtkemojichooser.h"
-#include "gtkpango.h"
-#include "gtknative.h"
-#include "gtkwidgetprivate.h"
-#include "gtkjoinedmenuprivate.h"
-#include "gtkcsslineheightvalueprivate.h"
-#include "gtkcssenumvalueprivate.h"
-
 
 /**
  * GtkTextView:
  *
- * A widget that displays the contents of a [class@Gtk.TextBuffer].
+ * Displays the contents of a [class@Gtk.TextBuffer].
  *
- * ![An example GtkTextview](multiline-text.png)
+ * <picture>
+ *   <source srcset="multiline-text-dark.png" media="(prefers-color-scheme: dark)">
+ *   <img alt="An example GtkTextView" src="multiline-text.png">
+ * </picture>
  *
  * You may wish to begin by reading the [conceptual overview](section-text-widget.html),
  * which gives an overview of all the objects and data types related to the
  * text widget and how they work together.
+ *
+ * ## Shortcuts and Gestures
+ *
+ * `GtkTextView` supports the following keyboard shortcuts:
+ *
+ * - <kbd>Shift</kbd>+<kbd>F10</kbd> or <kbd>Menu</kbd> opens the context menu.
+ * - <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes the last modification.
+ * - <kbd>Ctrl</kbd>+<kbd>Y</kbd> or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd>
+ *   redoes the last undone modification.
+ *
+ * Additionally, the following signals have default keybindings:
+ *
+ * - [signal@Gtk.TextView::backspace]
+ * - [signal@Gtk.TextView::copy-clipboard]
+ * - [signal@Gtk.TextView::cut-clipboard]
+ * - [signal@Gtk.TextView::delete-from-cursor]
+ * - [signal@Gtk.TextView::insert-emoji]
+ * - [signal@Gtk.TextView::move-cursor]
+ * - [signal@Gtk.TextView::paste-clipboard]
+ * - [signal@Gtk.TextView::select-all]
+ * - [signal@Gtk.TextView::toggle-cursor-visible]
+ * - [signal@Gtk.TextView::toggle-overwrite]
+ *
+ * ## Actions
+ *
+ * `GtkTextView` defines a set of built-in actions:
+ *
+ * - `clipboard.copy` copies the contents to the clipboard.
+ * - `clipboard.cut` copies the contents to the clipboard and deletes it from
+ *   the widget.
+ * - `clipboard.paste` inserts the contents of the clipboard into the widget.
+ * - `menu.popup` opens the context menu.
+ * - `misc.insert-emoji` opens the Emoji chooser.
+ * - `selection.delete` deletes the current selection.
+ * - `selection.select-all` selects all of the widgets content.
+ * - `text.redo` redoes the last change to the contents.
+ * - `text.undo` undoes the last change to the contents.
  *
  * ## CSS nodes
  *
@@ -97,7 +139,7 @@
  *
  * ## Accessibility
  *
- * `GtkTextView` uses the %GTK_ACCESSIBLE_ROLE_TEXT_BOX role.
+ * `GtkTextView` uses the [enum@Gtk.AccessibleRole.text_box] role.
  */
 
 /* How scrolling, validation, exposes, etc. work.
@@ -194,14 +236,13 @@ struct _GtkTextViewPrivate
   GtkAdjustment *vadjustment;
 
   /* X offset between widget coordinates and buffer coordinates
-   * taking left_padding in account
    */
-  int xoffset;
+  double xoffset;
 
   /* Y offset between widget coordinates and buffer coordinates
-   * taking top_padding and top_margin in account
+   * taking top_margin in account
    */
-  int yoffset;
+  double yoffset;
 
   /* Width and height of the buffer */
   int width;
@@ -262,10 +303,6 @@ struct _GtkTextViewPrivate
   int right_margin;
   int top_margin;
   int bottom_margin;
-  int left_padding;
-  int right_padding;
-  int top_padding;
-  int bottom_padding;
 
   int indent;
 
@@ -301,6 +338,8 @@ struct _GtkTextViewPrivate
   guint vscroll_policy : 1;
   guint cursor_handle_dragged : 1;
   guint selection_handle_dragged : 1;
+
+  guint selection_style_changed : 1;
 };
 
 struct _GtkTextPendingScroll
@@ -408,10 +447,15 @@ static void gtk_text_view_state_flags_changed  (GtkWidget        *widget,
 					        GtkStateFlags     previous_state);
 
 static void gtk_text_view_click_gesture_pressed (GtkGestureClick *gesture,
-                                                      int                   n_press,
-                                                      double                x,
-                                                      double                y,
-                                                      GtkTextView          *text_view);
+                                                 int                   n_press,
+                                                 double                x,
+                                                 double                y,
+                                                 GtkTextView          *text_view);
+static void gtk_text_view_click_gesture_released (GtkGestureClick *gesture,
+                                                  int                   n_press,
+                                                  double                x,
+                                                  double                y,
+                                                  GtkTextView          *text_view);
 static void gtk_text_view_drag_gesture_update        (GtkGestureDrag *gesture,
                                                       double          offset_x,
                                                       double          offset_y,
@@ -518,7 +562,8 @@ static void     gtk_text_view_commit_handler               (GtkIMContext  *conte
 							    const char    *str,
 							    GtkTextView   *text_view);
 static void     gtk_text_view_commit_text                  (GtkTextView   *text_view,
-                                                            const char    *text);
+                                                            const char    *text,
+                                                            guint32        timestamp);
 static void     gtk_text_view_preedit_start_handler        (GtkIMContext  *context,
                                                             GtkTextView   *text_view);
 static void     gtk_text_view_preedit_changed_handler      (GtkIMContext  *context,
@@ -538,6 +583,15 @@ static void gtk_text_view_paste_done_handler     (GtkTextBuffer     *buffer,
                                                   GdkClipboard      *clipboard,
                                                   gpointer           data);
 static void gtk_text_view_buffer_changed_handler (GtkTextBuffer     *buffer,
+                                                  gpointer           data);
+static void gtk_text_view_insert_text_handler    (GtkTextBuffer     *buffer,
+                                                  GtkTextIter       *iter,
+                                                  char              *text,
+                                                  int                len,
+                                                  gpointer           data);
+static void gtk_text_view_delete_range_handler   (GtkTextBuffer     *buffer,
+                                                  GtkTextIter       *start,
+                                                  GtkTextIter       *end,
                                                   gpointer           data);
 static void gtk_text_view_buffer_notify_redo     (GtkTextBuffer     *buffer,
                                                   GParamSpec        *pspec,
@@ -637,6 +691,9 @@ static void gtk_text_view_real_redo (GtkWidget   *widget,
                                      const char *action_name,
                                      GVariant    *parameter);
 
+static double quantize_value (GtkAdjustment *adjustment,
+                              GtkWidget     *widget);
+
 
 /* FIXME probably need the focus methods. */
 
@@ -672,9 +729,13 @@ static int            text_window_get_height      (GtkTextWindow     *win);
 
 static guint signals[LAST_SIGNAL] = { 0 };
 
+static void     gtk_text_view_accessible_text_init (GtkAccessibleTextInterface *iface);
+
 G_DEFINE_TYPE_WITH_CODE (GtkTextView, gtk_text_view, GTK_TYPE_WIDGET,
                          G_ADD_PRIVATE (GtkTextView)
-                         G_IMPLEMENT_INTERFACE (GTK_TYPE_SCROLLABLE, NULL))
+                         G_IMPLEMENT_INTERFACE (GTK_TYPE_SCROLLABLE, NULL)
+                         G_IMPLEMENT_INTERFACE (GTK_TYPE_ACCESSIBLE_TEXT,
+                                                gtk_text_view_accessible_text_init))
 
 static GtkTextBuffer*
 get_buffer (GtkTextView *text_view)
@@ -810,6 +871,30 @@ add_move_binding (GtkWidgetClass *widget_class,
 }
 
 static void
+gtk_text_view_notify (GObject    *object,
+                      GParamSpec *pspec)
+{
+  if (pspec->name == I_("has-focus"))
+    gtk_text_view_check_cursor_blink (GTK_TEXT_VIEW (object));
+
+  if (G_OBJECT_CLASS (gtk_text_view_parent_class)->notify)
+    G_OBJECT_CLASS (gtk_text_view_parent_class)->notify (object, pspec);
+}
+
+static void
+selection_style_changed_cb (GtkCssNode        *node,
+                            GtkCssStyleChange *change,
+                            GtkTextView       *self)
+{
+  if (gtk_css_style_change_affects (change, GTK_CSS_AFFECTS_REDRAW))
+    {
+      GtkTextViewPrivate *priv = self->priv;
+      priv->selection_style_changed = TRUE;
+      gtk_widget_queue_draw (GTK_WIDGET (self));
+    }
+}
+
+static void
 gtk_text_view_class_init (GtkTextViewClass *klass)
 {
   GObjectClass *gobject_class = G_OBJECT_CLASS (klass);
@@ -821,6 +906,7 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
   gobject_class->get_property = gtk_text_view_get_property;
   gobject_class->finalize = gtk_text_view_finalize;
   gobject_class->dispose = gtk_text_view_dispose;
+  gobject_class->notify = gtk_text_view_notify;
 
   widget_class->realize = gtk_text_view_realize;
   widget_class->unrealize = gtk_text_view_unrealize;
@@ -851,7 +937,7 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
    */
 
   /**
-   * GtkTextview:pixels-above-lines: (attributes org.gtk.Property.get=gtk_text_view_get_pixels_above_lines org.gtk.Property.set=gtk_text_view_set_pixels_above_lines)
+   * GtkTextView:pixels-above-lines:
    *
    * Pixels of blank space above paragraphs.
    */
@@ -862,7 +948,7 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
                                                      GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY));
 
   /**
-   * GtkTextview:pixels-below-lines: (attributes org.gtk.Property.get=gtk_text_view_get_pixels_below_lines org.gtk.Property.set=gtk_text_view_set_pixels_below_lines)
+   * GtkTextView:pixels-below-lines:
    *
    * Pixels of blank space below paragraphs.
    */
@@ -873,7 +959,7 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
                                                      GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY));
 
   /**
-   * GtkTextview:pixels-inside-wrap: (attributes org.gtk.Property.get=gtk_text_view_get_pixels_inside_wrap org.gtk.Property.set=gtk_text_view_set_pixels_inside_wrap)
+   * GtkTextView:pixels-inside-wrap:
    *
    * Pixels of blank space between wrapped lines in a paragraph.
    */
@@ -884,7 +970,7 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
                                                      GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY));
 
   /**
-   * GtkTextview:editable: (attributes org.gtk.Property.get=gtk_text_view_get_editable org.gtk.Property.set=gtk_text_view_set_editable)
+   * GtkTextView:editable:
    *
    * Whether the text can be modified by the user.
    */
@@ -895,7 +981,7 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
                                                          GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY));
 
   /**
-   * GtkTextview:wrap-mode: (attributes org.gtk.Property.get=gtk_text_view_get_wrap_mode org.gtk.Property.set=gtk_text_view_set_wrap_mode)
+   * GtkTextView:wrap-mode:
    *
    * Whether to wrap lines never, at word boundaries, or at character boundaries.
    */
@@ -907,7 +993,7 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
                                                       GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY));
 
   /**
-   * GtkTextview:justification: (attributes org.gtk.Property.get=gtk_text_view_get_justification org.gtk.Property.set=gtk_text_view_set_justification)
+   * GtkTextView:justification:
    *
    * Left, right, or center justification.
    */
@@ -919,7 +1005,7 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
                                                       GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY));
 
   /**
-   * GtkTextView:left-margin: (attributes org.gtk.Property.get=gtk_text_view_get_left_margin org.gtk.Property.set=gtk_text_view_set_left_margin)
+   * GtkTextView:left-margin:
    *
    * The default left margin for text in the text view.
    *
@@ -936,7 +1022,7 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
                                                      GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY));
 
   /**
-   * GtkTextView:right-margin: (attributes org.gtk.Property.get=gtk_text_view_get_right_margin org.gtk.Property.set=gtk_text_view_set_right_margin)
+   * GtkTextView:right-margin:
    *
    * The default right margin for text in the text view.
    *
@@ -953,7 +1039,7 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
                                                      GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY));
 
   /**
-   * GtkTextView:top-margin: (attributes org.gtk.Property.get=gtk_text_view_get_top_margin org.gtk.Property.set=gtk_text_view_set_top_margin)
+   * GtkTextView:top-margin:
    *
    * The top margin for text in the text view.
    *
@@ -970,7 +1056,7 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
                                                      GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY));
 
   /**
-   * GtkTextView:bottom-margin: (attributes org.gtk.Property.get=gtk_text_view_get_bottom_margin org.gtk.Property.set=gtk_text_view_set_bottom_margin)
+   * GtkTextView:bottom-margin:
    *
    * The bottom margin for text in the text view.
    *
@@ -987,9 +1073,14 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
                                                      GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY));
 
   /**
-   * GtkTextView:indent: (attributes org.gtk.Property.get=gtk_text_view_get_indent org.gtk.Property.set=gtk_text_view_set_indent)
+   * GtkTextView:indent:
    *
    * Amount to indent the paragraph, in pixels.
+   *
+   * A negative value of indent will produce a hanging indentation.
+   * That is, the first line will have the full width, and subsequent
+   * lines will be indented by the absolute value of indent.
+   *
    */
   g_object_class_install_property (gobject_class,
                                    PROP_INDENT,
@@ -998,7 +1089,7 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
                                                      GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY));
 
   /**
-   * GtkTextview:tabs: (attributes org.gtk.Property.get=gtk_text_view_get_tabs org.gtk.Property.set=gtk_text_view_set_tabs)
+   * GtkTextView:tabs:
    *
    * Custom tabs for this text.
    */
@@ -1009,7 +1100,7 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
 						       GTK_PARAM_READWRITE));
 
   /**
-   * GtkTextView:cursor-visible: (attributes org.gtk.Property.get=gtk_text_view_get_cursor_visible org.gtk.Property.set=gtk_text_view_set_cursor_visible)
+   * GtkTextView:cursor-visible:
    *
    * If the insertion cursor is shown.
    */
@@ -1020,7 +1111,7 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
                                                          GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY));
 
   /**
-   * GtkTextView:buffer: (attributes org.gtk.Property.get=gtk_text_view_get_buffer org.gtk.Property.set=gtk_text_view_set_buffer)
+   * GtkTextView:buffer:
    *
    * The buffer which is displayed.
    */
@@ -1031,7 +1122,7 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
 							GTK_PARAM_READWRITE));
 
   /**
-   * GtkTextView:overwrite: (attributes org.gtk.Property.get=gtk_text_view_get_overwrite org.gtk.Property.set=gtk_text_view_set_overwrite)
+   * GtkTextView:overwrite:
    *
    * Whether entered text overwrites existing contents.
    */
@@ -1042,7 +1133,7 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
                                                          GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY));
 
   /**
-   * GtkTextView:accepts-tab: (attributes org.gtk.Property.get=gtk_text_view_get_accepts_tab org.gtk.Property.set=gtk_text_view_set_accepts_tab)
+   * GtkTextView:accepts-tab:
    *
    * Whether Tab will result in a tab character being entered.
    */
@@ -1069,7 +1160,7 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
                                                          GTK_PARAM_READWRITE));
 
   /**
-   * GtkTextView:input-purpose: (attributes org.gtk.Property.get=gtk_text_view_get_input_purpose org.gtk.Property.set=gtk_text_view_set_input_purpose)
+   * GtkTextView:input-purpose:
    *
    * The purpose of this text field.
    *
@@ -1085,7 +1176,7 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
 
 
   /**
-   * GtkTextView:input-hints: (attributes org.gtk.Property.get=gtk_text_view_get_input_hints org.gtk.Property.set=gtk_text_view_set_input_hints)
+   * GtkTextView:input-hints:
    *
    * Additional hints (beyond [property@Gtk.TextView:input-purpose])
    * that allow input methods to fine-tune their behaviour.
@@ -1099,7 +1190,7 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
 
 
   /**
-   * GtkTextView:monospace: (attributes org.gtk.Property.get=gtk_text_view_get_monospace org.gtk.Property.set=gtk_text_view_set_monospace)
+   * GtkTextView:monospace:
    *
    * Whether text should be displayed in a monospace font.
    *
@@ -1113,7 +1204,7 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
                                                          GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY));
 
   /**
-   * GtkTextView:extra-menu: (attributes org.gtk.Property.get=gtk_text_view_get_extra_menu org.gtk.Property.set=gtk_text_view_set_extra_menu)
+   * GtkTextView:extra-menu:
    *
    * A menu model whose contents will be appended to the context menu.
    */
@@ -1158,10 +1249,10 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
    *
    * - <kbd>←</kbd>, <kbd>→</kbd>, <kbd>↑</kbd>, <kbd>↓</kbd>
    *   move by individual characters/lines
-   * - <kbd>Ctrl</kbd>-<kbd>→</kbd>, etc. move by words/paragraphs
-   * - <kbd>Home</kbd>, <kbd>End</kbd> move to the ends of the buffer
-   * - <kbd>PgUp</kbd>, <kbd>PgDn</kbd> move vertically by pages
-   * - <kbd>Ctrl</kbd>-<kbd>PgUp</kbd>, <kbd>Ctrl</kbd>-<kbd>PgDn</kbd>
+   * - <kbd>Ctrl</kbd>+<kbd>←</kbd>, etc. move by words/paragraphs
+   * - <kbd>Home</kbd> and <kbd>End</kbd> move to the ends of the buffer
+   * - <kbd>PgUp</kbd> and <kbd>PgDn</kbd> move vertically by pages
+   * - <kbd>Ctrl</kbd>+<kbd>PgUp</kbd> and <kbd>Ctrl</kbd>+<kbd>PgDn</kbd>
    *   move horizontally by pages
    */
   signals[MOVE_CURSOR] =
@@ -1267,8 +1358,8 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
    * of characters.
    *
    * The default bindings for this signal are <kbd>Delete</kbd> for
-   * deleting a character, <kbd>Ctrl</kbd>-<kbd>Delete</kbd> for
-   * deleting a word and <kbd>Ctrl</kbd>-<kbd>Backspace</kbd> for
+   * deleting a character, <kbd>Ctrl</kbd>+<kbd>Delete</kbd> for
+   * deleting a word and <kbd>Ctrl</kbd>+<kbd>Backspace</kbd> for
    * deleting a word backwards.
    */
   signals[DELETE_FROM_CURSOR] =
@@ -1294,7 +1385,7 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
    * The ::backspace signal is a [keybinding signal](class.SignalAction.html).
    *
    * The default bindings for this signal are
-   * <kbd>Backspace</kbd> and <kbd>Shift</kbd>-<kbd>Backspace</kbd>.
+   * <kbd>Backspace</kbd> and <kbd>Shift</kbd>+<kbd>Backspace</kbd>.
    */
   signals[BACKSPACE] =
     g_signal_new (I_("backspace"),
@@ -1314,8 +1405,8 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
    * The ::cut-clipboard signal is a [keybinding signal](class.SignalAction.html).
    *
    * The default bindings for this signal are
-   * <kbd>Ctrl</kbd>-<kbd>x</kbd> and
-   * <kbd>Shift</kbd>-<kbd>Delete</kbd>.
+   * <kbd>Ctrl</kbd>+<kbd>x</kbd> and
+   * <kbd>Shift</kbd>+<kbd>Delete</kbd>.
    */
   signals[CUT_CLIPBOARD] =
     g_signal_new (I_("cut-clipboard"),
@@ -1335,8 +1426,8 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
    * The ::copy-clipboard signal is a [keybinding signal](class.SignalAction.html).
    *
    * The default bindings for this signal are
-   * <kbd>Ctrl</kbd>-<kbd>c</kbd> and
-   * <kbd>Ctrl</kbd>-<kbd>Insert</kbd>.
+   * <kbd>Ctrl</kbd>+<kbd>c</kbd> and
+   * <kbd>Ctrl</kbd>+<kbd>Insert</kbd>.
    */
   signals[COPY_CLIPBOARD] =
     g_signal_new (I_("copy-clipboard"),
@@ -1357,8 +1448,8 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
    * The ::paste-clipboard signal is a [keybinding signal](class.SignalAction.html).
    *
    * The default bindings for this signal are
-   * <kbd>Ctrl</kbd>-<kbd>v</kbd> and
-   * <kbd>Shift</kbd>-<kbd>Insert</kbd>.
+   * <kbd>Ctrl</kbd>+<kbd>v</kbd> and
+   * <kbd>Shift</kbd>+<kbd>Insert</kbd>.
    */
   signals[PASTE_CLIPBOARD] =
     g_signal_new (I_("paste-clipboard"),
@@ -1398,10 +1489,10 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
    * The ::select-all signal is a [keybinding signal](class.SignalAction.html).
    *
    * The default bindings for this signal are
-   * <kbd>Ctrl</kbd>-<kbd>a</kbd> and
-   * <kbd>Ctrl</kbd>-<kbd>/</kbd> for selecting and
-   * <kbd>Shift</kbd>-<kbd>Ctrl</kbd>-<kbd>a</kbd> and
-   * <kbd>Ctrl</kbd>-<kbd>\</kbd> for unselecting.
+   * <kbd>Ctrl</kbd>+<kbd>a</kbd> and
+   * <kbd>Ctrl</kbd>+<kbd>/</kbd> for selecting and
+   * <kbd>Shift</kbd>+<kbd>Ctrl</kbd>+<kbd>a</kbd> and
+   * <kbd>Ctrl</kbd>+<kbd>\</kbd> for unselecting.
    */
   signals[SELECT_ALL] =
     g_signal_new_class_handler (I_("select-all"),
@@ -1494,8 +1585,8 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
    * The ::insert-emoji signal is a [keybinding signal](class.SignalAction.html).
    *
    * The default bindings for this signal are
-   * <kbd>Ctrl</kbd>-<kbd>.</kbd> and
-   * <kbd>Ctrl</kbd>-<kbd>;</kbd>
+   * <kbd>Ctrl</kbd>+<kbd>.</kbd> and
+   * <kbd>Ctrl</kbd>+<kbd>;</kbd>
    */
   signals[INSERT_EMOJI] =
     g_signal_new (I_("insert-emoji"),
@@ -1689,7 +1780,51 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
   add_move_binding (widget_class, GDK_KEY_KP_Page_Down, GDK_CONTROL_MASK,
                     GTK_MOVEMENT_HORIZONTAL_PAGES, 1);
 
+#ifdef __APPLE__
+  add_move_binding (widget_class, GDK_KEY_Right, GDK_ALT_MASK,
+                    GTK_MOVEMENT_WORDS, 1);
+
+  add_move_binding (widget_class, GDK_KEY_Left, GDK_ALT_MASK,
+                    GTK_MOVEMENT_WORDS, -1);
+
+  add_move_binding (widget_class, GDK_KEY_KP_Right, GDK_ALT_MASK,
+                    GTK_MOVEMENT_WORDS, 1);
+
+  add_move_binding (widget_class, GDK_KEY_KP_Left, GDK_ALT_MASK,
+                    GTK_MOVEMENT_WORDS, -1);
+
+  add_move_binding (widget_class, GDK_KEY_Right, GDK_META_MASK,
+                    GTK_MOVEMENT_DISPLAY_LINE_ENDS, 1);
+
+  add_move_binding (widget_class, GDK_KEY_Left, GDK_META_MASK,
+                    GTK_MOVEMENT_DISPLAY_LINE_ENDS, -1);
+
+  add_move_binding (widget_class, GDK_KEY_KP_Right, GDK_META_MASK,
+                    GTK_MOVEMENT_DISPLAY_LINE_ENDS, 1);
+
+  add_move_binding (widget_class, GDK_KEY_KP_Left, GDK_META_MASK,
+                    GTK_MOVEMENT_DISPLAY_LINE_ENDS, -1);
+
+  add_move_binding (widget_class, GDK_KEY_Up, GDK_META_MASK,
+                    GTK_MOVEMENT_BUFFER_ENDS, -1);
+
+  add_move_binding (widget_class, GDK_KEY_Down, GDK_META_MASK,
+                    GTK_MOVEMENT_BUFFER_ENDS, 1);
+
+  add_move_binding (widget_class, GDK_KEY_KP_Up, GDK_META_MASK,
+                    GTK_MOVEMENT_BUFFER_ENDS, -1);
+
+  add_move_binding (widget_class, GDK_KEY_KP_Down, GDK_META_MASK,
+                    GTK_MOVEMENT_BUFFER_ENDS, 1);
+#endif
+
   /* Select all */
+#ifdef __APPLE__
+  gtk_widget_class_add_binding_signal (widget_class,
+                                       GDK_KEY_a, GDK_META_MASK,
+                                       "select-all",
+                                       "(b)", TRUE);
+#else
   gtk_widget_class_add_binding_signal (widget_class,
                                        GDK_KEY_a, GDK_CONTROL_MASK,
                                        "select-all",
@@ -1699,8 +1834,15 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
                                        GDK_KEY_slash, GDK_CONTROL_MASK,
                                        "select-all",
                                        "(b)", TRUE);
+#endif
 
   /* Unselect all */
+#ifdef __APPLE__
+  gtk_widget_class_add_binding_signal (widget_class,
+                                       GDK_KEY_a, GDK_SHIFT_MASK | GDK_META_MASK,
+                                       "select-all",
+                                       "(b)", FALSE);
+#else
   gtk_widget_class_add_binding_signal (widget_class,
                                        GDK_KEY_backslash, GDK_CONTROL_MASK,
                                        "select-all",
@@ -1710,6 +1852,7 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
                                        GDK_KEY_a, GDK_SHIFT_MASK | GDK_CONTROL_MASK,
                                        "select-all",
                                        "(b)", FALSE);
+#endif
 
   /* Deleting text */
   gtk_widget_class_add_binding_signal (widget_class,
@@ -1748,6 +1891,17 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
                                        "delete-from-cursor",
                                        "(ii)", GTK_DELETE_WORD_ENDS, -1);
 
+#ifdef __APPLE__
+  gtk_widget_class_add_binding_signal (widget_class,
+                                       GDK_KEY_Delete, GDK_ALT_MASK,
+                                       "delete-from-cursor",
+                                       "(ii)", GTK_DELETE_WORD_ENDS, 1);
+
+  gtk_widget_class_add_binding_signal (widget_class,
+                                       GDK_KEY_BackSpace, GDK_ALT_MASK,
+                                       "delete-from-cursor",
+                                       "(ii)", GTK_DELETE_WORD_ENDS, -1);
+#else
   gtk_widget_class_add_binding_signal (widget_class,
                                        GDK_KEY_Delete, GDK_SHIFT_MASK | GDK_CONTROL_MASK,
                                        "delete-from-cursor",
@@ -1762,9 +1916,35 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
                                        GDK_KEY_BackSpace, GDK_SHIFT_MASK | GDK_CONTROL_MASK,
                                        "delete-from-cursor",
                                        "(ii)", GTK_DELETE_PARAGRAPH_ENDS, -1);
+#endif
 
   /* Cut/copy/paste */
-
+  gtk_widget_class_add_binding_signal (widget_class,
+                                       GDK_KEY_Cut, GDK_NO_MODIFIER_MASK,
+                                       "cut-clipboard",
+                                       NULL);
+  gtk_widget_class_add_binding_signal (widget_class,
+                                       GDK_KEY_Copy, GDK_NO_MODIFIER_MASK,
+                                       "copy-clipboard",
+                                       NULL);
+  gtk_widget_class_add_binding_signal (widget_class,
+                                       GDK_KEY_Paste, GDK_NO_MODIFIER_MASK,
+                                       "paste-clipboard",
+                                       NULL);
+#ifdef __APPLE__
+  gtk_widget_class_add_binding_signal (widget_class,
+                                       GDK_KEY_x, GDK_META_MASK,
+                                       "cut-clipboard",
+                                       NULL);
+  gtk_widget_class_add_binding_signal (widget_class,
+                                       GDK_KEY_c, GDK_META_MASK,
+                                       "copy-clipboard",
+                                       NULL);
+  gtk_widget_class_add_binding_signal (widget_class,
+                                       GDK_KEY_v, GDK_META_MASK,
+                                       "paste-clipboard",
+                                       NULL);
+#else
   gtk_widget_class_add_binding_signal (widget_class,
                                        GDK_KEY_x, GDK_CONTROL_MASK,
                                        "cut-clipboard",
@@ -1803,8 +1983,23 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
                                        GDK_KEY_Insert, GDK_SHIFT_MASK,
                                        "paste-clipboard",
                                        NULL);
+#endif
 
   /* Undo/Redo */
+  gtk_widget_class_add_binding_action (widget_class,
+                                       GDK_KEY_Undo, GDK_NO_MODIFIER_MASK,
+                                       "text.undo", NULL);
+  gtk_widget_class_add_binding_action (widget_class,
+                                       GDK_KEY_Redo, GDK_NO_MODIFIER_MASK,
+                                       "text.redo", NULL);
+#ifdef __APPLE__
+  gtk_widget_class_add_binding_action (widget_class,
+                                       GDK_KEY_z, GDK_META_MASK,
+                                       "text.undo", NULL);
+  gtk_widget_class_add_binding_action (widget_class,
+                                       GDK_KEY_z, GDK_META_MASK | GDK_SHIFT_MASK,
+                                       "text.redo", NULL);
+#else
   gtk_widget_class_add_binding_action (widget_class,
                                        GDK_KEY_z, GDK_CONTROL_MASK,
                                        "text.undo", NULL);
@@ -1814,6 +2009,7 @@ gtk_text_view_class_init (GtkTextViewClass *klass)
   gtk_widget_class_add_binding_action (widget_class,
                                        GDK_KEY_z, GDK_CONTROL_MASK | GDK_SHIFT_MASK,
                                        "text.redo", NULL);
+#endif
 
   /* Overwrite */
   gtk_widget_class_add_binding_signal (widget_class,
@@ -1963,6 +2159,9 @@ gtk_text_view_init (GtkTextView *text_view)
   g_signal_connect (gesture, "pressed",
                     G_CALLBACK (gtk_text_view_click_gesture_pressed),
                     widget);
+  g_signal_connect (gesture, "released",
+                    G_CALLBACK (gtk_text_view_click_gesture_released),
+                    widget);
   gtk_widget_add_controller (widget, GTK_EVENT_CONTROLLER (gesture));
 
   priv->drag_gesture = gtk_gesture_drag_new ();
@@ -2001,6 +2200,8 @@ gtk_text_view_init (GtkTextView *text_view)
   gtk_css_node_set_state (priv->selection_node,
                           gtk_css_node_get_state (priv->text_window->css_node) & ~GTK_STATE_FLAG_DROP_ACTIVE);
   gtk_css_node_set_visible (priv->selection_node, FALSE);
+  g_signal_connect (priv->selection_node, "style-changed",
+                    G_CALLBACK (selection_style_changed_cb), text_view);
   g_object_unref (priv->selection_node);
 
   gtk_widget_action_set_enabled (GTK_WIDGET (text_view), "text.can-redo", FALSE);
@@ -2039,7 +2240,7 @@ _gtk_text_view_ensure_magnifier (GtkTextView *text_view)
   gtk_widget_add_css_class (priv->magnifier_popover, "magnifier");
   gtk_popover_set_autohide (GTK_POPOVER (priv->magnifier_popover), FALSE);
   gtk_popover_set_child (GTK_POPOVER (priv->magnifier_popover), priv->magnifier);
-  gtk_widget_show (priv->magnifier);
+  gtk_widget_set_visible (priv->magnifier, TRUE);
 }
 
 /**
@@ -2086,7 +2287,7 @@ gtk_text_view_new_with_buffer (GtkTextBuffer *buffer)
 }
 
 /**
- * gtk_text_view_set_buffer: (attributes org.gtk.Method.set_property=buffer)
+ * gtk_text_view_set_buffer:
  * @text_view: a `GtkTextView`
  * @buffer: (nullable): a `GtkTextBuffer`
  *
@@ -2116,6 +2317,10 @@ gtk_text_view_set_buffer (GtkTextView   *text_view,
 
   if (old_buffer != NULL)
     {
+      gtk_accessible_text_update_contents (GTK_ACCESSIBLE_TEXT (text_view),
+                                           GTK_ACCESSIBLE_TEXT_CONTENT_CHANGE_REMOVE,
+                                           0, gtk_text_buffer_get_char_count (old_buffer));
+
       while (priv->anchored_children.length)
         {
           AnchoredChild *ac = g_queue_peek_head (&priv->anchored_children);
@@ -2137,6 +2342,12 @@ gtk_text_view_set_buffer (GtkTextView   *text_view,
                                             text_view);
       g_signal_handlers_disconnect_by_func (priv->buffer,
                                             gtk_text_view_buffer_notify_undo,
+                                            text_view);
+      g_signal_handlers_disconnect_by_func (priv->buffer,
+                                            gtk_text_view_insert_text_handler,
+                                            text_view);
+      g_signal_handlers_disconnect_by_func (priv->buffer,
+                                            gtk_text_view_delete_range_handler,
                                             text_view);
 
       if (gtk_widget_get_realized (GTK_WIDGET (text_view)))
@@ -2194,6 +2405,12 @@ gtk_text_view_set_buffer (GtkTextView   *text_view,
       g_signal_connect (priv->buffer, "notify",
                         G_CALLBACK (gtk_text_view_buffer_notify_redo),
                         text_view);
+      g_signal_connect_after (priv->buffer, "insert-text",
+                              G_CALLBACK (gtk_text_view_insert_text_handler),
+                              text_view);
+      g_signal_connect (priv->buffer, "delete-range",
+                        G_CALLBACK (gtk_text_view_delete_range_handler),
+                        text_view);
 
       can_undo = gtk_text_buffer_get_can_undo (buffer);
       can_redo = gtk_text_buffer_get_can_redo (buffer);
@@ -2208,6 +2425,10 @@ gtk_text_view_set_buffer (GtkTextView   *text_view,
 
       gtk_widget_action_set_enabled (GTK_WIDGET (text_view), "text.undo", can_undo);
       gtk_widget_action_set_enabled (GTK_WIDGET (text_view), "text.redo", can_redo);
+
+      gtk_accessible_text_update_contents (GTK_ACCESSIBLE_TEXT (text_view),
+                                           GTK_ACCESSIBLE_TEXT_CONTENT_CHANGE_INSERT,
+                                           0, gtk_text_buffer_get_char_count (buffer));
     }
 
   if (old_buffer)
@@ -2229,7 +2450,7 @@ gtk_text_view_create_buffer (GtkTextView *text_view)
 }
 
 /**
- * gtk_text_view_get_buffer: (attributes org.gtk.Method.get_property=buffer)
+ * gtk_text_view_get_buffer:
  * @text_view: a `GtkTextView`
  *
  * Returns the `GtkTextBuffer` being displayed by this text view.
@@ -2455,7 +2676,7 @@ gtk_text_view_get_line_at_y (GtkTextView *text_view,
 }
 
 /* Same as gtk_text_view_scroll_to_iter but deal with
- * (top_margin / top_padding) and (bottom_margin / bottom_padding).
+ * top_margin and bottom_margin.
  * When with_border == TRUE and you scroll on the edges,
  * all borders are shown for the corresponding edge.
  * When with_border == FALSE, only left margin and right_margin
@@ -2522,7 +2743,7 @@ _gtk_text_view_scroll_to_iter (GtkTextView   *text_view,
    * (-priv->top_margin) [top padding][top margin] (0) [text][bottom margin][bottom padding]
    *
    * Hadjustment value:
-   * (-priv->left_padding) [left padding] (0) [left margin][text][right margin][right padding]
+   * [left padding] (0) [left margin][text][right margin][right padding]
    *
    * Buffer coordinates:
    * on x: (0) [left margin][text][right margin]
@@ -2535,7 +2756,7 @@ _gtk_text_view_scroll_to_iter (GtkTextView   *text_view,
    * Canvas coordinates:
    * (the canvas is the virtual window where the content of the buffer is drawn )
    *
-   * on x: (-priv->left_padding) [left padding] (0) [left margin][text][right margin][right padding]
+   * on x: [left padding] (0) [left margin][text][right margin][right padding]
    * on y: (-priv->top_margin) [top margin][top padding] (0) [text][bottom margin][bottom padding]
    *
    * (priv->xoffset, priv->yoffset) is the origin of the view (visible part of the canvas)
@@ -2562,7 +2783,7 @@ _gtk_text_view_scroll_to_iter (GtkTextView   *text_view,
   screen_inner_bottom = screen.y + screen.height - within_margin_yoffset;
 
   buffer_bottom = priv->height - priv->bottom_margin;
-  buffer_right = priv->width - priv->right_margin - priv->left_padding - 1;
+  buffer_right = priv->width - priv->right_margin - 1;
 
   screen_dest.x = screen.x;
   screen_dest.y = screen.y;
@@ -2604,14 +2825,14 @@ _gtk_text_view_scroll_to_iter (GtkTextView   *text_view,
       if (cursor.y < screen_inner_top)
         {
           if (cursor.y == 0)
-            border_yoffset = with_border ? priv->top_padding : 0;
+            border_yoffset = 0;
 
           screen_dest.y = cursor.y - MAX (within_margin_yoffset, border_yoffset);
         }
       else if (cursor_bottom > screen_inner_bottom)
         {
           if (cursor_bottom == buffer_bottom - priv->top_margin)
-            border_yoffset = with_border ? priv->bottom_padding : 0;
+            border_yoffset = 0;
 
           screen_dest.y = cursor_bottom - screen_dest.height -
                           MAX (within_margin_yoffset, border_yoffset);
@@ -2642,14 +2863,14 @@ _gtk_text_view_scroll_to_iter (GtkTextView   *text_view,
       if (cursor.x < screen_inner_left)
         {
           if (cursor.x == priv->left_margin)
-            border_xoffset = with_border ? priv->left_padding : 0;
+            border_xoffset = 0;
 
           screen_dest.x = cursor.x - MAX (within_margin_xoffset, border_xoffset);
         }
       else if (cursor_right >= screen_inner_right - 1)
         {
-          if (cursor.x >= buffer_right - priv->right_padding)
-            border_xoffset = with_border ? priv->right_padding : 0;
+          if (cursor.x >= buffer_right)
+            border_xoffset = 0;
 
           screen_dest.x = cursor_right - screen_dest.width -
                           MAX (within_margin_xoffset, border_xoffset) + 1;
@@ -2658,7 +2879,7 @@ _gtk_text_view_scroll_to_iter (GtkTextView   *text_view,
 
   if (screen_dest.x != screen.x)
     {
-      gtk_adjustment_animate_to_value (priv->hadjustment, screen_dest.x + priv->left_padding);
+      gtk_adjustment_animate_to_value (priv->hadjustment, screen_dest.x);
 
       DV (g_print (" horiz increment %d\n", screen_dest.x - screen.x));
     }
@@ -2722,7 +2943,7 @@ free_pending_scroll (GtkTextPendingScroll *scroll)
     gtk_text_buffer_delete_mark (gtk_text_mark_get_buffer (scroll->mark),
                                  scroll->mark);
   g_object_unref (scroll->mark);
-  g_slice_free (GtkTextPendingScroll, scroll);
+  g_free (scroll);
 }
 
 static void
@@ -2748,7 +2969,7 @@ gtk_text_view_queue_scroll (GtkTextView   *text_view,
 
   DV(g_print(G_STRLOC"\n"));
 
-  scroll = g_slice_new (GtkTextPendingScroll);
+  scroll = g_new (GtkTextPendingScroll, 1);
 
   scroll->within_margin = within_margin;
   scroll->use_align = use_align;
@@ -2867,6 +3088,44 @@ gtk_text_view_update_layout_width (GtkTextView *text_view)
 }
 
 static void
+calculate_gutter_offsets (GtkTextView *text_view,
+                          int         *width,
+                          int         *height)
+{
+  GtkWidget *x_gutter;
+  GtkWidget *y_gutter;
+
+  g_return_if_fail (GTK_IS_TEXT_VIEW (text_view));
+  g_return_if_fail (width != NULL && height != NULL);
+
+  x_gutter = gtk_text_view_get_gutter (text_view, GTK_TEXT_WINDOW_LEFT);
+
+  if (x_gutter != NULL)
+    {
+      GtkRequisition x_req = {0};
+      gtk_widget_get_preferred_size (x_gutter, &x_req, NULL);
+      *width = x_req.width;
+    }
+  else
+    {
+      *width = 0;
+    }
+
+  y_gutter = gtk_text_view_get_gutter (text_view, GTK_TEXT_WINDOW_TOP);
+
+  if (y_gutter != NULL)
+    {
+      GtkRequisition y_req = {0};
+      gtk_widget_get_preferred_size (y_gutter, &y_req, NULL);
+      *height = y_req.height;
+    }
+  else
+    {
+      *height = 0;
+    }
+}
+
+static void
 gtk_text_view_update_im_spot_location (GtkTextView *text_view)
 {
   GdkRectangle area;
@@ -2874,10 +3133,15 @@ gtk_text_view_update_im_spot_location (GtkTextView *text_view)
   if (text_view->priv->layout == NULL)
     return;
 
+  int x_offset = 0;
+  int y_offset = 0;
+
+  calculate_gutter_offsets (text_view, &x_offset, &y_offset);
+
   gtk_text_view_get_cursor_locations (text_view, NULL, &area, NULL);
 
-  area.x -= text_view->priv->xoffset;
-  area.y -= text_view->priv->yoffset;
+  area.x -= text_view->priv->xoffset - x_offset;
+  area.y -= text_view->priv->yoffset - y_offset;
 
   /* Width returned by Pango indicates direction of cursor,
    * by its sign more than the size of cursor.
@@ -3086,7 +3350,40 @@ gtk_text_view_get_visible_rect (GtkTextView  *text_view,
 }
 
 /**
- * gtk_text_view_set_wrap_mode: (attributes org.gtk.Method.set_property=wrap-mode)
+ * gtk_text_view_get_visible_offset:
+ * @text_view: a `GtkTextView`
+ * @x_offset: (out) (nullable): a location for the X offset
+ * @y_offset: (out) (nullable): a location for the Y offset
+ *
+ * Gets the X,Y offset in buffer coordinates of the top-left corner of
+ * the textview's text contents.
+ *
+ * This allows for more-precise positioning than what is provided by
+ * [method@Gtk.TextView.get_visible_rect()] as you can discover what
+ * device pixel is being quantized for text positioning.
+ *
+ * You might want this when making ulterior widgets align with quantized
+ * device pixels of the textview contents such as line numbers.
+ *
+ * Since: 4.18
+ */
+void
+gtk_text_view_get_visible_offset (GtkTextView *text_view,
+                                  double      *x_offset,
+                                  double      *y_offset)
+{
+
+  g_return_if_fail (GTK_IS_TEXT_VIEW (text_view));
+
+  if (x_offset)
+    *x_offset = text_view->priv->xoffset;
+
+  if (y_offset)
+    *y_offset = text_view->priv->yoffset;
+}
+
+/**
+ * gtk_text_view_set_wrap_mode:
  * @text_view: a `GtkTextView`
  * @wrap_mode: a `GtkWrapMode`
  *
@@ -3116,7 +3413,7 @@ gtk_text_view_set_wrap_mode (GtkTextView *text_view,
 }
 
 /**
- * gtk_text_view_get_wrap_mode: (attributes org.gtk.Method.get_property=wrap-mode)
+ * gtk_text_view_get_wrap_mode:
  * @text_view: a `GtkTextView`
  *
  * Gets the line wrapping for the view.
@@ -3132,7 +3429,7 @@ gtk_text_view_get_wrap_mode (GtkTextView *text_view)
 }
 
 /**
- * gtk_text_view_set_editable: (attributes org.gtk.Method.set_property=editable)
+ * gtk_text_view_set_editable:
  * @text_view: a `GtkTextView`
  * @setting: whether it’s editable
  *
@@ -3187,7 +3484,7 @@ gtk_text_view_set_editable (GtkTextView *text_view,
 }
 
 /**
- * gtk_text_view_get_editable: (attributes org.gtk.Method.get_property=editable)
+ * gtk_text_view_get_editable:
  * @text_view: a `GtkTextView`
  *
  * Returns the default editability of the `GtkTextView`.
@@ -3205,7 +3502,7 @@ gtk_text_view_get_editable (GtkTextView *text_view)
 }
 
 /**
- * gtk_text_view_set_pixels_above_lines: (attributes org.gtk.Method.set_property=pixels-above-lines)
+ * gtk_text_view_set_pixels_above_lines:
  * @text_view: a `GtkTextView`
  * @pixels_above_lines: pixels above paragraphs
  *
@@ -3238,7 +3535,7 @@ gtk_text_view_set_pixels_above_lines (GtkTextView *text_view,
 }
 
 /**
- * gtk_text_view_get_pixels_above_lines: (attributes org.gtk.Method.get_property=pixels-above-lines)
+ * gtk_text_view_get_pixels_above_lines:
  * @text_view: a `GtkTextView`
  *
  * Gets the default number of pixels to put above paragraphs.
@@ -3257,7 +3554,7 @@ gtk_text_view_get_pixels_above_lines (GtkTextView *text_view)
 }
 
 /**
- * gtk_text_view_set_pixels_below_lines: (attributes org.gtk.Method.set_property=pixels-below-lines)
+ * gtk_text_view_set_pixels_below_lines:
  * @text_view: a `GtkTextView`
  * @pixels_below_lines: pixels below paragraphs
  *
@@ -3291,7 +3588,7 @@ gtk_text_view_set_pixels_below_lines (GtkTextView *text_view,
 }
 
 /**
- * gtk_text_view_get_pixels_below_lines: (attributes org.gtk.Method.get_property=pixels-below-lines)
+ * gtk_text_view_get_pixels_below_lines:
  * @text_view: a `GtkTextView`
  *
  * Gets the default number of pixels to put below paragraphs.
@@ -3310,7 +3607,7 @@ gtk_text_view_get_pixels_below_lines (GtkTextView *text_view)
 }
 
 /**
- * gtk_text_view_set_pixels_inside_wrap: (attributes org.gtk.Method.set_property=pixels-inside-wrap)
+ * gtk_text_view_set_pixels_inside_wrap:
  * @text_view: a `GtkTextView`
  * @pixels_inside_wrap: default number of pixels between wrapped lines
  *
@@ -3344,7 +3641,7 @@ gtk_text_view_set_pixels_inside_wrap (GtkTextView *text_view,
 }
 
 /**
- * gtk_text_view_get_pixels_inside_wrap: (attributes org.gtk.Method.get_property=pixels-inside-wrap)
+ * gtk_text_view_get_pixels_inside_wrap:
  * @text_view: a `GtkTextView`
  *
  * Gets the default number of pixels to put between wrapped lines
@@ -3361,7 +3658,7 @@ gtk_text_view_get_pixels_inside_wrap (GtkTextView *text_view)
 }
 
 /**
- * gtk_text_view_set_justification: (attributes org.gtk.Method.set_property=justification)
+ * gtk_text_view_set_justification:
  * @text_view: a `GtkTextView`
  * @justification: justification
  *
@@ -3394,7 +3691,7 @@ gtk_text_view_set_justification (GtkTextView     *text_view,
 }
 
 /**
- * gtk_text_view_get_justification: (attributes org.gtk.Method.get_property=justification)
+ * gtk_text_view_get_justification:
  * @text_view: a `GtkTextView`
  *
  * Gets the default justification of paragraphs in @text_view.
@@ -3412,7 +3709,7 @@ gtk_text_view_get_justification (GtkTextView *text_view)
 }
 
 /**
- * gtk_text_view_set_left_margin: (attributes org.gtk.Method.set_property=left-margin)
+ * gtk_text_view_set_left_margin:
  * @text_view: a `GtkTextView`
  * @left_margin: left margin in pixels
  *
@@ -3434,7 +3731,6 @@ gtk_text_view_set_left_margin (GtkTextView *text_view,
   if (priv->left_margin != left_margin)
     {
       priv->left_margin = left_margin;
-      priv->left_margin = left_margin + priv->left_padding;
 
       if (priv->layout && priv->layout->default_style)
         {
@@ -3447,7 +3743,7 @@ gtk_text_view_set_left_margin (GtkTextView *text_view,
 }
 
 /**
- * gtk_text_view_get_left_margin: (attributes org.gtk.Method.get_property=left-margin)
+ * gtk_text_view_get_left_margin:
  * @text_view: a `GtkTextView`
  *
  * Gets the default left margin size of paragraphs in the @text_view.
@@ -3465,7 +3761,7 @@ gtk_text_view_get_left_margin (GtkTextView *text_view)
 }
 
 /**
- * gtk_text_view_set_right_margin: (attributes org.gtk.Method.set_property=right-margin)
+ * gtk_text_view_set_right_margin:
  * @text_view: a `GtkTextView`
  * @right_margin: right margin in pixels
  *
@@ -3487,7 +3783,6 @@ gtk_text_view_set_right_margin (GtkTextView *text_view,
   if (priv->right_margin != right_margin)
     {
       priv->right_margin = right_margin;
-      priv->right_margin = right_margin + priv->right_padding;
 
       if (priv->layout && priv->layout->default_style)
         {
@@ -3500,7 +3795,7 @@ gtk_text_view_set_right_margin (GtkTextView *text_view,
 }
 
 /**
- * gtk_text_view_get_right_margin: (attributes org.gtk.Method.get_property=right-margin)
+ * gtk_text_view_get_right_margin:
  * @text_view: a `GtkTextView`
  *
  * Gets the default right margin for text in @text_view.
@@ -3518,7 +3813,7 @@ gtk_text_view_get_right_margin (GtkTextView *text_view)
 }
 
 /**
- * gtk_text_view_set_top_margin: (attributes org.gtk.Method.set_property=top-margin)
+ * gtk_text_view_set_top_margin:
  * @text_view: a `GtkTextView`
  * @top_margin: top margin in pixels
  *
@@ -3540,7 +3835,6 @@ gtk_text_view_set_top_margin (GtkTextView *text_view,
       priv->yoffset += priv->top_margin - top_margin;
 
       priv->top_margin = top_margin;
-      priv->top_margin = top_margin + priv->top_padding;
 
       if (priv->layout && priv->layout->default_style)
         gtk_text_layout_default_style_changed (priv->layout);
@@ -3552,7 +3846,7 @@ gtk_text_view_set_top_margin (GtkTextView *text_view,
 }
 
 /**
- * gtk_text_view_get_top_margin: (attributes org.gtk.Method.get_property=top-margin)
+ * gtk_text_view_get_top_margin:
  * @text_view: a `GtkTextView`
  *
  * Gets the top margin for text in the @text_view.
@@ -3568,7 +3862,7 @@ gtk_text_view_get_top_margin (GtkTextView *text_view)
 }
 
 /**
- * gtk_text_view_set_bottom_margin: (attributes org.gtk.Method.set_property=bottom-margin)
+ * gtk_text_view_set_bottom_margin:
  * @text_view: a `GtkTextView`
  * @bottom_margin: bottom margin in pixels
  *
@@ -3588,7 +3882,6 @@ gtk_text_view_set_bottom_margin (GtkTextView *text_view,
   if (priv->bottom_margin != bottom_margin)
     {
       priv->bottom_margin = bottom_margin;
-      priv->bottom_margin = bottom_margin + priv->bottom_padding;
 
       if (priv->layout && priv->layout->default_style)
         gtk_text_layout_default_style_changed (priv->layout);
@@ -3598,7 +3891,7 @@ gtk_text_view_set_bottom_margin (GtkTextView *text_view,
 }
 
 /**
- * gtk_text_view_get_bottom_margin: (attributes org.gtk.Method.get_property=bottom-margin)
+ * gtk_text_view_get_bottom_margin:
  * @text_view: a `GtkTextView`
  *
  * Gets the bottom margin for text in the @text_view.
@@ -3614,7 +3907,7 @@ gtk_text_view_get_bottom_margin (GtkTextView *text_view)
 }
 
 /**
- * gtk_text_view_set_indent: (attributes org.gtk.Method.set_property=indent)
+ * gtk_text_view_set_indent:
  * @text_view: a `GtkTextView`
  * @indent: indentation in pixels
  *
@@ -3647,7 +3940,7 @@ gtk_text_view_set_indent (GtkTextView *text_view,
 }
 
 /**
- * gtk_text_view_get_indent: (attributes org.gtk.Method.get_property=indent)
+ * gtk_text_view_get_indent:
  * @text_view: a `GtkTextView`
  *
  * Gets the default indentation of paragraphs in @text_view.
@@ -3666,7 +3959,7 @@ gtk_text_view_get_indent (GtkTextView *text_view)
 }
 
 /**
- * gtk_text_view_set_tabs: (attributes org.gtk.Method.set_property=tabs)
+ * gtk_text_view_set_tabs:
  * @text_view: a `GtkTextView`
  * @tabs: tabs as a `PangoTabArray`
  *
@@ -3705,7 +3998,7 @@ gtk_text_view_set_tabs (GtkTextView   *text_view,
 }
 
 /**
- * gtk_text_view_get_tabs: (attributes org.gtk.Method.get_property=tabs)
+ * gtk_text_view_get_tabs:
  * @text_view: a `GtkTextView`
  *
  * Gets the default tabs for @text_view.
@@ -3733,7 +4026,7 @@ gtk_text_view_toggle_cursor_visible (GtkTextView *text_view)
 }
 
 /**
- * gtk_text_view_set_cursor_visible: (attributes org.gtk.Method.set_property=cursor-visible)
+ * gtk_text_view_set_cursor_visible:
  * @text_view: a `GtkTextView`
  * @setting: whether to show the insertion cursor
  *
@@ -3743,7 +4036,7 @@ gtk_text_view_toggle_cursor_visible (GtkTextView *text_view)
  * cursor, so you may want to turn the cursor off.
  *
  * Note that this property may be overridden by the
- * [property@GtkSettings:gtk-keynav-use-caret] setting.
+ * [property@Gtk.Settings:gtk-keynav-use-caret] setting.
  */
 void
 gtk_text_view_set_cursor_visible (GtkTextView *text_view,
@@ -3774,7 +4067,7 @@ gtk_text_view_set_cursor_visible (GtkTextView *text_view,
 }
 
 /**
- * gtk_text_view_get_cursor_visible: (attributes org.gtk.Method.get_property=cursor-visible)
+ * gtk_text_view_get_cursor_visible:
  * @text_view: a `GtkTextView`
  *
  * Find out whether the cursor should be displayed.
@@ -4282,7 +4575,11 @@ gtk_text_view_measure (GtkWidget      *widget,
   if (orientation == GTK_ORIENTATION_HORIZONTAL)
     extra = borders.left + priv->left_margin + priv->right_margin + borders.right;
   else
-    extra = borders.top + priv->height + borders.bottom;
+    {
+      min = MAX (min, priv->height);
+      nat = MAX (nat, priv->height);
+      extra = borders.top + borders.bottom;
+    }
 
   *minimum = min + extra;
   *natural = nat + extra;
@@ -4291,7 +4588,7 @@ gtk_text_view_measure (GtkWidget      *widget,
 static void
 gtk_text_view_compute_child_allocation (GtkTextView         *text_view,
                                         const AnchoredChild *vc,
-                                        GtkAllocation       *allocation,
+                                        graphene_rect_t     *allocation,
                                         int                  gutter_width,
                                         int                  gutter_height)
 {
@@ -4308,12 +4605,12 @@ gtk_text_view_compute_child_allocation (GtkTextView         *text_view,
 
   buffer_y += vc->from_top_of_line;
 
-  allocation->x = vc->from_left_of_buffer - text_view->priv->xoffset + gutter_width;
-  allocation->y = buffer_y - text_view->priv->yoffset + gutter_height;
+  allocation->origin.x = vc->from_left_of_buffer - text_view->priv->xoffset + gutter_width;
+  allocation->origin.y = buffer_y - text_view->priv->yoffset + gutter_height;
 
   gtk_widget_get_preferred_size (vc->widget, &req, NULL);
-  allocation->width = req.width;
-  allocation->height = req.height;
+  allocation->size.width = req.width;
+  allocation->size.height = req.height;
 }
 
 static void
@@ -4322,57 +4619,23 @@ gtk_text_view_update_child_allocation (GtkTextView         *text_view,
                                        int                  gutter_width,
                                        int                  gutter_height)
 {
-  GtkAllocation allocation;
+  graphene_rect_t allocation;
 
   gtk_text_view_compute_child_allocation (text_view, vc, &allocation, gutter_width, gutter_height);
 
-  gtk_widget_size_allocate (vc->widget, &allocation, -1);
+  gtk_widget_allocate (vc->widget,
+                       allocation.size.width,
+                       allocation.size.height,
+                       -1,
+                       gsk_transform_translate (NULL, &allocation.origin));
 
 #if 0
-  g_print ("allocation for %p allocated to %d,%d yoffset = %d\n",
+  g_print ("allocation for %p allocated to %lf,%lf yoffset = %lf\n",
            vc->widget,
-           vc->widget->allocation.x,
-           vc->widget->allocation.y,
+           allocation.origin.x,
+           allocation.origin.y,
            text_view->priv->yoffset);
 #endif
-}
-
-static void
-calculate_gutter_offsets (GtkTextView *text_view,
-                          int         *width,
-                          int         *height)
-{
-  GtkWidget *x_gutter;
-  GtkWidget *y_gutter;
-
-  g_return_if_fail (GTK_IS_TEXT_VIEW (text_view));
-  g_return_if_fail (width != NULL && height != NULL);
-
-  x_gutter = gtk_text_view_get_gutter (text_view, GTK_TEXT_WINDOW_LEFT);
-
-  if (x_gutter != NULL)
-    {
-      GtkRequisition x_req = {0};
-      gtk_widget_get_preferred_size (x_gutter, &x_req, NULL);
-      *width = x_req.width;
-    }
-  else
-    {
-      *width = 0;
-    }
-
-  y_gutter = gtk_text_view_get_gutter (text_view, GTK_TEXT_WINDOW_TOP);
-
-  if (y_gutter != NULL)
-    {
-      GtkRequisition y_req = {0};
-      gtk_widget_get_preferred_size (y_gutter, &y_req, NULL);
-      *height = y_req.height;
-    }
-  else
-    {
-      *height = 0;
-    }
 }
 
 static void
@@ -5116,38 +5379,23 @@ gtk_text_view_state_flags_changed (GtkWidget     *widget,
 }
 
 static void
-gtk_text_view_obscure_mouse_cursor (GtkTextView *text_view)
+gtk_text_view_obscure_mouse_cursor (GtkTextView *text_view,
+                                    guint32      timestamp)
 {
-  GdkDisplay *display;
-  GdkSeat *seat;
-  GdkDevice *device;
-
   if (text_view->priv->mouse_cursor_obscured)
     return;
 
   gtk_widget_set_cursor_from_name (GTK_WIDGET (text_view), "none");
 
-  display = gtk_widget_get_display (GTK_WIDGET (text_view));
-  seat = gdk_display_get_default_seat (display);
-  device = gdk_seat_get_pointer (seat);
-
-  text_view->priv->obscured_cursor_timestamp = gdk_device_get_timestamp (device);
+  text_view->priv->obscured_cursor_timestamp = timestamp;
   text_view->priv->mouse_cursor_obscured = TRUE;
 }
 
 static void
-gtk_text_view_unobscure_mouse_cursor (GtkTextView *text_view)
+gtk_text_view_unobscure_mouse_cursor (GtkTextView *text_view, guint32 timestamp)
 {
-  GdkDisplay *display;
-  GdkSeat *seat;
-  GdkDevice *device;
-
-  display = gtk_widget_get_display (GTK_WIDGET (text_view));
-  seat = gdk_display_get_default_seat (display);
-  device = gdk_seat_get_pointer (seat);
-
   if (text_view->priv->mouse_cursor_obscured &&
-      gdk_device_get_timestamp (device) != text_view->priv->obscured_cursor_timestamp)
+      timestamp > text_view->priv->obscured_cursor_timestamp)
     {
       gtk_widget_set_cursor_from_name (GTK_WIDGET (text_view), "text");
       text_view->priv->mouse_cursor_obscured = FALSE;
@@ -5202,14 +5450,14 @@ gtk_text_view_set_handle_position (GtkTextView   *text_view,
       /* Hide the handle if it's not being manipulated
        * and fell outside of the visible text area.
        */
-      gtk_widget_hide (GTK_WIDGET (handle));
+      gtk_widget_set_visible (GTK_WIDGET (handle), FALSE);
     }
   else
     {
       GtkTextDirection dir = GTK_TEXT_DIR_LTR;
       GtkTextAttributes attributes = { 0 };
 
-      gtk_widget_show (GTK_WIDGET (handle));
+      gtk_widget_set_visible (GTK_WIDGET (handle), TRUE);
 
       rect.x = CLAMP (x, 0, SCREEN_WIDTH (text_view));
       rect.y = CLAMP (y, 0, SCREEN_HEIGHT (text_view));
@@ -5232,12 +5480,9 @@ gtk_text_view_show_magnifier (GtkTextView *text_view,
 {
   cairo_rectangle_int_t rect;
   GtkTextViewPrivate *priv;
-  GtkAllocation allocation;
   GtkRequisition req;
 
 #define N_LINES 1
-
-  gtk_widget_get_allocation (GTK_WIDGET (text_view), &allocation);
 
   priv = text_view->priv;
   _gtk_text_view_ensure_magnifier (text_view);
@@ -5257,11 +5502,10 @@ gtk_text_view_show_magnifier (GtkTextView *text_view,
   _gtk_magnifier_set_coords (GTK_MAGNIFIER (priv->magnifier),
                              rect.x, rect.y + rect.height / 2);
 
-  rect.x = CLAMP (rect.x, 0, allocation.width);
+  rect.x = CLAMP (rect.x, 0, gtk_widget_get_width (GTK_WIDGET (text_view)));
   rect.y += rect.height / 4;
   rect.height -= rect.height / 4;
-  gtk_popover_set_pointing_to (GTK_POPOVER (priv->magnifier_popover),
-                               &rect);
+  gtk_popover_set_pointing_to (GTK_POPOVER (priv->magnifier_popover), &rect);
 
   gtk_popover_popup (GTK_POPOVER (priv->magnifier_popover));
 
@@ -5404,9 +5648,9 @@ gtk_text_view_update_handles (GtkTextView *text_view)
   if (!priv->text_handles_enabled)
     {
       if (priv->text_handles[TEXT_HANDLE_CURSOR])
-	gtk_widget_hide (GTK_WIDGET (priv->text_handles[TEXT_HANDLE_CURSOR]));
+	gtk_widget_set_visible (GTK_WIDGET (priv->text_handles[TEXT_HANDLE_CURSOR]), FALSE);
       if (priv->text_handles[TEXT_HANDLE_SELECTION_BOUND])
-	gtk_widget_hide (GTK_WIDGET (priv->text_handles[TEXT_HANDLE_SELECTION_BOUND]));
+	gtk_widget_set_visible (GTK_WIDGET (priv->text_handles[TEXT_HANDLE_SELECTION_BOUND]), FALSE);
     }
   else
     {
@@ -5421,7 +5665,7 @@ gtk_text_view_update_handles (GtkTextView *text_view)
       if (gtk_text_iter_compare (&cursor, &bound) == 0 && priv->editable)
         {
           /* Cursor mode */
-          gtk_widget_hide (GTK_WIDGET (priv->text_handles[TEXT_HANDLE_SELECTION_BOUND]));
+          gtk_widget_set_visible (GTK_WIDGET (priv->text_handles[TEXT_HANDLE_SELECTION_BOUND]), FALSE);
 
           gtk_text_view_set_handle_position (text_view,
                                              priv->text_handles[TEXT_HANDLE_CURSOR],
@@ -5446,8 +5690,8 @@ gtk_text_view_update_handles (GtkTextView *text_view)
         }
       else
         {
-          gtk_widget_hide (GTK_WIDGET (priv->text_handles[TEXT_HANDLE_CURSOR]));
-          gtk_widget_hide (GTK_WIDGET (priv->text_handles[TEXT_HANDLE_SELECTION_BOUND]));
+          gtk_widget_set_visible (GTK_WIDGET (priv->text_handles[TEXT_HANDLE_CURSOR]), FALSE);
+          gtk_widget_set_visible (GTK_WIDGET (priv->text_handles[TEXT_HANDLE_SELECTION_BOUND]), FALSE);
         }
     }
 }
@@ -5461,6 +5705,7 @@ gtk_text_view_key_controller_key_pressed (GtkEventControllerKey *controller,
 {
   GtkTextViewPrivate *priv;
   gboolean retval = FALSE;
+  guint32 timestamp;
 
   priv = text_view->priv;
 
@@ -5469,6 +5714,8 @@ gtk_text_view_key_controller_key_pressed (GtkEventControllerKey *controller,
 
   /* Make sure input method knows where it is */
   flush_update_im_spot_location (text_view);
+
+  timestamp = gtk_event_controller_get_current_event_time (GTK_EVENT_CONTROLLER (controller));
 
   /* use overall editability not can_insert, more predictable for users */
 
@@ -5481,7 +5728,7 @@ gtk_text_view_key_controller_key_pressed (GtkEventControllerKey *controller,
        * editable
        */
       gtk_text_view_reset_im_context (text_view);
-      gtk_text_view_commit_text (text_view, "\n");
+      gtk_text_view_commit_text (text_view, "\n", timestamp);
       retval = TRUE;
     }
   /* Pass through Tab as literal tab, unless Control is held down */
@@ -5496,7 +5743,7 @@ gtk_text_view_key_controller_key_pressed (GtkEventControllerKey *controller,
       if (priv->accepts_tab && priv->editable)
 	{
 	  gtk_text_view_reset_im_context (text_view);
-	  gtk_text_view_commit_text (text_view, "\t");
+	  gtk_text_view_commit_text (text_view, "\t", timestamp);
 	}
       else
 	g_signal_emit_by_name (text_view, "move-focus",
@@ -5585,8 +5832,7 @@ gtk_text_view_click_gesture_pressed (GtkGestureClick *gesture,
   gtk_text_view_reset_blink_time (text_view);
 
   device = gdk_event_get_device ((GdkEvent *) event);
-  is_touchscreen = gtk_simulate_touchscreen () ||
-                   gdk_device_get_source (device) == GDK_SOURCE_TOUCHSCREEN;
+  is_touchscreen = gdk_device_get_source (device) == GDK_SOURCE_TOUCHSCREEN;
 
   if (n_press == 1)
     {
@@ -5598,15 +5844,15 @@ gtk_text_view_click_gesture_pressed (GtkGestureClick *gesture,
   if (n_press == 1 &&
       gdk_event_triggers_context_menu (event))
     {
-      gtk_gesture_set_sequence_state (GTK_GESTURE (gesture), sequence,
-                                      GTK_EVENT_SEQUENCE_CLAIMED);
+      gtk_gesture_set_state (GTK_GESTURE (gesture),
+                             GTK_EVENT_SEQUENCE_CLAIMED);
       gtk_text_view_do_popup (text_view, event);
     }
   else if (button == GDK_BUTTON_MIDDLE &&
            get_middle_click_paste (text_view))
     {
-      gtk_gesture_set_sequence_state (GTK_GESTURE (gesture), sequence,
-                                      GTK_EVENT_SEQUENCE_CLAIMED);
+      gtk_gesture_set_state (GTK_GESTURE (gesture),
+                             GTK_EVENT_SEQUENCE_CLAIMED);
       get_iter_from_gesture (text_view, GTK_GESTURE (gesture),
                              &iter, NULL, NULL);
       gtk_text_buffer_paste_clipboard (get_buffer (text_view),
@@ -5623,6 +5869,26 @@ gtk_text_view_click_gesture_pressed (GtkGestureClick *gesture,
 
       if (state & GDK_SHIFT_MASK)
         extends = TRUE;
+
+      if (n_press > 1)
+	{
+          GtkTextBuffer *buffer;
+          GtkTextIter cur, ins;
+
+          buffer = get_buffer (text_view);
+          get_iter_from_gesture (text_view, GTK_GESTURE (gesture),
+                                 &cur, NULL, NULL);
+          gtk_text_buffer_get_iter_at_mark (buffer, &ins,
+                                            gtk_text_buffer_get_insert (buffer));
+
+          /* Reset count if double/triple clicking on a different line */
+          if (gtk_text_iter_get_line (&cur) !=
+              gtk_text_iter_get_line (&ins))
+            {
+              gtk_event_controller_reset (GTK_EVENT_CONTROLLER (gesture));
+              return;
+            }
+        }
 
       switch (n_press)
         {
@@ -5644,8 +5910,8 @@ gtk_text_view_click_gesture_pressed (GtkGestureClick *gesture,
               {
                 if (is_touchscreen)
                   {
-                    gtk_gesture_set_sequence_state (GTK_GESTURE (gesture), sequence,
-                                                    GTK_EVENT_SEQUENCE_CLAIMED);
+                    gtk_gesture_set_state (GTK_GESTURE (gesture),
+                                           GTK_EVENT_SEQUENCE_CLAIMED);
                     if (!priv->selection_bubble ||
                         !gtk_widget_get_visible (priv->selection_bubble))
                       {
@@ -5698,6 +5964,27 @@ gtk_text_view_click_gesture_pressed (GtkGestureClick *gesture,
 
   if (n_press >= 3)
     gtk_event_controller_reset (GTK_EVENT_CONTROLLER (gesture));
+}
+
+static void
+gtk_text_view_click_gesture_released (GtkGestureClick *gesture,
+                                      int              n_press,
+                                      double           x,
+                                      double           y,
+                                      GtkTextView     *text_view)
+{
+  GdkEvent *event =
+    gtk_event_controller_get_current_event (GTK_EVENT_CONTROLLER (gesture));
+  GtkTextViewPrivate *priv = text_view->priv;
+  GtkTextBuffer *buffer;
+  GtkTextIter start, end;
+
+  buffer = get_buffer (text_view);
+  gtk_text_buffer_get_selection_bounds (buffer, &start, &end);
+
+  if (gtk_text_iter_compare (&start, &end) == 0 &&
+      gtk_text_iter_can_insert (&start, priv->editable))
+    gtk_im_context_activate_osk (priv->im_context, event);
 }
 
 static void
@@ -5791,7 +6078,9 @@ gtk_text_view_motion (GtkEventController *controller,
                       double              y,
                       gpointer            user_data)
 {
-  gtk_text_view_unobscure_mouse_cursor (GTK_TEXT_VIEW (user_data));
+  guint32 timestamp = gtk_event_controller_get_current_event_time (controller);
+
+  gtk_text_view_unobscure_mouse_cursor (GTK_TEXT_VIEW (user_data), timestamp);
 }
 
 static void
@@ -5805,7 +6094,7 @@ gtk_text_view_paint (GtkWidget   *widget,
   priv = text_view->priv;
 
   g_return_if_fail (priv->layout != NULL);
-  g_return_if_fail (priv->xoffset >= - priv->left_padding);
+  g_return_if_fail (priv->xoffset >= 0);
   g_return_if_fail (priv->yoffset >= - priv->top_margin);
 
   while (priv->first_validate_idle != 0)
@@ -5827,15 +6116,16 @@ gtk_text_view_paint (GtkWidget   *widget,
   gtk_text_layout_snapshot (priv->layout,
                             widget,
                             snapshot,
-                            &(GdkRectangle) {
-                              priv->xoffset,
-                              priv->yoffset,
-                              gtk_widget_get_width (widget),
-                              gtk_widget_get_height (widget)
-                            },
+                            &GRAPHENE_RECT_INIT (priv->xoffset,
+                                                 priv->yoffset,
+                                                 gtk_widget_get_width (widget),
+                                                 gtk_widget_get_height (widget)),
+                            priv->selection_style_changed,
                             priv->cursor_alpha);
 
   gtk_snapshot_restore (snapshot);
+
+  priv->selection_style_changed = FALSE;
 }
 
 static void
@@ -5844,8 +6134,9 @@ draw_text (GtkWidget   *widget,
 {
   GtkTextView *text_view = GTK_TEXT_VIEW (widget);
   GtkTextViewPrivate *priv = text_view->priv;
-  GtkStyleContext *context;
+  GtkCssStyle *style;
   gboolean did_save = FALSE;
+  GtkCssBoxes boxes;
 
   if (priv->border_window_size.left || priv->border_window_size.top)
     {
@@ -5862,17 +6153,13 @@ draw_text (GtkWidget   *widget,
                                                SCREEN_WIDTH (widget),
                                                SCREEN_HEIGHT (widget)));
 
-  context = gtk_widget_get_style_context (widget);
-  gtk_style_context_save_to_node (context, text_view->priv->text_window->css_node);
-  gtk_snapshot_render_background (snapshot, context,
-                                  -priv->xoffset, -priv->yoffset - priv->top_margin,
-                                  MAX (SCREEN_WIDTH (text_view), priv->width),
-                                  MAX (SCREEN_HEIGHT (text_view), priv->height));
-  gtk_snapshot_render_frame (snapshot, context,
-                             -priv->xoffset, -priv->yoffset - priv->top_margin,
-                             MAX (SCREEN_WIDTH (text_view), priv->width),
-                             MAX (SCREEN_HEIGHT (text_view), priv->height));
-  gtk_style_context_restore (context);
+  style = gtk_css_node_get_style (text_view->priv->text_window->css_node);
+  gtk_css_boxes_init_border_box (&boxes, style,
+                                 -priv->xoffset, -priv->yoffset - priv->top_margin,
+                                 MAX (SCREEN_WIDTH (text_view), priv->width),
+                                 MAX (SCREEN_HEIGHT (text_view), priv->height));
+  gtk_css_style_snapshot_background (&boxes, snapshot);
+  gtk_css_style_snapshot_border (&boxes, snapshot);
 
   if (GTK_TEXT_VIEW_GET_CLASS (text_view)->snapshot_layer != NULL)
     {
@@ -5996,28 +6283,35 @@ gtk_text_view_remove (GtkTextView *text_view,
 static gboolean
 cursor_blinks (GtkTextView *text_view)
 {
-  GtkSettings *settings = gtk_widget_get_settings (GTK_WIDGET (text_view));
-  gboolean blink;
+  GtkRoot *root = gtk_widget_get_root (GTK_WIDGET (text_view));
 
 #ifdef DEBUG_VALIDATION_AND_SCROLLING
   return FALSE;
 #endif
 
-  g_object_get (settings, "gtk-cursor-blink", &blink, NULL);
-
-  if (!blink)
-    return FALSE;
-
-  if (text_view->priv->editable)
+  if (gtk_widget_get_mapped (GTK_WIDGET (text_view)) &&
+      gtk_window_is_active (GTK_WINDOW (root)) &&
+      gtk_widget_has_focus (GTK_WIDGET (text_view)))
     {
-      GtkTextMark *insert;
-      GtkTextIter iter;
+      GtkSettings *settings = gtk_widget_get_settings (GTK_WIDGET (text_view));
+      gboolean blink;
 
-      insert = gtk_text_buffer_get_insert (get_buffer (text_view));
-      gtk_text_buffer_get_iter_at_mark (get_buffer (text_view), &iter, insert);
+      g_object_get (settings, "gtk-cursor-blink", &blink, NULL);
 
-      if (gtk_text_iter_editable (&iter, text_view->priv->editable))
-	return blink;
+      if (!blink)
+        return FALSE;
+
+      if (text_view->priv->editable)
+        {
+          GtkTextMark *insert;
+          GtkTextIter iter;
+
+          insert = gtk_text_buffer_get_insert (get_buffer (text_view));
+          gtk_text_buffer_get_iter_at_mark (get_buffer (text_view), &iter, insert);
+
+          if (gtk_text_iter_editable (&iter, text_view->priv->editable))
+            return blink;
+        }
     }
 
   return FALSE;
@@ -6342,8 +6636,8 @@ gtk_text_view_move_cursor (GtkTextView     *text_view,
           break;
 	}
 
-      old_xpos = gtk_adjustment_get_value (priv->hadjustment);
-      old_ypos = gtk_adjustment_get_value (priv->vadjustment);
+      old_xpos = quantize_value (priv->hadjustment, GTK_WIDGET (text_view));
+      old_ypos = quantize_value (priv->vadjustment, GTK_WIDGET (text_view));
       gtk_text_view_move_viewport (text_view, scroll_step, count);
       if ((old_xpos == gtk_adjustment_get_target_value (priv->hadjustment) &&
            old_ypos == gtk_adjustment_get_target_value (priv->vadjustment)) &&
@@ -6429,7 +6723,10 @@ gtk_text_view_move_cursor (GtkTextView     *text_view,
         count *= -1;
 
       if (count < 0)
-        gtk_text_iter_backward_visible_word_starts (&newplace, -count);
+        {
+          if (!gtk_text_iter_backward_visible_word_starts (&newplace, -count))
+            gtk_text_iter_set_line_offset (&newplace, 0);
+        }
       else if (count > 0)
 	{
 	  if (!gtk_text_iter_forward_visible_word_ends (&newplace, count))
@@ -6552,6 +6849,7 @@ gtk_text_view_move_viewport (GtkTextView     *text_view,
 {
   GtkAdjustment *adjustment;
   double increment;
+  double value;
 
   switch (step)
     {
@@ -6589,7 +6887,8 @@ gtk_text_view_move_viewport (GtkTextView     *text_view,
       break;
     }
 
-  gtk_adjustment_animate_to_value (adjustment, gtk_adjustment_get_value (adjustment) + count * increment);
+  value = quantize_value (adjustment, GTK_WIDGET (text_view));
+  gtk_adjustment_animate_to_value (adjustment, value + count * increment);
 }
 
 static void
@@ -6833,16 +7132,13 @@ gtk_text_view_delete_from_cursor (GtkTextView   *text_view,
 
   priv = text_view->priv;
 
-  if (type == GTK_DELETE_CHARS)
+  /* If a selection exists, we operate on it first */
+  if (gtk_text_buffer_delete_selection (get_buffer (text_view), TRUE,
+                                        priv->editable))
     {
-      /* Char delete deletes the selection, if one exists */
-      if (gtk_text_buffer_delete_selection (get_buffer (text_view), TRUE,
-                                            priv->editable))
-        {
-          priv->need_im_reset = TRUE;
-          gtk_text_view_reset_im_context (text_view);
-          return;
-        }
+      priv->need_im_reset = TRUE;
+      gtk_text_view_reset_im_context (text_view);
+      return;
     }
 
   gtk_text_buffer_get_iter_at_mark (get_buffer (text_view), &insert,
@@ -6861,7 +7157,10 @@ gtk_text_view_delete_from_cursor (GtkTextView   *text_view,
       if (count > 0)
         gtk_text_iter_forward_word_ends (&end, count);
       else if (count < 0)
-        gtk_text_iter_backward_word_starts (&start, 0 - count);
+        {
+          if (!gtk_text_iter_backward_word_starts (&start, 0 - count))
+            gtk_text_iter_set_line_offset (&start, 0);
+        }
       break;
 
     case GTK_DELETE_WORDS:
@@ -7078,6 +7377,40 @@ gtk_text_view_buffer_changed_handler (GtkTextBuffer *buffer,
 }
 
 static void
+gtk_text_view_insert_text_handler (GtkTextBuffer *buffer,
+                                   GtkTextIter   *iter,
+                                   char          *text,
+                                   int            len,
+                                   gpointer       data)
+{
+  GtkTextView *text_view = data;
+  int position;
+  int length;
+
+  position = gtk_text_iter_get_offset (iter);
+  length = g_utf8_strlen (text, len);
+
+  gtk_accessible_text_update_contents (GTK_ACCESSIBLE_TEXT (text_view),
+                                       GTK_ACCESSIBLE_TEXT_CONTENT_CHANGE_INSERT,
+                                       position - length,
+                                       position);
+}
+
+static void
+gtk_text_view_delete_range_handler (GtkTextBuffer *buffer,
+                                    GtkTextIter   *start,
+                                    GtkTextIter   *end,
+                                    gpointer       data)
+{
+  GtkTextView *text_view = data;
+
+  gtk_accessible_text_update_contents (GTK_ACCESSIBLE_TEXT (text_view),
+                                       GTK_ACCESSIBLE_TEXT_CONTENT_CHANGE_REMOVE,
+                                       gtk_text_iter_get_offset (start),
+                                       gtk_text_iter_get_offset (end));
+}
+
+static void
 gtk_text_view_toggle_overwrite (GtkTextView *text_view)
 {
   GtkTextViewPrivate *priv = text_view->priv;
@@ -7096,7 +7429,7 @@ gtk_text_view_toggle_overwrite (GtkTextView *text_view)
 }
 
 /**
- * gtk_text_view_get_overwrite: (attributes org.gtk.Method.get_property=overwrite)
+ * gtk_text_view_get_overwrite:
  * @text_view: a `GtkTextView`
  *
  * Returns whether the `GtkTextView` is in overwrite mode or not.
@@ -7112,7 +7445,7 @@ gtk_text_view_get_overwrite (GtkTextView *text_view)
 }
 
 /**
- * gtk_text_view_set_overwrite: (attributes org.gtk.Method.set_property=overwrite)
+ * gtk_text_view_set_overwrite:
  * @text_view: a `GtkTextView`
  * @overwrite: %TRUE to turn on overwrite mode, %FALSE to turn it off
  *
@@ -7130,7 +7463,7 @@ gtk_text_view_set_overwrite (GtkTextView *text_view,
 }
 
 /**
- * gtk_text_view_set_accepts_tab: (attributes org.gtk.Method.set_property=accepts-tab)
+ * gtk_text_view_set_accepts_tab:
  * @text_view: A `GtkTextView`
  * @accepts_tab: %TRUE if pressing the Tab key should insert a tab
  *    character, %FALSE, if pressing the Tab key should move the
@@ -7141,6 +7474,8 @@ gtk_text_view_set_overwrite (GtkTextView *text_view,
  * If @accepts_tab is %TRUE, a tab character is inserted. If @accepts_tab
  * is %FALSE the keyboard focus is moved to the next widget in the focus
  * chain.
+ *
+ * Focus can always be moved using <kbd>Ctrl</kbd>+<kbd>Tab</kbd>.
  */
 void
 gtk_text_view_set_accepts_tab (GtkTextView *text_view,
@@ -7159,7 +7494,7 @@ gtk_text_view_set_accepts_tab (GtkTextView *text_view,
 }
 
 /**
- * gtk_text_view_get_accepts_tab: (attributes org.gtk.Method.get_property=accepts-tab)
+ * gtk_text_view_get_accepts_tab:
  * @text_view: A `GtkTextView`
  *
  * Returns whether pressing the <kbd>Tab</kbd> key inserts a tab characters.
@@ -7378,7 +7713,7 @@ selection_data_free (SelectionData *data)
 
   g_object_unref (data->buffer);
 
-  g_slice_free (SelectionData, data);
+  g_free (data);
 }
 
 static gboolean
@@ -7419,6 +7754,9 @@ gtk_text_view_drag_gesture_update (GtkGestureDrag *gesture,
   SelectionData *data;
   GdkDevice *device;
   GtkTextIter cursor;
+  GtkTextIter orig_start, orig_end;
+  GtkTextIter start, end;
+  GtkTextBuffer *buffer;
 
   data = g_object_get_qdata (G_OBJECT (gesture), quark_text_selection_data);
   sequence = gtk_gesture_single_get_current_sequence (GTK_GESTURE_SINGLE (gesture));
@@ -7430,8 +7768,7 @@ gtk_text_view_drag_gesture_update (GtkGestureDrag *gesture,
 
   device = gdk_event_get_device (event);
 
-  is_touchscreen = gtk_simulate_touchscreen () ||
-                   gdk_device_get_source (device) == GDK_SOURCE_TOUCHSCREEN;
+  is_touchscreen = gdk_device_get_source (device) == GDK_SOURCE_TOUCHSCREEN;
 
   get_iter_from_gesture (text_view, text_view->priv->drag_gesture,
                          &cursor, NULL, NULL);
@@ -7478,22 +7815,19 @@ gtk_text_view_drag_gesture_update (GtkGestureDrag *gesture,
 
   g_assert (data != NULL);
 
+  buffer = get_buffer (text_view);
+
+  gtk_text_buffer_get_iter_at_mark (buffer, &orig_start, data->orig_start);
+  gtk_text_buffer_get_iter_at_mark (buffer, &orig_end, data->orig_end);
+
   /* Text selection */
   if (data->granularity == SELECT_CHARACTERS)
     {
       move_mark_to_pointer_and_scroll (text_view, "insert");
+      gtk_text_buffer_get_selection_bounds (buffer, &start, &end);
     }
   else
     {
-      GtkTextIter start, end;
-      GtkTextIter orig_start, orig_end;
-      GtkTextBuffer *buffer;
-
-      buffer = get_buffer (text_view);
-
-      gtk_text_buffer_get_iter_at_mark (buffer, &orig_start, data->orig_start);
-      gtk_text_buffer_get_iter_at_mark (buffer, &orig_end, data->orig_end);
-
       get_iter_from_gesture (text_view, text_view->priv->drag_gesture,
                              &cursor, NULL, NULL);
 
@@ -7509,6 +7843,10 @@ gtk_text_view_drag_gesture_update (GtkGestureDrag *gesture,
       gtk_text_view_scroll_mark_onscreen (text_view,
 					  gtk_text_buffer_get_insert (buffer));
     }
+
+  if (gtk_text_iter_compare (&orig_start, &start) != 0 ||
+      gtk_text_iter_compare (&orig_end, &end) != 0)
+    gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
 
   /* If we had to scroll offscreen, insert a timeout to do so
    * again. Note that in the timeout, even if the mouse doesn't
@@ -7543,14 +7881,16 @@ gtk_text_view_drag_gesture_end (GtkGestureDrag *gesture,
   GtkTextViewPrivate *priv;
   GdkEvent *event;
   GdkDevice *device;
+  guint32 timestamp = GDK_CURRENT_TIME;
 
   priv = text_view->priv;
   sequence = gtk_gesture_single_get_current_sequence (GTK_GESTURE_SINGLE (gesture));
+  timestamp = gtk_event_controller_get_current_event_time (GTK_EVENT_CONTROLLER (gesture));
 
   clicked_in_selection =
     g_object_get_qdata (G_OBJECT (gesture), quark_text_selection_data) == NULL;
   g_object_set_qdata (G_OBJECT (gesture), quark_text_selection_data, NULL);
-  gtk_text_view_unobscure_mouse_cursor (text_view);
+  gtk_text_view_unobscure_mouse_cursor (text_view, timestamp);
 
   if (priv->scroll_timeout != 0)
     {
@@ -7559,7 +7899,7 @@ gtk_text_view_drag_gesture_end (GtkGestureDrag *gesture,
     }
 
   if (priv->magnifier_popover)
-    gtk_widget_hide (priv->magnifier_popover);
+    gtk_widget_set_visible (priv->magnifier_popover, FALSE);
 
   if (!drag_gesture_get_text_surface_coords (gesture, text_view,
                                              &start_x, &start_y, &x, &y))
@@ -7571,8 +7911,7 @@ gtk_text_view_drag_gesture_end (GtkGestureDrag *gesture,
 
   event = gtk_gesture_get_last_event (GTK_GESTURE (gesture), sequence);
   device = gdk_event_get_device (event);
-  is_touchscreen = gtk_simulate_touchscreen () ||
-    gdk_device_get_source (device) == GDK_SOURCE_TOUCHSCREEN;
+  is_touchscreen = gdk_device_get_source (device) == GDK_SOURCE_TOUCHSCREEN;
 
   if ((is_touchscreen || clicked_in_selection) &&
       !gtk_drag_check_threshold_double (GTK_WIDGET (text_view), 0, 0, offset_x, offset_y))
@@ -7606,7 +7945,7 @@ gtk_text_view_start_selection_drag (GtkTextView          *text_view,
   SelectionData *data;
 
   priv = text_view->priv;
-  data = g_slice_new0 (SelectionData);
+  data = g_new0 (SelectionData, 1);
   data->granularity = granularity;
 
   buffer = get_buffer (text_view);
@@ -7687,7 +8026,7 @@ gtk_text_view_end_selection_drag (GtkTextView *text_view)
     }
 
   if (priv->magnifier_popover)
-    gtk_widget_hide (priv->magnifier_popover);
+    gtk_widget_set_visible (priv->magnifier_popover, FALSE);
 
   return TRUE;
 }
@@ -7702,7 +8041,6 @@ gtk_text_view_set_attributes_from_style (GtkTextView        *text_view,
 {
   GtkCssStyle *style;
   const GdkRGBA black = { 0, };
-  const GdkRGBA *color;
   const GdkRGBA *decoration_color;
   GtkTextDecorationLine decoration_line;
   GtkTextDecorationStyle decoration_style;
@@ -7712,12 +8050,10 @@ gtk_text_view_set_attributes_from_style (GtkTextView        *text_view,
   if (!values->appearance.fg_rgba)
     values->appearance.fg_rgba = gdk_rgba_copy (&black);
 
-  style = gtk_css_node_get_style (gtk_widget_get_css_node (GTK_WIDGET (text_view)));
+  style = gtk_css_node_get_style (gtk_widget_get_css_node (GTK_WIDGET (text_view)));;
 
-  color = gtk_css_color_value_get_rgba (style->background->background_color);
-  *values->appearance.bg_rgba = *color;
-  color = gtk_css_color_value_get_rgba (style->core->color);
-  *values->appearance.fg_rgba = *color;
+  *values->appearance.bg_rgba = *gtk_css_color_value_get_rgba (style->used->background_color);
+  *values->appearance.fg_rgba = *gtk_css_color_value_get_rgba (style->used->color);
 
   if (values->font)
     pango_font_description_free (values->font);
@@ -7728,9 +8064,7 @@ gtk_text_view_set_attributes_from_style (GtkTextView        *text_view,
 
   decoration_line = _gtk_css_text_decoration_line_value_get (style->font_variant->text_decoration_line);
   decoration_style = _gtk_css_text_decoration_style_value_get (style->font_variant->text_decoration_style);
-  decoration_color = gtk_css_color_value_get_rgba (style->font_variant->text_decoration_color
-                                                   ? style->font_variant->text_decoration_color
-                                                   : style->core->color);
+  decoration_color = gtk_css_color_value_get_rgba (style->used->text_decoration_color);
 
   if (decoration_line & GTK_CSS_TEXT_DECORATION_LINE_UNDERLINE)
     {
@@ -7756,8 +8090,7 @@ gtk_text_view_set_attributes_from_style (GtkTextView        *text_view,
   else
     {
       values->appearance.underline = PANGO_UNDERLINE_NONE;
-      gdk_rgba_free (values->appearance.underline_rgba);
-      values->appearance.underline_rgba = NULL;
+      g_clear_pointer (&values->appearance.underline_rgba, gdk_rgba_free);
     }
 
   if (decoration_line & GTK_CSS_TEXT_DECORATION_LINE_OVERLINE)
@@ -7771,8 +8104,7 @@ gtk_text_view_set_attributes_from_style (GtkTextView        *text_view,
   else
     {
       values->appearance.overline = PANGO_OVERLINE_NONE;
-      gdk_rgba_free (values->appearance.overline_rgba);
-      values->appearance.overline_rgba = NULL;
+      g_clear_pointer (&values->appearance.overline_rgba, gdk_rgba_free);
     }
 
   if (decoration_line & GTK_CSS_TEXT_DECORATION_LINE_LINE_THROUGH)
@@ -7786,15 +8118,13 @@ gtk_text_view_set_attributes_from_style (GtkTextView        *text_view,
   else
     {
       values->appearance.strikethrough = FALSE;
-      gdk_rgba_free (values->appearance.strikethrough_rgba);
-      values->appearance.strikethrough_rgba = NULL;
+      g_clear_pointer (&values->appearance.strikethrough_rgba, gdk_rgba_free);
     }
 
   /* letter-spacing */
-  values->letter_spacing = _gtk_css_number_value_get (style->font->letter_spacing, 100) * PANGO_SCALE;
+  values->letter_spacing = gtk_css_number_value_get (style->font->letter_spacing, 100) * PANGO_SCALE;
 
   /* line-height */
-
   values->line_height = gtk_css_line_height_value_get (style->font->line_height);
   values->line_height_is_absolute = FALSE;
   if (values->line_height != 0.0)
@@ -7922,8 +8252,6 @@ gtk_text_view_ensure_layout (GtkTextView *text_view)
 
       style->left_margin = priv->left_margin;
       style->right_margin = priv->right_margin;
-      priv->layout->right_padding = priv->right_padding;
-      priv->layout->left_padding = priv->left_padding;
 
       style->indent = priv->indent;
       style->tabs = priv->tabs ? pango_tab_array_copy (priv->tabs) : NULL;
@@ -7949,10 +8277,19 @@ gtk_text_view_ensure_layout (GtkTextView *text_view)
     }
 }
 
+GtkTextLayout *
+gtk_text_view_get_layout (GtkTextView *text_view)
+{
+  GtkTextViewPrivate *priv = text_view->priv;
+
+  gtk_text_view_ensure_layout (text_view);
+  return priv->layout;
+}
+
 GtkTextAttributes*
 gtk_text_view_get_default_attributes (GtkTextView *text_view)
 {
-  g_return_val_if_fail (GTK_IS_TEXT_VIEW (text_view), NULL);
+  g_return_val_if_fail (GTK_IS_TEXT_VIEW (text_view), gtk_text_attributes_new());
 
   gtk_text_view_ensure_layout (text_view);
 
@@ -8319,7 +8656,7 @@ gtk_text_view_set_hadjustment_values (GtkTextView *text_view)
   priv = text_view->priv;
 
   screen_width = SCREEN_WIDTH (text_view);
-  old_value = gtk_adjustment_get_value (priv->hadjustment);
+  old_value = quantize_value (priv->hadjustment, GTK_WIDGET (text_view));
   new_upper = MAX (screen_width, priv->width);
 
   g_object_set (priv->hadjustment,
@@ -8349,7 +8686,7 @@ gtk_text_view_set_vadjustment_values (GtkTextView *text_view)
   priv = text_view->priv;
 
   screen_height = SCREEN_HEIGHT (text_view);
-  old_value = gtk_adjustment_get_value (priv->vadjustment);
+  old_value = quantize_value (priv->vadjustment, GTK_WIDGET (text_view));
   new_upper = MAX (screen_height, priv->height);
 
   g_object_set (priv->vadjustment,
@@ -8380,8 +8717,9 @@ gtk_text_view_value_changed (GtkAdjustment *adjustment,
   GtkTextViewPrivate *priv;
   GtkTextIter iter;
   int line_top;
-  int dx = 0;
-  int dy = 0;
+  double dx = 0;
+  double dy = 0;
+  double value;
 
   priv = text_view->priv;
 
@@ -8395,23 +8733,25 @@ gtk_text_view_value_changed (GtkAdjustment *adjustment,
              adjustment == priv->hadjustment ? "hadjustment" : adjustment == priv->vadjustment ? "vadjustment" : "none",
              adjustment ? gtk_adjustment_get_value (adjustment) : 0.0));
 
+  value = quantize_value (adjustment, GTK_WIDGET (text_view));
+
   if (adjustment == priv->hadjustment)
     {
-      dx = priv->xoffset - (int)gtk_adjustment_get_value (adjustment);
-      priv->xoffset = (int)gtk_adjustment_get_value (adjustment) - priv->left_padding;
+      dx = priv->xoffset - value;
+      priv->xoffset = value;
     }
   else if (adjustment == priv->vadjustment)
     {
-      dy = priv->yoffset - (int)gtk_adjustment_get_value (adjustment) + priv->top_margin ;
+      dy = priv->yoffset - value + priv->top_margin;
       priv->yoffset -= dy;
 
       if (priv->layout)
         {
-          gtk_text_layout_get_line_at_y (priv->layout, &iter, gtk_adjustment_get_value (adjustment), &line_top);
+          gtk_text_layout_get_line_at_y (priv->layout, &iter, value, &line_top);
 
           gtk_text_buffer_move_mark (get_buffer (text_view), priv->first_para_mark, &iter);
 
-          priv->first_para_pixels = gtk_adjustment_get_value (adjustment) - line_top;
+          priv->first_para_pixels = value - line_top;
         }
     }
 
@@ -8420,7 +8760,7 @@ gtk_text_view_value_changed (GtkAdjustment *adjustment,
       if (gtk_widget_get_realized (GTK_WIDGET (text_view)))
         {
           if (priv->selection_bubble)
-            gtk_widget_hide (priv->selection_bubble);
+            gtk_widget_set_visible (priv->selection_bubble, FALSE);
         }
     }
 
@@ -8482,14 +8822,25 @@ gtk_text_view_commit_handler (GtkIMContext  *context,
                               const char    *str,
                               GtkTextView   *text_view)
 {
-  gtk_text_view_commit_text (text_view, str);
+  GdkDisplay *display;
+  GdkSeat *seat;
+  GdkDevice *device;
+  guint32 timestamp;
+
+  display = gtk_widget_get_display (GTK_WIDGET (text_view));
+  seat = gdk_display_get_default_seat (display);
+  device = gdk_seat_get_pointer (seat);
+  timestamp = gdk_device_get_timestamp (device);
+
+  gtk_text_view_commit_text (text_view, str, timestamp);
   gtk_text_view_reset_blink_time (text_view);
   gtk_text_view_pend_cursor_blink (text_view);
 }
 
 static void
 gtk_text_view_commit_text (GtkTextView   *text_view,
-                           const char    *str)
+                           const char    *str,
+                           guint32        timestamp)
 {
   GtkTextViewPrivate *priv;
   gboolean had_selection;
@@ -8498,7 +8849,7 @@ gtk_text_view_commit_text (GtkTextView   *text_view,
 
   priv = text_view->priv;
 
-  gtk_text_view_obscure_mouse_cursor (text_view);
+  gtk_text_view_obscure_mouse_cursor (text_view, timestamp);
   gtk_text_buffer_begin_user_action (get_buffer (text_view));
 
   had_selection = gtk_text_buffer_get_selection_bounds (get_buffer (text_view), &begin, &end);
@@ -8572,10 +8923,19 @@ gtk_text_view_preedit_changed_handler (GtkIMContext *context,
   PangoAttrList *attrs;
   int cursor_pos;
   GtkTextIter iter;
+  GdkDisplay *display;
+  GdkSeat *seat;
+  GdkDevice *device;
+  guint32 timestamp;
+
+  display = gtk_widget_get_display (GTK_WIDGET (text_view));
+  seat = gdk_display_get_default_seat (display);
+  device = gdk_seat_get_pointer (seat);
+  timestamp = gdk_device_get_timestamp (device);
 
   priv = text_view->priv;
 
-  gtk_text_view_obscure_mouse_cursor (text_view);
+  gtk_text_view_obscure_mouse_cursor (text_view, timestamp);
   gtk_text_buffer_get_iter_at_mark (priv->buffer, &iter,
 				    gtk_text_buffer_get_insert (priv->buffer));
 
@@ -8623,11 +8983,11 @@ gtk_text_view_retrieve_surrounding_handler (GtkIMContext  *context,
   gboolean flip;
 
   gtk_text_buffer_get_iter_at_mark (text_view->priv->buffer, &start,
-                                    gtk_text_buffer_get_insert (text_view->priv->buffer));
-  gtk_text_buffer_get_iter_at_mark (text_view->priv->buffer, &end,
                                     gtk_text_buffer_get_selection_bound (text_view->priv->buffer));
+  gtk_text_buffer_get_iter_at_mark (text_view->priv->buffer, &end,
+                                    gtk_text_buffer_get_insert (text_view->priv->buffer));
 
-  flip = gtk_text_iter_compare (&start, &end) < 0;
+  flip = gtk_text_iter_compare (&start, &end) > 0;
 
   gtk_text_iter_order (&start, &end);
 
@@ -8653,13 +9013,13 @@ gtk_text_view_retrieve_surrounding_handler (GtkIMContext  *context,
 
   if (flip)
     {
-      anchor_pos = strlen (pre);
-      cursor_pos = anchor_pos + strlen (sel);
+      cursor_pos = strlen (pre);
+      anchor_pos = cursor_pos + strlen (sel);
     }
   else
     {
-      cursor_pos = strlen (pre);
-      anchor_pos = cursor_pos + strlen (sel);
+      anchor_pos = strlen (pre);
+      cursor_pos = anchor_pos + strlen (sel);
     }
 
   text = g_strconcat (pre, sel, post, NULL);
@@ -8715,10 +9075,12 @@ gtk_text_view_mark_set_handler (GtkTextBuffer     *buffer,
       text_view->priv->virtual_cursor_x = -1;
       text_view->priv->virtual_cursor_y = -1;
       gtk_text_view_update_im_spot_location (text_view);
+      gtk_accessible_text_update_caret_position (GTK_ACCESSIBLE_TEXT (text_view));
       need_reset = TRUE;
     }
   else if (mark == gtk_text_buffer_get_selection_bound (buffer))
     {
+      gtk_accessible_text_update_selection_bound (GTK_ACCESSIBLE_TEXT (text_view));
       need_reset = TRUE;
     }
 
@@ -8794,7 +9156,7 @@ hide_selection_bubble (GtkTextView *text_view)
   GtkTextViewPrivate *priv = text_view->priv;
 
   if (priv->selection_bubble && gtk_widget_get_visible (priv->selection_bubble))
-    gtk_widget_hide (priv->selection_bubble);
+    gtk_widget_set_visible (priv->selection_bubble, FALSE);
 }
 
 static void
@@ -9032,6 +9394,10 @@ gtk_text_view_do_popup (GtkTextView *text_view,
       gtk_popover_set_has_arrow (GTK_POPOVER (priv->popup_menu), FALSE);
       gtk_widget_set_halign (priv->popup_menu, GTK_ALIGN_START);
 
+      gtk_accessible_update_property (GTK_ACCESSIBLE (priv->popup_menu),
+                                      GTK_ACCESSIBLE_PROPERTY_LABEL, _("Context menu"),
+                                      -1);
+
       g_object_unref (model);
     }
 
@@ -9053,18 +9419,20 @@ gtk_text_view_do_popup (GtkTextView *text_view,
           GdkSurface *surface;
           double px, py;
           double nx, ny;
+          graphene_point_t p;
 
           native = gtk_widget_get_native (GTK_WIDGET (text_view));
           surface = gtk_native_get_surface (native);
           gdk_surface_get_device_position (surface, device, &px, &py, NULL);
           gtk_native_get_surface_transform (native, &nx, &ny);
 
-          gtk_widget_translate_coordinates (GTK_WIDGET (gtk_widget_get_native (GTK_WIDGET (text_view))),
-                                           GTK_WIDGET (text_view),
-                                           px - nx, py - ny,
-                                           &px, &py);
-          rect.x = px;
-          rect.y = py;
+          if (!gtk_widget_compute_point (GTK_WIDGET (gtk_widget_get_native (GTK_WIDGET (text_view))),
+                                         GTK_WIDGET (text_view),
+                                         &GRAPHENE_POINT_INIT (px - nx, py - ny),
+                                         &p))
+            graphene_point_init (&p, px - nx, px - nx);
+          rect.x = p.x;
+          rect.y = p.y;
         }
 
       gtk_popover_set_pointing_to (GTK_POPOVER (priv->popup_menu), &rect);
@@ -9196,7 +9564,8 @@ append_bubble_item (GtkTextView *text_view,
   muxer = _gtk_widget_get_action_muxer (GTK_WIDGET (text_view), FALSE);
   if (muxer)
     {
-      gtk_action_muxer_query_action (muxer, action_name, &enabled, &param_type, &state_type, NULL, NULL);
+      if (!gtk_action_muxer_query_action (muxer, action_name, &enabled, &param_type, &state_type, NULL, NULL))
+        return;
 
       if (!enabled)
         return;
@@ -9274,7 +9643,7 @@ gtk_text_view_selection_bubble_popup_show (gpointer user_data)
   rect.height += 10;
 
   gtk_popover_set_pointing_to (GTK_POPOVER (priv->selection_bubble), &rect);
-  gtk_widget_show (priv->selection_bubble);
+  gtk_widget_set_visible (priv->selection_bubble, TRUE);
 
   return G_SOURCE_REMOVE;
 }
@@ -9287,7 +9656,7 @@ gtk_text_view_selection_bubble_popup_unset (GtkTextView *text_view)
   priv = text_view->priv;
 
   if (priv->selection_bubble)
-    gtk_widget_hide (priv->selection_bubble);
+    gtk_widget_set_visible (priv->selection_bubble, FALSE);
 
   if (priv->selection_bubble_timeout_id)
     {
@@ -9370,7 +9739,7 @@ text_window_new (GtkWidget *widget)
   GtkTextWindow *win;
   GtkCssNode *widget_node;
 
-  win = g_slice_new (GtkTextWindow);
+  win = g_new (GtkTextWindow, 1);
 
   win->type = GTK_TEXT_WINDOW_TEXT;
   win->widget = widget;
@@ -9396,7 +9765,7 @@ text_window_free (GtkTextWindow *win)
 {
   gtk_css_node_set_parent (win->css_node, NULL);
 
-  g_slice_free (GtkTextWindow, win);
+  g_free (win);
 }
 
 static void
@@ -9555,7 +9924,7 @@ anchored_child_new (GtkWidget          *child,
 {
   AnchoredChild *vc;
 
-  vc = g_slice_new0 (AnchoredChild);
+  vc = g_new0 (AnchoredChild, 1);
   vc->link.data = vc;
   vc->widget = g_object_ref (child);
   vc->anchor = g_object_ref (anchor);
@@ -9582,7 +9951,7 @@ anchored_child_free (AnchoredChild *child)
   g_object_unref (child->anchor);
   g_object_unref (child->widget);
 
-  g_slice_free (AnchoredChild, child);
+  g_free (child);
 }
 
 static void
@@ -9887,7 +10256,7 @@ gtk_text_view_move_visually (GtkTextView *text_view,
 }
 
 /**
- * gtk_text_view_set_input_purpose: (attributes org.gtk.Method.set_property=input-purpose)
+ * gtk_text_view_set_input_purpose:
  * @text_view: a `GtkTextView`
  * @purpose: the purpose
  *
@@ -9914,10 +10283,12 @@ gtk_text_view_set_input_purpose (GtkTextView     *text_view,
 }
 
 /**
- * gtk_text_view_get_input_purpose: (attributes org.gtk.Method.get_property=input-purpose)
+ * gtk_text_view_get_input_purpose:
  * @text_view: a `GtkTextView`
  *
  * Gets the `input-purpose` of the `GtkTextView`.
+ *
+ * Returns: the input purpose
  */
 GtkInputPurpose
 gtk_text_view_get_input_purpose (GtkTextView *text_view)
@@ -9934,7 +10305,7 @@ gtk_text_view_get_input_purpose (GtkTextView *text_view)
 }
 
 /**
- * gtk_text_view_set_input_hints: (attributes org.gtk.Method.set_property=input-hints)
+ * gtk_text_view_set_input_hints:
  * @text_view: a `GtkTextView`
  * @hints: the hints
  *
@@ -9962,10 +10333,12 @@ gtk_text_view_set_input_hints (GtkTextView   *text_view,
 }
 
 /**
- * gtk_text_view_get_input_hints: (attributes org.gtk.Method.get_property=input-hints)
+ * gtk_text_view_get_input_hints:
  * @text_view: a `GtkTextView`
  *
  * Gets the `input-hints` of the `GtkTextView`.
+ *
+ * Returns: the input hints
  */
 GtkInputHints
 gtk_text_view_get_input_hints (GtkTextView *text_view)
@@ -9982,7 +10355,7 @@ gtk_text_view_get_input_hints (GtkTextView *text_view)
 }
 
 /**
- * gtk_text_view_set_monospace: (attributes org.gtk.Method.set_property=monospace)
+ * gtk_text_view_set_monospace:
  * @text_view: a `GtkTextView`
  * @monospace: %TRUE to request monospace styling
  *
@@ -10011,7 +10384,7 @@ gtk_text_view_set_monospace (GtkTextView *text_view,
 }
 
 /**
- * gtk_text_view_get_monospace: (attributes org.gtk.Method.get_property=monospace)
+ * gtk_text_view_get_monospace:
  * @text_view: a `GtkTextView`
  *
  * Gets whether the `GtkTextView` uses monospace styling.
@@ -10061,7 +10434,6 @@ gtk_text_view_insert_emoji (GtkTextView *text_view)
 
       gtk_widget_set_parent (chooser, GTK_WIDGET (text_view));
       g_signal_connect (chooser, "emoji-picked", G_CALLBACK (emoji_picked), text_view);
-      g_signal_connect_swapped (chooser, "hide", G_CALLBACK (gtk_widget_grab_focus), text_view);
     }
 
   buffer = get_buffer (text_view);
@@ -10096,7 +10468,7 @@ gtk_text_view_insert_emoji (GtkTextView *text_view)
 }
 
 /**
- * gtk_text_view_set_extra_menu: (attributes org.gtk.Method.set_property=extra-menu)
+ * gtk_text_view_set_extra_menu:
  * @text_view: a `GtkTextView`
  * @model: (nullable): a `GMenuModel`
  *
@@ -10121,7 +10493,7 @@ gtk_text_view_set_extra_menu (GtkTextView *text_view,
 }
 
 /**
- * gtk_text_view_get_extra_menu: (attributes org.gtk.Method.get_property=extra-menu)
+ * gtk_text_view_get_extra_menu:
  * @text_view: a `GtkTextView`
  *
  * Gets the menu model that gets added to the context menu
@@ -10242,3 +10614,413 @@ gtk_text_view_get_key_controller (GtkTextView *text_view)
 {
   return text_view->priv->key_controller;
 }
+
+static double
+quantize_value (GtkAdjustment *adjustment,
+                GtkWidget     *widget)
+{
+  GtkNative *native;
+  GdkSurface *surface;
+  double inv_scale;
+
+  g_assert (GTK_IS_ADJUSTMENT (adjustment));
+  g_assert (GTK_IS_WIDGET (widget));
+
+  if (!(native = gtk_widget_get_native (widget)) ||
+      !(surface = gtk_native_get_surface (native)))
+    return (int)gtk_adjustment_get_value (adjustment);
+
+  inv_scale = 1. / gdk_surface_get_scale (surface);
+
+  return round (gtk_adjustment_get_value (adjustment) / inv_scale) * inv_scale;
+}
+
+/* {{{ GtkAccessibleText implementation */
+
+static GBytes *
+gtk_text_view_accessible_text_get_contents (GtkAccessibleText *self,
+                                            unsigned int       start,
+                                            unsigned int       end)
+{
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (self));
+  GtkTextIter start_iter, end_iter;
+  char *string;
+
+  gtk_text_buffer_get_iter_at_offset (buffer, &start_iter, start);
+  gtk_text_buffer_get_iter_at_offset (buffer, &end_iter, end == G_MAXUINT ? -1 : end);
+
+  string = gtk_text_buffer_get_text (buffer, &start_iter, &end_iter, FALSE);
+
+  return g_bytes_new_take (string, strlen (string) + 1);
+}
+
+static GBytes *
+gtk_text_view_accessible_text_get_contents_at (GtkAccessibleText            *self,
+                                               unsigned int                  offset,
+                                               GtkAccessibleTextGranularity  granularity,
+                                               unsigned int                 *start,
+                                               unsigned int                 *end)
+{
+  GtkTextViewPrivate *priv = GTK_TEXT_VIEW (self)->priv;
+  GtkTextLayout *text_layout = priv->layout;
+  GtkTextBuffer *text_buffer;
+  GtkTextIter iter;
+  GtkTextLine *line;
+  PangoLayout *line_layout;
+  char *string;
+  unsigned int line_start, line_end, line_offset;
+
+  text_buffer = gtk_text_layout_get_buffer (text_layout);
+
+  gtk_text_buffer_get_iter_at_offset (text_buffer, &iter, offset);
+  line = _gtk_text_iter_get_text_line (&iter);
+  line_offset = gtk_text_iter_get_offset (&iter) - gtk_text_iter_get_line_offset (&iter);
+
+  line_layout = gtk_text_layout_get_line_display (text_layout, line, FALSE)->layout;
+  string = gtk_pango_get_string_at (line_layout, offset - line_offset, granularity, &line_start, &line_end);
+
+  if (start != NULL)
+    *start = line_offset + line_start;
+  if (end != NULL)
+    *end = line_offset + line_end;
+
+  return g_bytes_new_take (string, strlen (string));
+}
+
+static unsigned int
+gtk_text_view_accessible_text_get_caret_position (GtkAccessibleText *self)
+{
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (self));
+  GtkTextMark *insert;
+  GtkTextIter iter;
+
+  insert = gtk_text_buffer_get_insert (buffer);
+  gtk_text_buffer_get_iter_at_mark (buffer, &iter, insert);
+
+  return gtk_text_iter_get_offset (&iter);
+}
+
+static gboolean
+gtk_text_view_accessible_text_get_selection (GtkAccessibleText       *self,
+                                             gsize                   *n_ranges,
+                                             GtkAccessibleTextRange **ranges)
+{
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (self));
+  GtkTextIter start_iter, end_iter;
+  int start, end;
+
+   if (!gtk_text_buffer_get_selection_bounds (buffer, &start_iter, &end_iter))
+     {
+       *n_ranges = 0;
+       return FALSE;
+     }
+
+  start = gtk_text_iter_get_offset (&start_iter);
+  end = gtk_text_iter_get_offset (&end_iter);
+
+  *n_ranges = 1;
+
+  *ranges = g_new (GtkAccessibleTextRange, 1);
+  (*ranges)[0].start = start;
+  (*ranges)[0].length = end - start;
+
+  return TRUE;
+}
+
+static gboolean
+gtk_text_view_accessible_text_get_attributes (GtkAccessibleText        *self,
+                                              unsigned int              offset,
+                                              gsize                    *n_ranges,
+                                              GtkAccessibleTextRange  **ranges,
+                                              char                   ***attribute_names,
+                                              char                   ***attribute_values)
+{
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (self));
+  GHashTable *attrs = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
+  GHashTableIter iter;
+  gpointer key, value;
+  guint n_attrs, i;
+  int start, end;
+
+  gtk_text_buffer_add_run_attributes (buffer, offset, attrs, &start, &end);
+
+  n_attrs = g_hash_table_size (attrs);
+  if (n_attrs == 0)
+    {
+      g_hash_table_unref (attrs);
+      *n_ranges = 0;
+      *ranges = NULL;
+      *attribute_names = NULL;
+      *attribute_values = NULL;
+      return FALSE;
+    }
+
+  *n_ranges = n_attrs;
+  *ranges = g_new (GtkAccessibleTextRange, n_attrs);
+  *attribute_names = g_new (char *, n_attrs + 1);
+  *attribute_values = g_new (char *, n_attrs + 1);
+
+  i = 0;
+  g_hash_table_iter_init (&iter, attrs);
+  while (g_hash_table_iter_next (&iter, &key, &value))
+    {
+      ((*ranges)[i]).start = start;
+      ((*ranges)[i]).length = end - start;
+
+      (*attribute_names)[i] = g_strdup (key);
+      (*attribute_values)[i] = g_strdup (value);
+
+      i += 1;
+    }
+
+  (*attribute_names)[n_attrs] = NULL;
+  (*attribute_values)[n_attrs] = NULL;
+
+  return TRUE;
+}
+
+void
+gtk_text_view_add_default_attributes (GtkTextView *view,
+                                      GHashTable  *attributes)
+{
+  GtkTextAttributes *text_attrs;
+  PangoFontDescription *font;
+
+  text_attrs = gtk_text_view_get_default_attributes (view);
+
+  font = text_attrs->font;
+
+  if (font)
+    {
+      char **names, **values;
+
+      gtk_pango_get_font_attributes (font, &names, &values);
+
+      for (unsigned i = 0; names[i] != NULL; i++)
+        g_hash_table_insert (attributes,
+                             g_steal_pointer (&names[i]),
+                             g_steal_pointer (&values[i]));
+
+      g_free (names);
+      g_free (values);
+    }
+
+#define ADD_STR_ATTR(ht,name,value) \
+  g_hash_table_insert ((ht), g_strdup ((name)), g_strdup ((value)))
+
+#define ADD_BOOL_ATTR(ht,name,value) \
+  g_hash_table_insert ((ht), g_strdup ((name)), (value) ? g_strdup ("true") : g_strdup ("false"))
+
+#define ADD_COLOR_ATTR(ht,name,color) G_STMT_START { \
+  char *__value = g_strdup_printf ("%u,%u,%u", \
+                                   (guint) ((color)->red * 65535), \
+                                   (guint) ((color)->green * 65535), \
+                                   (guint) ((color)->blue * 65535)); \
+  g_hash_table_insert (ht, g_strdup (name), __value); \
+} G_STMT_END
+
+#define ADD_FLOAT_ATTR(ht,name,value) G_STMT_START { \
+  char *__value = g_strdup_printf ("%g", (value)); \
+  g_hash_table_insert (ht, g_strdup (name), __value); \
+} G_STMT_END
+
+#define ADD_INT_ATTR(ht,name,value) G_STMT_START { \
+  char *__value = g_strdup_printf ("%i", (value)); \
+  g_hash_table_insert (ht, g_strdup (name), __value); \
+} G_STMT_END
+
+  ADD_STR_ATTR (attributes, "justification", gtk_justification_to_string (text_attrs->justification));
+  ADD_STR_ATTR (attributes, "direction", gtk_text_direction_to_string (text_attrs->direction));
+  ADD_STR_ATTR (attributes, "wrap-mode", gtk_wrap_mode_to_string (text_attrs->wrap_mode));
+  ADD_STR_ATTR (attributes, "underline", pango_underline_to_string (text_attrs->appearance.underline));
+
+  ADD_BOOL_ATTR (attributes, "editable", text_attrs->editable);
+  ADD_BOOL_ATTR (attributes, "invisible", text_attrs->invisible);
+  ADD_BOOL_ATTR (attributes, "bg-full-height", text_attrs->bg_full_height);
+  ADD_BOOL_ATTR (attributes, "strikethrough", text_attrs->appearance.strikethrough);
+
+  ADD_COLOR_ATTR (attributes, "bg-color", text_attrs->appearance.bg_rgba);
+  ADD_COLOR_ATTR (attributes, "fg-color", text_attrs->appearance.fg_rgba);
+
+  ADD_FLOAT_ATTR (attributes, "scale", text_attrs->font_scale);
+
+  ADD_STR_ATTR (attributes, "language", (const char *) text_attrs->language);
+
+  ADD_INT_ATTR (attributes, "rise", text_attrs->appearance.rise);
+  ADD_INT_ATTR (attributes, "pixels-inside-wrap", text_attrs->pixels_inside_wrap);
+  ADD_INT_ATTR (attributes, "pixels-below-lines", text_attrs->pixels_below_lines);
+  ADD_INT_ATTR (attributes, "pixels-above-lines", text_attrs->pixels_above_lines);
+  ADD_INT_ATTR (attributes, "indent", text_attrs->indent);
+  ADD_INT_ATTR (attributes, "left-margin", text_attrs->left_margin);
+  ADD_INT_ATTR (attributes, "right-margin", text_attrs->right_margin);
+
+#undef ADD_STR_ATTR
+#undef ADD_BOOL_ATTR
+#undef ADD_COLOR_ATTR
+#undef ADD_FLOAT_ATTR
+#undef ADD_INT_ATTR
+
+  gtk_text_attributes_unref (text_attrs);
+}
+
+/*< private >
+ * gtk_text_view_get_attributes_run:
+ * @self: a text view
+ * @offset: the offset, in characters
+ * @include_defaults: whether the default attributes should be included
+ * @start: (out): the beginning of the run, in characters
+ * @end: (out): the end of the run, in characters
+ *
+ * Retrieves the text attributes at the given offset.
+ *
+ * The serialization format is private to GTK, but conforms to the AT-SPI
+ * text attributes for default attribute names.
+ *
+ * Returns: (transfer full) (element-type utf8,utf8): a dictionary of
+ *   text attributes
+ */
+GHashTable *
+gtk_text_view_get_attributes_run (GtkTextView *self,
+                                  int          offset,
+                                  gboolean     include_defaults,
+                                  int         *start,
+                                  int         *end)
+{
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer (self);
+  GHashTable *attrs = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
+
+  if (include_defaults)
+    gtk_text_view_add_default_attributes (self, attrs);
+
+  gtk_text_buffer_add_run_attributes (buffer, offset, attrs, start, end);
+
+  return attrs;
+}
+
+static void
+gtk_text_view_accessible_text_get_default_attributes (GtkAccessibleText   *self,
+                                                      char              ***attribute_names,
+                                                      char              ***attribute_values)
+{
+  GHashTable *attrs = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
+  GHashTableIter iter;
+  gpointer key, value;
+  guint n_attrs, i;
+
+  gtk_text_view_add_default_attributes (GTK_TEXT_VIEW (self), attrs);
+
+  n_attrs = g_hash_table_size (attrs);
+  if (n_attrs == 0)
+    {
+      g_hash_table_unref (attrs);
+      *attribute_names = NULL;
+      *attribute_values = NULL;
+      return;
+    }
+
+  *attribute_names = g_new (char *, n_attrs + 1);
+  *attribute_values = g_new (char *, n_attrs + 1);
+
+  i = 0;
+  g_hash_table_iter_init (&iter, attrs);
+  while (g_hash_table_iter_next (&iter, &key, &value))
+    {
+      (*attribute_names)[i] = g_strdup (key);
+      (*attribute_values)[i] = g_strdup (value);
+
+      i += 1;
+    }
+
+  (*attribute_names)[n_attrs] = NULL;
+  (*attribute_values)[n_attrs] = NULL;
+
+  g_hash_table_unref (attrs);
+}
+
+static gboolean
+gtk_text_view_accessible_text_get_extents (GtkAccessibleText *self,
+                                           unsigned int       start,
+                                           unsigned int       end,
+                                           graphene_rect_t   *extents)
+{
+  GtkTextBuffer *buffer;
+  GtkTextIter start_iter, end_iter;
+  cairo_region_t *region;
+  GdkRectangle rect;
+
+  buffer = get_buffer (GTK_TEXT_VIEW (self));
+  gtk_text_buffer_get_iter_at_offset (buffer, &start_iter, start);
+  gtk_text_buffer_get_iter_at_offset (buffer, &end_iter, end);
+
+  region = cairo_region_create ();
+  do
+    {
+      gtk_text_view_get_iter_location (GTK_TEXT_VIEW (self), &start_iter, &rect);
+      cairo_region_union_rectangle (region, &rect);
+
+      gtk_text_iter_forward_to_line_end (&start_iter);
+      gtk_text_iter_order (&start_iter, &end_iter);
+
+      gtk_text_view_get_iter_location (GTK_TEXT_VIEW (self), &end_iter, &rect);
+      cairo_region_union_rectangle (region, &rect);
+
+      gtk_text_iter_forward_line (&start_iter);
+    }
+  while (gtk_text_iter_compare (&start_iter, &end_iter) < 0);
+
+  cairo_region_get_extents (region, &rect);
+  cairo_region_destroy (region);
+
+  gtk_text_view_buffer_to_window_coords (GTK_TEXT_VIEW (self),
+                                         GTK_TEXT_WINDOW_TEXT,
+                                         rect.x, rect.y,
+                                         &rect.x, &rect.y);
+  _text_window_to_widget_coords (GTK_TEXT_VIEW (self), &rect.x, &rect.y);
+
+  extents->origin.x = rect.x;
+  extents->origin.y = rect.y;
+  extents->size.width = rect.width;
+  extents->size.height = rect.height;
+
+  return TRUE;
+}
+
+static gboolean
+gtk_text_view_accessible_text_get_offset (GtkAccessibleText      *self,
+                                          const graphene_point_t *point,
+                                          unsigned int           *offset)
+{
+  GtkTextView *text_view = GTK_TEXT_VIEW (self);
+  int x, y;
+  GtkTextIter iter;
+
+  x = point->x;
+  y = point->y;
+
+  _widget_to_text_surface_coords (text_view, &x, &y);
+  gtk_text_view_window_to_buffer_coords (text_view, GTK_TEXT_WINDOW_TEXT, x, y, &x, &y);
+
+  if (!gtk_text_view_get_iter_at_location (text_view, &iter, x, y))
+    return FALSE;
+
+  *offset = gtk_text_iter_get_offset (&iter);
+
+  return TRUE;
+}
+
+static void
+gtk_text_view_accessible_text_init (GtkAccessibleTextInterface *iface)
+{
+  iface->get_contents = gtk_text_view_accessible_text_get_contents;
+  iface->get_contents_at = gtk_text_view_accessible_text_get_contents_at;
+  iface->get_caret_position = gtk_text_view_accessible_text_get_caret_position;
+  iface->get_selection = gtk_text_view_accessible_text_get_selection;
+  iface->get_attributes = gtk_text_view_accessible_text_get_attributes;
+  iface->get_default_attributes = gtk_text_view_accessible_text_get_default_attributes;
+  iface->get_extents = gtk_text_view_accessible_text_get_extents;
+  iface->get_offset = gtk_text_view_accessible_text_get_offset;
+}
+
+/* }}} */
+
+/* vim:set foldmethod=marker: */

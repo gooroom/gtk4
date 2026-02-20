@@ -42,25 +42,16 @@
 #include "gskroundedrectprivate.h"
 
 #include "gskdebugprivate.h"
+#include "gskrectprivate.h"
 
 #include <math.h>
 
-static void
-gsk_rounded_rect_normalize_in_place (GskRoundedRect *self)
+static float
+gsk_rounded_rect_get_corner_scale_factor (GskRoundedRect *self)
 {
   float factor = 1.0;
   float corners;
-  guint i;
 
-  graphene_rect_normalize (&self->bounds);
-
-  for (i = 0; i < 4; i++)
-    {
-      self->corner[i].width = MAX (self->corner[i].width, 0);
-      self->corner[i].height = MAX (self->corner[i].height, 0);
-    }
-
-  /* clamp border radius, following CSS specs */
   corners = self->corner[GSK_CORNER_TOP_LEFT].width + self->corner[GSK_CORNER_TOP_RIGHT].width;
   if (corners > self->bounds.size.width)
     factor = MIN (factor, self->bounds.size.width / corners);
@@ -77,25 +68,45 @@ gsk_rounded_rect_normalize_in_place (GskRoundedRect *self)
   if (corners > self->bounds.size.height)
     factor = MIN (factor, self->bounds.size.height / corners);
 
+  return factor;
+}
+
+static void
+gsk_rounded_rect_normalize_in_place (GskRoundedRect *self)
+{
+  float factor;
+  guint i;
+
+  graphene_rect_normalize (&self->bounds);
+
+  for (i = 0; i < 4; i++)
+    {
+      self->corner[i].width = MAX (self->corner[i].width, 0);
+      self->corner[i].height = MAX (self->corner[i].height, 0);
+    }
+
+  /* clamp border radius, following CSS specs */
+  factor = gsk_rounded_rect_get_corner_scale_factor (self);
+
   for (i = 0; i < 4; i++)
     graphene_size_scale (&self->corner[i], factor, &self->corner[i]);
 }
 
 /**
  * gsk_rounded_rect_init:
- * @self: The `GskRoundedRect` to initialize
+ * @self: the rounded rectangle to initialize
  * @bounds: a `graphene_rect_t` describing the bounds
  * @top_left: the rounding radius of the top left corner
  * @top_right: the rounding radius of the top right corner
  * @bottom_right: the rounding radius of the bottom right corner
  * @bottom_left: the rounding radius of the bottom left corner
  *
- * Initializes the given `GskRoundedRect` with the given values.
+ * Initializes a rounded rectangle with the given values.
  *
- * This function will implicitly normalize the `GskRoundedRect`
+ * This function will implicitly normalize the rounded rectangle
  * before returning.
  *
- * Returns: (transfer none): the initialized rectangle
+ * Returns: (transfer none): the initialized rounded rectangle
  */
 GskRoundedRect *
 gsk_rounded_rect_init (GskRoundedRect        *self,
@@ -118,15 +129,15 @@ gsk_rounded_rect_init (GskRoundedRect        *self,
 
 /**
  * gsk_rounded_rect_init_copy:
- * @self: a `GskRoundedRect`
- * @src: a `GskRoundedRect`
+ * @self: the rounded rectangle to initialize
+ * @src: another rounded rectangle
  *
- * Initializes @self using the given @src rectangle.
+ * Initializes a rounded rectangle with a copy.
  *
- * This function will not normalize the `GskRoundedRect`,
+ * This function will not normalize the rounded rectangle,
  * so make sure the source is normalized.
  *
- * Returns: (transfer none): the initialized rectangle
+ * Returns: (transfer none): the initialized rounded rectangle
  */
 GskRoundedRect *
 gsk_rounded_rect_init_copy (GskRoundedRect       *self,
@@ -139,14 +150,14 @@ gsk_rounded_rect_init_copy (GskRoundedRect       *self,
 
 /**
  * gsk_rounded_rect_init_from_rect:
- * @self: a `GskRoundedRect`
+ * @self: the rounded rectangle to initialize
  * @bounds: a `graphene_rect_t`
  * @radius: the border radius
  *
- * Initializes @self to the given @bounds and sets the radius
- * of all four corners to @radius.
+ * Initializes a rounded rectangle to the given bounds
+ * and sets the radius of all four corners equally.
  *
- * Returns: (transfer none): the initialized rectangle
+ * Returns: (transfer none): the initialized rounded rectangle
  **/
 GskRoundedRect *
 gsk_rounded_rect_init_from_rect (GskRoundedRect        *self,
@@ -160,15 +171,15 @@ gsk_rounded_rect_init_from_rect (GskRoundedRect        *self,
 
 /**
  * gsk_rounded_rect_normalize:
- * @self: a `GskRoundedRect`
+ * @self: a rounded rectangle
  *
- * Normalizes the passed rectangle.
+ * Normalizes a rounded rectangle.
  *
- * This function will ensure that the bounds of the rectangle
+ * This function will ensure that the bounds of the rounded rectangle
  * are normalized and ensure that the corner values are positive
  * and the corners do not overlap.
  *
- * Returns: (transfer none): the normalized rectangle
+ * Returns: (transfer none): the normalized rounded rectangle
  */
 GskRoundedRect *
 gsk_rounded_rect_normalize (GskRoundedRect *self)
@@ -180,15 +191,15 @@ gsk_rounded_rect_normalize (GskRoundedRect *self)
 
 /**
  * gsk_rounded_rect_offset:
- * @self: a `GskRoundedRect`
+ * @self: a rounded rectangle
  * @dx: the horizontal offset
  * @dy: the vertical offset
  *
- * Offsets the bound's origin by @dx and @dy.
+ * Offsets the rounded rectangle's origin by @dx and @dy.
  *
- * The size and corners of the rectangle are unchanged.
+ * The size and corners of the rounded rectangle are unchanged.
  *
- * Returns: (transfer none): the offset rectangle
+ * Returns: (transfer none): the offset rounded rectangle
  */
 GskRoundedRect *
 gsk_rounded_rect_offset (GskRoundedRect *self,
@@ -228,23 +239,23 @@ border_radius_shrink (graphene_size_t       *corner,
 
 /**
  * gsk_rounded_rect_shrink:
- * @self: The `GskRoundedRect` to shrink or grow
- * @top: How far to move the top side downwards
- * @right: How far to move the right side to the left
- * @bottom: How far to move the bottom side upwards
- * @left: How far to move the left side to the right
+ * @self: the rounded rectangle to shrink or grow
+ * @top: how far to move the top side downwards
+ * @right: how far to move the right side to the left
+ * @bottom: how far to move the bottom side upwards
+ * @left: how far to move the left side to the right
  *
- * Shrinks (or grows) the given rectangle by moving the 4 sides
+ * Shrinks (or grows) a rounded rectangle by moving the 4 sides
  * according to the offsets given.
  *
  * The corner radii will be changed in a way that tries to keep
  * the center of the corner circle intact. This emulates CSS behavior.
  *
- * This function also works for growing rectangles if you pass
- * negative values for the @top, @right, @bottom or @left.
+ * This function also works for growing rounded rectangles
+ * if you pass negative values for the @top, @right, @bottom or @left.
  *
- * Returns: (transfer none): the resized `GskRoundedRect`
- **/
+ * Returns: (transfer none): the resized rounded rectangle
+ */
 GskRoundedRect *
 gsk_rounded_rect_shrink (GskRoundedRect *self,
                          float           top,
@@ -297,11 +308,11 @@ gsk_rounded_rect_scale_affine (GskRoundedRect       *dest,
 
   g_assert (dest != src);
 
-  graphene_rect_scale (&src->bounds, scale_x, scale_y, &dest->bounds);
-  graphene_rect_offset (&dest->bounds, dx, dy);
+  gsk_rect_scale (&src->bounds, scale_x, scale_y, &dest->bounds);
+  gsk_rect_init_offset (&dest->bounds, &dest->bounds, &GRAPHENE_POINT_INIT (dx, dy));
 
-  scale_x = fabs (scale_x);
-  scale_y = fabs (scale_y);
+  scale_x = fabsf (scale_x);
+  scale_y = fabsf (scale_y);
 
   for (guint i = 0; i < 4; i++)
     {
@@ -310,16 +321,64 @@ gsk_rounded_rect_scale_affine (GskRoundedRect       *dest,
     }
 }
 
+/* The permutation of corners that is induced
+ * by the dihedral transform.
+ */
+static GskCorner
+gsk_corner_dihedral (GskCorner   corner,
+                     GdkDihedral dihedral)
+{
+  static const GskCorner p[8][4] = {
+    [GDK_DIHEDRAL_NORMAL]      = { 0, 1, 2, 3 },
+    [GDK_DIHEDRAL_90]          = { 3, 0, 1, 2 },
+    [GDK_DIHEDRAL_180]         = { 2, 3, 0, 1 },
+    [GDK_DIHEDRAL_270]         = { 1, 2, 3, 0 },
+    [GDK_DIHEDRAL_FLIPPED]     = { 1, 0, 3, 2 },
+    [GDK_DIHEDRAL_FLIPPED_90]  = { 0, 3, 2, 1 },
+    [GDK_DIHEDRAL_FLIPPED_180] = { 3, 2, 1, 0 },
+    [GDK_DIHEDRAL_FLIPPED_270] = { 2, 1, 0, 3 },
+  };
+
+  return p[dihedral][corner];
+}
+
+void
+gsk_rounded_rect_dihedral (GskRoundedRect       *dest,
+                           const GskRoundedRect *src,
+                           GdkDihedral           dihedral)
+{
+  gsk_rect_dihedral (&src->bounds, dihedral, &dest->bounds);
+
+  if (gdk_dihedral_swaps_xy (dihedral))
+    {
+      for (guint i = 0; i < 4; i++)
+        {
+          GskCorner c = gsk_corner_dihedral ((GskCorner)i, dihedral);
+          dest->corner[i].width = src->corner[c].height;
+          dest->corner[i].height = src->corner[c].width;
+        }
+    }
+  else
+    {
+      for (guint i = 0; i < 4; i++)
+        {
+          GskCorner c = gsk_corner_dihedral ((GskCorner)i, dihedral);
+          dest->corner[i].width = src->corner[c].width;
+          dest->corner[i].height = src->corner[c].height;
+        }
+    }
+}
+
 /*<private>
  * gsk_rounded_rect_is_circular:
- * @self: the `GskRoundedRect` to check
+ * @self: the rounded rectangle to check
  *
- * Checks if all corners of @self are quarter-circles (as
- * opposed to quarter-ellipses).
+ * Checks if all corners of a rounded rectangle are quarter-circles
+ * (as opposed to quarter-ellipses).
  *
  * Note that different corners can still have different radii.
  *
- * Returns: %TRUE if the rectangle is circular.
+ * Returns: true if the rounded rectangle is circular
  */
 gboolean
 gsk_rounded_rect_is_circular (const GskRoundedRect *self)
@@ -335,15 +394,15 @@ gsk_rounded_rect_is_circular (const GskRoundedRect *self)
 
 /**
  * gsk_rounded_rect_is_rectilinear:
- * @self: the `GskRoundedRect` to check
+ * @self: the rounded rectangle to check
  *
- * Checks if all corners of @self are right angles and the
- * rectangle covers all of its bounds.
+ * Checks if all corners of a rounded rectangle are right angles
+ * and the rectangle covers all of its bounds.
  *
  * This information can be used to decide if [ctor@Gsk.ClipNode.new]
  * or [ctor@Gsk.RoundedClipNode.new] should be called.
  *
- * Returns: %TRUE if the rectangle is rectilinear
+ * Returns: true if the rounded rectangle is rectilinear
  **/
 gboolean
 gsk_rounded_rect_is_rectilinear (const GskRoundedRect *self)
@@ -423,12 +482,12 @@ gsk_rounded_rect_locate_point (const GskRoundedRect   *self,
 
 /**
  * gsk_rounded_rect_contains_point:
- * @self: a `GskRoundedRect`
+ * @self: a rounded rectangle
  * @point: the point to check
  *
- * Checks if the given @point is inside the rounded rectangle.
+ * Checks if the given point is inside the rounded rectangle.
  *
- * Returns: %TRUE if the @point is inside the rounded rectangle
+ * Returns: true if the point is inside the rounded rectangle
  **/
 gboolean
 gsk_rounded_rect_contains_point (const GskRoundedRect   *self,
@@ -439,12 +498,12 @@ gsk_rounded_rect_contains_point (const GskRoundedRect   *self,
 
 /**
  * gsk_rounded_rect_contains_rect:
- * @self: a `GskRoundedRect`
+ * @self: a rounded rectangle
  * @rect: the rectangle to check
  *
- * Checks if the given @rect is contained inside the rounded rectangle.
+ * Checks if the given rectangle is contained inside the rounded rectangle.
  *
- * Returns: %TRUE if the @rect is fully contained inside the rounded rectangle
+ * Returns: true if the @rect is fully contained inside the rounded rectangle
  **/
 gboolean
 gsk_rounded_rect_contains_rect (const GskRoundedRect  *self,
@@ -496,18 +555,19 @@ gsk_rounded_rect_contains_rect (const GskRoundedRect  *self,
 
 /**
  * gsk_rounded_rect_intersects_rect:
- * @self: a `GskRoundedRect`
+ * @self: a rounded rectangle
  * @rect: the rectangle to check
  *
- * Checks if part of the given @rect is contained inside the rounded rectangle.
+ * Checks if part a rectangle is contained
+ * inside the rounded rectangle.
  *
- * Returns: %TRUE if the @rect intersects with the rounded rectangle
+ * Returns: true if the @rect intersects with the rounded rectangle
  */
 gboolean
 gsk_rounded_rect_intersects_rect (const GskRoundedRect  *self,
                                   const graphene_rect_t *rect)
 {
-  if (!graphene_rect_intersection (&self->bounds, rect, NULL))
+  if (!gsk_rect_intersects (&self->bounds, rect))
     return FALSE;
 
   /* If the bounding boxes intersect but the rectangles don't,
@@ -519,8 +579,320 @@ gsk_rounded_rect_intersects_rect (const GskRoundedRect  *self,
       gsk_rounded_rect_locate_point (self, &GRAPHENE_POINT_INIT (rect->origin.x, rect->origin.y + rect->size.height)) == OUTSIDE_TOP_RIGHT ||
       gsk_rounded_rect_locate_point (self, &GRAPHENE_POINT_INIT (rect->origin.x + rect->size.width, rect->origin.y + rect->size.height)) == OUTSIDE_TOP_LEFT)
     return FALSE;
+return TRUE;
+}
 
+#define rect_point0(r) ((r)->origin)
+#define rect_point1(r) (GRAPHENE_POINT_INIT ((r)->origin.x + (r)->size.width, (r)->origin.y))
+#define rect_point2(r) (GRAPHENE_POINT_INIT ((r)->origin.x + (r)->size.width, (r)->origin.y + (r)->size.height))
+#define rect_point3(r) (GRAPHENE_POINT_INIT ((r)->origin.x, (r)->origin.y + (r)->size.height))
+
+#define rounded_rect_corner0(r)                                                        \
+  (GRAPHENE_RECT_INIT((r)->bounds.origin.x,                                               \
+                      (r)->bounds.origin.y,                                               \
+                      (r)->corner[0].width, (r)->corner[0].height))
+#define rounded_rect_corner1(r) \
+  (GRAPHENE_RECT_INIT((r)->bounds.origin.x + (r)->bounds.size.width - (r)->corner[1].width,   \
+                      (r)->bounds.origin.y, \
+                      (r)->corner[1].width, (r)->corner[1].height))
+#define rounded_rect_corner2(r) \
+  (GRAPHENE_RECT_INIT((r)->bounds.origin.x + (r)->bounds.size.width - (r)->corner[2].width,   \
+                      (r)->bounds.origin.y + (r)->bounds.size.height - (r)->corner[2].height, \
+                      (r)->corner[2].width, (r)->corner[2].height))
+#define rounded_rect_corner3(r)                                                     \
+  (GRAPHENE_RECT_INIT((r)->bounds.origin.x,                                               \
+                      (r)->bounds.origin.y + (r)->bounds.size.height - (r)->corner[3].height, \
+                      (r)->corner[3].width, (r)->corner[3].height))
+
+enum {
+  BELOW,
+  INNER,
+  ABOVE
+};
+
+static inline void
+classify_point (const graphene_point_t *p, const graphene_rect_t *rect, int *px, int *py)
+{
+  if (p->x <= rect->origin.x)
+    *px = BELOW;
+  else if (p->x >= rect->origin.x + rect->size.width)
+    *px = ABOVE;
+  else
+    *px = INNER;
+
+  if (p->y <= rect->origin.y)
+    *py = BELOW;
+  else if (p->y >= rect->origin.y + rect->size.height)
+    *py = ABOVE;
+  else
+    *py = INNER;
+}
+
+GskRoundedRectIntersection
+gsk_rounded_rect_intersect_with_rect (const GskRoundedRect  *self,
+                                      const graphene_rect_t *rect,
+                                      GskRoundedRect        *result)
+{
+  int px, py, qx, qy, rx, ry;
+
+  if (!gsk_rect_intersection (&self->bounds, rect, &result->bounds))
+    return GSK_INTERSECTION_EMPTY;
+
+  classify_point (&rect_point0 (rect), &rounded_rect_corner0 (self), &px, &py);
+
+  if (px == BELOW && py == BELOW)
+    {
+      classify_point (&rect_point2 (rect), &rounded_rect_corner0 (self), &qx, &qy);
+
+      if (qx == BELOW || qy == BELOW)
+        return GSK_INTERSECTION_EMPTY;
+      else if (qx == INNER && qy == INNER &&
+               gsk_rounded_rect_locate_point (self, &rect_point2 (rect)) != INSIDE)
+        {
+          classify_point (&rect_point2 (rect), &rounded_rect_corner2 (self), &rx, &ry);
+          if (rx == BELOW || ry == BELOW)
+            return GSK_INTERSECTION_EMPTY;
+        }
+      else if (qx == ABOVE && qy == ABOVE)
+        result->corner[0] = self->corner[0];
+      else
+        return GSK_INTERSECTION_NOT_REPRESENTABLE;
+    }
+  else if ((px == INNER || py == INNER) &&
+           gsk_rounded_rect_locate_point (self, &rect_point0 (rect)) != INSIDE)
+    {
+      if (gsk_rounded_rect_locate_point (self, &rect_point2 (rect)) == OUTSIDE_TOP_LEFT)
+        return GSK_INTERSECTION_EMPTY;
+      else
+        return GSK_INTERSECTION_NOT_REPRESENTABLE;
+    }
+  else
+    result->corner[0].width = result->corner[0].height = 0;
+
+  classify_point (&rect_point1 (rect), &rounded_rect_corner1 (self), &px, &py);
+
+  if (px == ABOVE && py == BELOW)
+    {
+      classify_point (&rect_point3 (rect), &rounded_rect_corner1 (self), &qx, &qy);
+
+      if (qx == ABOVE || qy == BELOW)
+        return GSK_INTERSECTION_EMPTY;
+      else if (qx == INNER && qy == INNER &&
+               gsk_rounded_rect_locate_point (self, &rect_point3 (rect)) != INSIDE)
+        {
+          classify_point (&rect_point3 (rect), &rounded_rect_corner3 (self), &rx, &ry);
+          if (rx == ABOVE || ry == BELOW)
+            return GSK_INTERSECTION_EMPTY;
+        }
+      else if (qx == BELOW && qy == ABOVE)
+        result->corner[1] = self->corner[1];
+      else
+        return GSK_INTERSECTION_NOT_REPRESENTABLE;
+    }
+  else if ((px == INNER || py == INNER) &&
+           gsk_rounded_rect_locate_point (self, &rect_point1 (rect)) != INSIDE)
+    {
+      if (gsk_rounded_rect_locate_point (self, &rect_point3 (rect)) == OUTSIDE_TOP_RIGHT)
+        return GSK_INTERSECTION_EMPTY;
+      else
+        return GSK_INTERSECTION_NOT_REPRESENTABLE;
+    }
+  else
+    result->corner[1].width = result->corner[1].height = 0;
+
+  classify_point (&rect_point2 (rect), &rounded_rect_corner2 (self), &px, &py);
+
+  if (px == ABOVE && py == ABOVE)
+    {
+      classify_point (&rect_point0 (rect), &rounded_rect_corner2 (self), &qx, &qy);
+
+      if (qx == ABOVE || qy == ABOVE)
+        return GSK_INTERSECTION_EMPTY;
+      else if (qx == INNER && qy == INNER &&
+               gsk_rounded_rect_locate_point (self, &rect_point0 (rect)) != INSIDE)
+        {
+
+          classify_point (&rect_point2 (rect), &rounded_rect_corner0 (self), &rx, &ry);
+          if (rx == ABOVE || ry == ABOVE)
+            return GSK_INTERSECTION_EMPTY;
+        }
+      else if (qx == BELOW && qy == BELOW)
+        result->corner[2] = self->corner[2];
+      else
+        return GSK_INTERSECTION_NOT_REPRESENTABLE;
+    }
+  else if ((px == INNER || py == INNER) &&
+           gsk_rounded_rect_locate_point (self, &rect_point2 (rect)) != INSIDE)
+    {
+      if (gsk_rounded_rect_locate_point (self, &rect_point0 (rect)) == OUTSIDE_BOTTOM_RIGHT)
+        return GSK_INTERSECTION_EMPTY;
+      else
+        return GSK_INTERSECTION_NOT_REPRESENTABLE;
+    }
+  else
+    result->corner[2].width = result->corner[2].height = 0;
+
+  classify_point (&rect_point3 (rect), &rounded_rect_corner3 (self), &px, &py);
+
+  if (px == BELOW && py == ABOVE)
+    {
+      classify_point (&rect_point1 (rect), &rounded_rect_corner3 (self), &qx, &qy);
+
+      if (qx == BELOW || qy == ABOVE)
+        return GSK_INTERSECTION_EMPTY;
+      else if (qx == INNER && qy == INNER &&
+               gsk_rounded_rect_locate_point (self, &rect_point1 (rect)) != INSIDE)
+        {
+          classify_point (&rect_point1 (rect), &rounded_rect_corner1 (self), &rx, &ry);
+          if (rx == BELOW || ry == ABOVE)
+            return GSK_INTERSECTION_EMPTY;
+        }
+      else if (qx == ABOVE && qy == BELOW)
+        result->corner[3] = self->corner[3];
+      else
+        return GSK_INTERSECTION_NOT_REPRESENTABLE;
+    }
+  else if ((px == INNER || py == INNER) &&
+           gsk_rounded_rect_locate_point (self, &rect_point3 (rect)) != INSIDE)
+    {
+      if (gsk_rounded_rect_locate_point (self, &rect_point1 (rect)) == OUTSIDE_BOTTOM_LEFT)
+        return GSK_INTERSECTION_EMPTY;
+      else
+        return GSK_INTERSECTION_NOT_REPRESENTABLE;
+    }
+  else
+    result->corner[3].width = result->corner[3].height = 0;
+
+  return GSK_INTERSECTION_NONEMPTY;
+}
+
+static gboolean
+check_nonintersecting_corner (const GskRoundedRect *out,
+                              const GskRoundedRect *in,
+                              GskCorner             corner,
+                              float                 diff_x,
+                              float                 diff_y,
+                              GskRoundedRect       *result)
+{
+  g_assert (diff_x >= 0);
+  g_assert (diff_y >= 0);
+
+  if (out->corner[corner].width < diff_x ||
+      out->corner[corner].height < diff_y ||
+      (out->corner[corner].width <= in->corner[corner].width + diff_x &&
+       out->corner[corner].height <= in->corner[corner].height + diff_y))
+    {
+      result->corner[corner] = in->corner[corner];
+      return TRUE;
+    }
+
+  if (diff_x > 0 || diff_y > 0)
+    return FALSE;
+
+  if (out->corner[corner].width > in->corner[corner].width &&
+      out->corner[corner].height > in->corner[corner].height)
+    {
+      result->corner[corner] = out->corner[corner];
+      return TRUE;
+    }
+
+  return FALSE;
+}
+
+/* a is outside in x direction, b is outside in y direction */
+static gboolean
+check_intersecting_corner (const GskRoundedRect *a,
+                           const GskRoundedRect *b,
+                           GskCorner             corner,
+                           float                 diff_x,
+                           float                 diff_y,
+                           GskRoundedRect       *result)
+{
+  g_assert (diff_x > 0);
+  g_assert (diff_y > 0);
+
+  if (diff_x < a->corner[corner].width ||
+      diff_x > a->bounds.size.width - a->corner[corner].width - a->corner[OPPOSITE_CORNER_X (corner)].width ||
+      diff_y < b->corner[corner].height ||
+      diff_y > b->bounds.size.height - b->corner[corner].height - b->corner[OPPOSITE_CORNER_Y (corner)].height)
+    return FALSE;
+
+  result->corner[corner] = GRAPHENE_SIZE_INIT (0, 0);
   return TRUE;
+}
+
+static gboolean
+check_corner (const GskRoundedRect *a,
+              const GskRoundedRect *b,
+              GskCorner             corner,
+              float                 diff_x,
+              float                 diff_y,
+              GskRoundedRect       *result)
+{
+  if (diff_x >= 0)
+    {
+      if (diff_y >= 0)
+        {
+          return check_nonintersecting_corner (a, b, corner, diff_x, diff_y, result);
+        }
+      else if (diff_x == 0)
+        {
+          return check_nonintersecting_corner (b, a, corner, 0, - diff_y, result);
+        }
+      else
+        {
+          return check_intersecting_corner (a, b, corner, diff_x, - diff_y, result);
+        }
+    }
+  else
+    {
+      if (diff_y <= 0)
+        {
+          return check_nonintersecting_corner (b, a, corner, - diff_x, - diff_y, result);
+        }
+      else
+        {
+          return check_intersecting_corner (b, a, corner, - diff_x, diff_y, result);
+        }
+    }
+                    
+}
+
+GskRoundedRectIntersection
+gsk_rounded_rect_intersection (const GskRoundedRect *a,
+                               const GskRoundedRect *b,
+                               GskRoundedRect       *result)
+{
+  float top, left, bottom, right;
+
+  if (!gsk_rect_intersection (&a->bounds, &b->bounds, &result->bounds))
+    return GSK_INTERSECTION_EMPTY;
+
+  left = b->bounds.origin.x - a->bounds.origin.x;
+  top = b->bounds.origin.y - a->bounds.origin.y;
+  right = a->bounds.origin.x + a->bounds.size.width - b->bounds.origin.x - b->bounds.size.width;
+  bottom = a->bounds.origin.y + a->bounds.size.height - b->bounds.origin.y - b->bounds.size.height;
+
+  if (check_corner (a, b,
+                    GSK_CORNER_TOP_LEFT,
+                    left, top,
+                    result) &&
+      check_corner (a, b,
+                    GSK_CORNER_TOP_RIGHT,
+                    right, top,
+                    result) &&
+      check_corner (a, b,
+                    GSK_CORNER_BOTTOM_LEFT,
+                    left, bottom,
+                    result) &&
+      check_corner (a, b,
+                    GSK_CORNER_BOTTOM_RIGHT,
+                    right, bottom,
+                    result) &&
+      gsk_rounded_rect_get_corner_scale_factor (result) >= 1.0)
+    return GSK_INTERSECTION_NONEMPTY;
+
+  return GSK_INTERSECTION_NOT_REPRESENTABLE;
 }
 
 static void
@@ -565,7 +937,7 @@ gsk_rounded_rect_path (const GskRoundedRect *self,
                    self->corner[GSK_CORNER_TOP_LEFT].width,
                    self->corner[GSK_CORNER_TOP_LEFT].height,
                    G_PI, 3 * G_PI_2);
-  _cairo_ellipsis (cr, 
+  _cairo_ellipsis (cr,
                    self->bounds.origin.x + self->bounds.size.width - self->corner[GSK_CORNER_TOP_RIGHT].width,
                    self->bounds.origin.y + self->corner[GSK_CORNER_TOP_RIGHT].height,
                    self->corner[GSK_CORNER_TOP_RIGHT].width,
@@ -600,13 +972,14 @@ gsk_rounded_rect_path (const GskRoundedRect *self,
  * only look at the last vec4 if they have to.
  */
 void
-gsk_rounded_rect_to_float (const GskRoundedRect *self,
-                           float                 rect[12])
+gsk_rounded_rect_to_float (const GskRoundedRect   *self,
+                           const graphene_point_t *offset,
+                           float                   rect[12])
 {
   guint i;
 
-  rect[0] = self->bounds.origin.x;
-  rect[1] = self->bounds.origin.y;
+  rect[0] = self->bounds.origin.x + offset->x;
+  rect[1] = self->bounds.origin.y + offset->y;
   rect[2] = self->bounds.size.width;
   rect[3] = self->bounds.size.height;
 
@@ -617,6 +990,13 @@ gsk_rounded_rect_to_float (const GskRoundedRect *self,
     }
 }
 
+static inline gboolean
+gsk_size_equal (const graphene_size_t *s1,
+                const graphene_size_t *s2)
+{
+  return s1->width == s2->width && s1->height == s2->height;
+}
+
 gboolean
 gsk_rounded_rect_equal (gconstpointer rect1,
                         gconstpointer rect2)
@@ -624,11 +1004,11 @@ gsk_rounded_rect_equal (gconstpointer rect1,
   const GskRoundedRect *self1 = rect1;
   const GskRoundedRect *self2 = rect2;
 
-  return graphene_rect_equal (&self1->bounds, &self2->bounds)
-      && graphene_size_equal (&self1->corner[0], &self2->corner[0])
-      && graphene_size_equal (&self1->corner[1], &self2->corner[1])
-      && graphene_size_equal (&self1->corner[2], &self2->corner[2])
-      && graphene_size_equal (&self1->corner[3], &self2->corner[3]);
+  return gsk_rect_equal (&self1->bounds, &self2->bounds)
+      && gsk_size_equal (&self1->corner[0], &self2->corner[0])
+      && gsk_size_equal (&self1->corner[1], &self2->corner[1])
+      && gsk_size_equal (&self1->corner[2], &self2->corner[2])
+      && gsk_size_equal (&self1->corner[3], &self2->corner[3]);
 }
 
 char *
@@ -649,5 +1029,93 @@ gsk_rounded_rect_to_string (const GskRoundedRect *self)
                           self->corner[2].height,
                           self->corner[3].width,
                           self->corner[3].height);
+}
 
+/*< private >
+ * gsk_rounded_rect_get_largest_cover:
+ * @self: the rounded rectangle to intersect with
+ * @rect: the rectangle to intersect
+ * @result: (out caller-allocates): The resulting rectangle
+ *
+ * Computes the largest rectangle that is fully covered by both
+ * the given rect and the rounded rectangle.
+ *
+ * In particular, this function respects corners, so
+ *
+ *     gsk_rounded_rect_get_largest_cover (self, &self->bounds, &rect)
+ *
+ * can be used to compute a decomposition for
+ * the rounded rectangle itself.
+ */
+void
+gsk_rounded_rect_get_largest_cover (const GskRoundedRect  *self,
+                                    const graphene_rect_t *rect,
+                                    graphene_rect_t       *result)
+{
+  graphene_rect_t wide, high;
+  double start, end;
+
+  wide = self->bounds;
+  start = MAX(self->corner[GSK_CORNER_TOP_LEFT].height, self->corner[GSK_CORNER_TOP_RIGHT].height);
+  end = MAX(self->corner[GSK_CORNER_BOTTOM_LEFT].height, self->corner[GSK_CORNER_BOTTOM_RIGHT].height);
+  wide.size.height -= MIN (wide.size.height, start + end);
+  wide.origin.y += start;
+  gsk_rect_intersection (&wide, rect, &wide);
+
+  high = self->bounds;
+  start = MAX(self->corner[GSK_CORNER_TOP_LEFT].width, self->corner[GSK_CORNER_BOTTOM_LEFT].width);
+  end = MAX(self->corner[GSK_CORNER_TOP_RIGHT].width, self->corner[GSK_CORNER_BOTTOM_RIGHT].width);
+  high.size.width -= MIN (high.size.width, start + end);
+  high.origin.x += start;
+  gsk_rect_intersection (&high, rect, &high);
+
+  if (wide.size.width * wide.size.height > high.size.width * high.size.height)
+    *result = wide;
+  else
+    *result = high;
+}
+
+/*< private >
+ * gsk_rounded_rect_corner_box_contains_point:
+ * @self: a rounded rectangle
+ * @corner: the corner
+ * @point: the point
+ *
+ * Returns whether @point is inside the rectangle defining
+ * the quarter ellipses of the given corner.
+ *
+ * Returns: true if @point is inside the @corner's box
+ */
+gboolean
+gsk_rounded_rect_corner_box_contains_point (const GskRoundedRect   *self,
+                                            GskCorner               corner,
+                                            const graphene_point_t *point)
+{
+  graphene_rect_t rect;
+
+  graphene_size_init_from_size (&rect.size, &self->corner[corner]);
+
+  switch (corner)
+    {
+    case GSK_CORNER_TOP_LEFT:
+      rect.origin.x = self->bounds.origin.x;
+      rect.origin.y = self->bounds.origin.y;
+      break;
+    case GSK_CORNER_TOP_RIGHT:
+      rect.origin.x = self->bounds.origin.x + self->bounds.size.width - self->corner[corner].width;
+      rect.origin.y = self->bounds.origin.y;
+      break;
+    case GSK_CORNER_BOTTOM_RIGHT:
+      rect.origin.x = self->bounds.origin.x + self->bounds.size.width - self->corner[corner].width;
+      rect.origin.y = self->bounds.origin.y + self->bounds.size.height - self->corner[corner].height;
+      break;
+    case GSK_CORNER_BOTTOM_LEFT:
+      rect.origin.x = self->bounds.origin.x;
+      rect.origin.y = self->bounds.origin.y + self->bounds.size.height - self->corner[corner].height;
+      break;
+    default:
+      g_assert_not_reached ();
+    }
+
+  return graphene_rect_contains_point (&rect, point);
 }

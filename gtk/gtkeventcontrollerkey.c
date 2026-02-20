@@ -20,8 +20,7 @@
 /**
  * GtkEventControllerKey:
  *
- * `GtkEventControllerKey` is an event controller that provides access
- * to key events.
+ * Provides access to key events.
  */
 
 #include "config.h"
@@ -193,7 +192,7 @@ gtk_event_controller_key_class_init (GtkEventControllerKeyClass *klass)
    * @controller: the object which received the signal.
    * @keyval: the pressed key.
    * @keycode: the raw code of the pressed key.
-   * @state: the bitmask, representing the state of modifier keys and pointer buttons. See `GdkModifierType`.
+   * @state: the bitmask, representing the state of modifier keys and pointer buttons.
    *
    * Emitted whenever a key is pressed.
    *
@@ -215,7 +214,7 @@ gtk_event_controller_key_class_init (GtkEventControllerKeyClass *klass)
    * @controller: the object which received the signal.
    * @keyval: the released key.
    * @keycode: the raw code of the released key.
-   * @state: the bitmask, representing the state of modifier keys and pointer buttons. See `GdkModifierType`.
+   * @state: the bitmask, representing the state of modifier keys and pointer buttons.
    *
    * Emitted whenever a key is released.
    */
@@ -233,11 +232,12 @@ gtk_event_controller_key_class_init (GtkEventControllerKeyClass *klass)
   /**
    * GtkEventControllerKey::modifiers:
    * @controller: the object which received the signal.
-   * @keyval: the released key.
    * @state: the bitmask, representing the new state of modifier keys and
-   *   pointer buttons. See `GdkModifierType`.
+   *   pointer buttons.
    *
    * Emitted whenever the state of modifier keys and pointer buttons change.
+   *
+   * Returns: whether to ignore modifiers
    */
   signals[MODIFIERS] =
     g_signal_new (I_("modifiers"),

@@ -18,8 +18,8 @@ demos = files([
   'css_shadows.c',
   'cursors.c',
   'dialog.c',
-  'drawingarea.c',
   'dnd.c',
+  'drawingarea.c',
   'editable_cells.c',
   'entry_completion.c',
   'entry_undo.c',
@@ -28,17 +28,20 @@ demos = files([
   'filtermodel.c',
   'fishbowl.c',
   'fixed.c',
+  'fixed2.c',
+  'flowbox.c',
   'fontrendering.c',
+  'font_features.c',
   'frames.c',
   'gears.c',
   'gestures.c',
   'glarea.c',
-  'gltransition.c',
   'headerbar.c',
   'hypertext.c',
   'iconscroll.c',
   'iconview.c',
   'iconview_edit.c',
+  'image_scaling.c',
   'images.c',
   'infobar.c',
   'layoutmanager.c',
@@ -46,20 +49,20 @@ demos = files([
   'links.c',
   'listbox.c',
   'listbox_controls.c',
-  'menu.c',
-  'flowbox.c',
   'list_store.c',
   'listview_applauncher.c',
   'listview_clocks.c',
   'listview_colors.c',
   'listview_filebrowser.c',
   'listview_minesweeper.c',
-  'dropdown.c',
+  'listview_selections.c',
   'listview_settings.c',
+  'listview_settings2.c',
   'listview_ucd.c',
   'listview_weather.c',
   'listview_words.c',
   'markup.c',
+  'mask.c',
   'overlay.c',
   'overlay_decorative.c',
   'paint.c',
@@ -70,6 +73,11 @@ demos = files([
   'paintable_symbolic.c',
   'panes.c',
   'password_entry.c',
+  'path_fill.c',
+  'path_maze.c',
+  'path_spinner.c',
+  'path_text.c',
+  'path_walk.c',
   'peg_solitaire.c',
   'pickers.c',
   'printing.c',
@@ -99,38 +107,39 @@ demos = files([
   'transparent.c',
   'tree_store.c',
   'video_player.c',
-  'font_features.c',
 ])
 
 gtkdemo_deps = [ libgtk_dep, ]
 
 extra_demo_sources = files([
-  'main.c',
-  'fontify.c',
-  'gtkfishbowl.c',
-  'fontplane.c',
-  'gtkgears.c',
-  'gtkshaderbin.c',
-  'gtkshadertoy.c',
-  'gtkshaderstack.c',
-  'gskshaderpaintable.c',
-  'puzzlepiece.c',
   'bluroverlay.c',
-  'demoimage.c',
-  'demotaggedentry.c',
   'demochild.c',
+  'demoimage.c',
   'demolayout.c',
+  'demotaggedentry.c',
   'demowidget.c',
   'demo2layout.c',
-  'singular_value_decomposition.c',
-  'four_point_transform.c',
   'demo2widget.c',
-  'demo3widget.c',
-  'pixbufpaintable.c',
-  'script-names.c',
-  'unicode-names.c',
-  'suggestionentry.c',
+  'demo4widget.c',
+  'fontify.c',
+  'fontplane.c',
+  'four_point_transform.c',
+  'graphwidget.c',
+  'gtkfishbowl.c',
+  'gtkshadertoy.c',
+  'gtkgears.c',
+  'hsla.c',
+  'imageview.c',
   'language-names.c',
+  'main.c',
+  'nodewidget.c',
+  'pixbufpaintable.c',
+  'puzzlepiece.c',
+  'script-names.c',
+  'settings-key.c',
+  'singular_value_decomposition.c',
+  'suggestionentry.c',
+  'unicode-names.c',
 ])
 
 if os_unix
@@ -145,25 +154,13 @@ if librsvg_dep.found()
   gtkdemo_deps += [ librsvg_dep ]
 endif
 
-gtkdemo_args = [ '-DGDK_DISABLE_DEPRECATED', '-DGTK_DISABLE_DEPRECATED', ]
-
 demos_h = custom_target('gtk4 demo header',
   output: 'demos.h',
   input: demos,
   command: [ find_program('geninclude.py'), '@OUTPUT@', '@INPUT@' ],
 )
 
-objcopy_supports_add_symbol = false
-objcopy = find_program('objcopy', required : false)
-if objcopy.found()
-  objcopy_supports_add_symbol = run_command(objcopy, '--help').stdout().contains('--add-symbol')
-endif
-
-ld = find_program('ld', required : false)
-
-if not meson.is_cross_build() and build_machine.cpu_family() != 'arm' and build_machine.system() == 'linux' and objcopy.found() and objcopy_supports_add_symbol and ld.found()
-  glib_compile_resources = find_program('glib-compile-resources')
-
+if can_use_objcopy_for_resources
   # Create the resource blob
   gtkdemo_gresource = custom_target('gtkdemo.gresource',
       input : 'demo.gresource.xml',
@@ -211,6 +208,7 @@ if not meson.is_cross_build() and build_machine.cpu_family() != 'arm' and build_
     output : 'gtkdemo_resources2.o',
     command : [objcopy,
                  '--strip-all',
+                 '--set-section-alignment', '.data=8',
                  '--add-symbol','_g_binary_gtkdemo_resource_data=.data:0',
                  '@INPUT@',
                  '@OUTPUT@'])
@@ -222,7 +220,7 @@ if not meson.is_cross_build() and build_machine.cpu_family() != 'arm' and build_
 else
   gtkdemo_resources = gnome.compile_resources('gtkdemo_resources',
     'demo.gresource.xml',
-    source_dir: '.',
+    source_dir: meson.current_source_dir()
   )
 endif
 
@@ -230,17 +228,16 @@ endif
 demo_cflags = []
 foreach flag: common_cflags
   if flag not in ['-Werror=missing-prototypes', '-Wmissing-prototypes',
-                  '-Werror=missing-declarations', '-Wmissing-declarations',
-                  '-fvisibility=hidden']
+                  '-Werror=missing-declarations', '-Wmissing-declarations']
     demo_cflags += flag
   endif
 endforeach
 
-gtkdemo_deps += [ demo_conf_h ]
+gtkdemo_deps += [ profile_conf_h ]
 
 executable('gtk4-demo',
   sources: [demos, demos_h, extra_demo_sources, gtkdemo_resources],
-  c_args: gtkdemo_args + demo_cflags,
+  c_args: demo_cflags,
   dependencies: gtkdemo_deps,
   include_directories: confinc,
   win_subsystem: 'windows',
@@ -250,7 +247,7 @@ executable('gtk4-demo',
 
 executable('gtk4-demo-application',
   sources: ['application.c', gtkdemo_resources],
-  c_args: gtkdemo_args + common_cflags,
+  c_args: common_cflags,
   dependencies: gtkdemo_deps,
   include_directories: confinc,
   win_subsystem: 'windows',

@@ -17,8 +17,7 @@
  * Author: Ryan Lortie <desrt@desrt.ca>
  */
 
-#ifndef __GTK_MENU_TRACKER_ITEM_PRIVATE_H__
-#define __GTK_MENU_TRACKER_ITEM_PRIVATE_H__
+#pragma once
 
 #include "gtkactionobservableprivate.h"
 
@@ -48,6 +47,8 @@ GtkMenuTrackerItem *   _gtk_menu_tracker_item_new                       (GtkActi
                                                                          gboolean             mac_os_mode,
                                                                          const char          *action_namespace,
                                                                          gboolean             is_separator);
+
+const char *           gtk_menu_tracker_item_get_action_name           (GtkMenuTrackerItem *self);
 
 const char *           gtk_menu_tracker_item_get_special               (GtkMenuTrackerItem *self);
 
@@ -98,4 +99,3 @@ void                    gtk_menu_tracker_item_request_submenu_shown     (GtkMenu
 
 gboolean                gtk_menu_tracker_item_get_submenu_shown         (GtkMenuTrackerItem *self);
 
-#endif

@@ -15,12 +15,13 @@
  * License along with this library. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef _GTK_INSPECTOR_EVENT_RECORDING_H_
-#define _GTK_INSPECTOR_EVENT_RECORDING_H_
+#pragma once
 
 #include <gdk/gdk.h>
 #include <gsk/gsk.h>
-#include "gsk/gskprofilerprivate.h"
+#include "gtk/gtkenums.h"
+#include "gtk/gtkwidget.h"
+#include "gtk/gtkeventcontroller.h"
 
 #include "inspector/recording.h"
 
@@ -36,11 +37,22 @@ G_BEGIN_DECLS
 
 typedef struct _GtkInspectorEventRecordingPrivate GtkInspectorEventRecordingPrivate;
 
+typedef struct
+{
+  GtkPropagationPhase phase;
+  gpointer widget;
+  GType widget_type;
+  GType controller_type;
+  GType target_type;
+  gboolean handled;
+} EventTrace;
+
 typedef struct _GtkInspectorEventRecording
 {
   GtkInspectorRecording parent;
 
   GdkEvent *event;
+  GArray *traces;
 } GtkInspectorEventRecording;
 
 typedef struct _GtkInspectorEventRecordingClass
@@ -56,9 +68,17 @@ GtkInspectorRecording *
 
 GdkEvent *      gtk_inspector_event_recording_get_event      (GtkInspectorEventRecording       *recording);
 
+void            gtk_inspector_event_recording_add_trace      (GtkInspectorEventRecording       *recording,
+                                                              GtkPropagationPhase               phase,
+                                                              GtkWidget                        *widget,
+                                                              GtkEventController               *controller,
+                                                              GtkWidget                        *target,
+                                                              gboolean                          handled);
+
+EventTrace *   gtk_inspector_event_recording_get_traces      (GtkInspectorEventRecording       *recording,
+                                                              gsize                            *n_traces);
 
 G_END_DECLS
 
-#endif // _GTK_INSPECTOR_EVENT_RECORDING_H_
 
 // vim: set et sw=2 ts=2:

@@ -47,10 +47,9 @@
  *
  */
 
-#ifndef __GTK_TEXT_CHILD_PRIVATE_H__
-#define __GTK_TEXT_CHILD_PRIVATE_H__
+#pragma once
 
-#include <gtk/gtktexttypes.h>
+#include <gtk/gtktexttypesprivate.h>
 
 G_BEGIN_DECLS
 
@@ -89,4 +88,3 @@ const char *        gtk_text_child_anchor_get_replacement (GtkTextChildAnchor *a
 
 G_END_DECLS
 
-#endif

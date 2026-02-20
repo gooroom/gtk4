@@ -18,8 +18,9 @@
 
 #include "config.h"
 
-#include "gtkcolorchooserprivate.h"
-#include "gtkcolorchooserwidget.h"
+#include "deprecated/gtkcolorchooserprivate.h"
+#include "deprecated/gtkcolorchooserwidget.h"
+#include "gtkcolorchooserwidgetprivate.h"
 #include "gtkcoloreditorprivate.h"
 #include "gtkcolorswatchprivate.h"
 #include "gtkgrid.h"
@@ -33,6 +34,8 @@
 #include "gdkrgbaprivate.h"
 
 #include <math.h>
+
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
 
 /**
  * GtkColorChooserWidget:
@@ -58,9 +61,19 @@
  * The `GtkColorChooserWidget` is used in the [class@Gtk.ColorChooserDialog]
  * to provide a dialog for selecting colors.
  *
+ * # Actions
+ *
+ * `GtkColorChooserWidget` defines a set of built-in actions:
+ *
+ * - `color.customize` activates the color editor for the given color.
+ * - `color.select` emits the [signal@Gtk.ColorChooser::color-activated] signal
+ *   for the given color.
+ *
  * # CSS names
  *
  * `GtkColorChooserWidget` has a single CSS node with name colorchooser.
+ *
+ * Deprecated: 4.10: Direct use of `GtkColorChooserWidget` is deprecated.
  */
 
 typedef struct _GtkColorChooserWidgetClass   GtkColorChooserWidgetClass;
@@ -301,8 +314,8 @@ scale_round (double value,
   return (guint)value;
 }
 
-static char *
-accessible_color_name (GdkRGBA *color)
+char *
+accessible_color_name (const GdkRGBA *color)
 {
   if (color->alpha < 1.0)
     return g_strdup_printf (_("Red %d%%, Green %d%%, Blue %d%%, Alpha %d%%"),
@@ -502,8 +515,8 @@ gtk_color_chooser_widget_activate_color_customize (GtkWidget  *widget,
 
   gtk_color_chooser_set_rgba (GTK_COLOR_CHOOSER (cc->editor), &color);
 
-  gtk_widget_hide (cc->palette);
-  gtk_widget_show (cc->editor);
+  gtk_widget_set_visible (cc->palette, FALSE);
+  gtk_widget_set_visible (cc->editor, TRUE);
   g_object_notify (G_OBJECT (cc), "show-editor");
 }
 
@@ -562,6 +575,9 @@ gtk_color_chooser_widget_init (GtkColorChooserWidget *cc)
   connect_button_signals (button, cc);
   gtk_color_swatch_set_icon (GTK_COLOR_SWATCH (button), "list-add-symbolic");
   gtk_color_swatch_set_selectable (GTK_COLOR_SWATCH (button), FALSE);
+  gtk_accessible_update_property (GTK_ACCESSIBLE (button),
+                                  GTK_ACCESSIBLE_PROPERTY_LABEL, _("Add Color"),
+                                  -1);
   gtk_box_append (GTK_BOX (box), button);
 
   cc->settings = g_settings_new ("org.gtk.gtk4.Settings.ColorChooser");
@@ -618,7 +634,7 @@ gtk_color_chooser_widget_init (GtkColorChooserWidget *cc)
       gtk_color_chooser_set_rgba (GTK_COLOR_CHOOSER (cc), &rgba);
     }
 
-  gtk_widget_hide (GTK_WIDGET (cc->editor));
+  gtk_widget_set_visible (GTK_WIDGET (cc->editor), FALSE);
 }
 
 /* GObject implementation {{{1 */
@@ -805,7 +821,6 @@ add_custom_color (GtkColorChooserWidget *cc,
   connect_custom_signals (p, cc);
 
   gtk_box_insert_child_after (GTK_BOX (cc->custom), p, gtk_widget_get_first_child (cc->custom));
-  gtk_widget_show (p);
 
   select_swatch (cc, GTK_COLOR_SWATCH (p));
   save_custom_colors (cc);

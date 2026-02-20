@@ -29,8 +29,7 @@
 /**
  * GtkWidgetPaintable:
  *
- * `GtkWidgetPaintable` is a `GdkPaintable` that displays the contents
- * of a widget.
+ * A `GdkPaintable` that displays the contents of a widget.
  *
  * `GtkWidgetPaintable` will also take care of the widget not being in a
  * state where it can be drawn (like when it isn't shown) and just draw
@@ -238,7 +237,7 @@ gtk_widget_paintable_class_init (GtkWidgetPaintableClass *klass)
   gobject_class->finalize = gtk_widget_paintable_finalize;
 
   /**
-   * GtkWidgetPaintable:widget: (attributes org.gtk.Property.get=gtk_widget_paintable_get_widget org.gtk.Property.set=gtk_widget_paintable_set_widget)
+   * GtkWidgetPaintable:widget:
    *
    * The observed widget or %NULL if none.
    */
@@ -292,7 +291,7 @@ gtk_widget_paintable_snapshot_widget (GtkWidgetPaintable *self)
 }
 
 /**
- * gtk_widget_paintable_get_widget: (attributes org.gtk.Method.get_property=widget)
+ * gtk_widget_paintable_get_widget:
  * @self: a `GtkWidgetPaintable`
  *
  * Returns the widget that is observed or %NULL if none.
@@ -308,7 +307,7 @@ gtk_widget_paintable_get_widget (GtkWidgetPaintable *self)
 }
 
 /**
- * gtk_widget_paintable_set_widget: (attributes org.gtk.Method.set_property=widget)
+ * gtk_widget_paintable_set_widget:
  * @self: a `GtkWidgetPaintable`
  * @widget: (nullable): the widget to observe
  *

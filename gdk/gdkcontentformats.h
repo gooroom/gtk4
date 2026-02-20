@@ -15,15 +15,12 @@
  * License along with this library. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef __GTK_CONTENT_FORMATS_H__
-#define __GTK_CONTENT_FORMATS_H__
+#pragma once
 
 #if !defined (__GDK_H_INSIDE__) && !defined (GTK_COMPILATION)
 #error "Only <gdk/gdk.h> can be included directly."
 #endif
 
-
-#include <gdk/gdkversionmacros.h>
 #include <gdk/gdktypes.h>
 
 G_BEGIN_DECLS
@@ -79,6 +76,9 @@ GDK_AVAILABLE_IN_ALL
 gboolean                gdk_content_formats_contain_mime_type   (const GdkContentFormats        *formats,
                                                                  const char                     *mime_type);
 
+GDK_AVAILABLE_IN_4_18
+gboolean gdk_content_formats_is_empty                           (GdkContentFormats              *formats);
+
 #define GDK_TYPE_CONTENT_FORMATS_BUILDER (gdk_content_formats_builder_get_type ())
 
 typedef struct _GdkContentFormatsBuilder GdkContentFormatsBuilder;
@@ -106,6 +106,7 @@ GDK_AVAILABLE_IN_ALL
 void                    gdk_content_formats_builder_add_gtype   (GdkContentFormatsBuilder       *builder,
                                                                  GType                           type);
 
+
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(GdkContentFormats, gdk_content_formats_unref)
 
 /* dunno where else to put this */
@@ -132,4 +133,3 @@ GdkFileList *   gdk_file_list_new_from_array (GFile **files,
 
 G_END_DECLS
 
-#endif /* __GTK_CONTENT_FORMATS_H__ */

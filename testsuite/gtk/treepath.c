@@ -1,4 +1,4 @@
-/* GtkTrePath tests.
+/* GtkTreePath tests.
  *
  * Copyright (C) 2011, Red Hat, Inc.
  * Authors: Matthias Clasen <mclasen@redhat.com>
@@ -18,6 +18,8 @@
  */
 
 #include <gtk/gtk.h>
+
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
 
 static void
 test_append (void)

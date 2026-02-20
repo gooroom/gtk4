@@ -7,10 +7,12 @@ ui_files = [
   'appchooserdialog.ui',
   'assistant.ui',
   'box.ui',
+  'builder-shortcuts.ui',
   'button.ui',
   'calendar.ui',
   'centerbox.ui',
   'check-button.ui',
+  'clocks-shortcuts.ui',
   'colorchooser.ui',
   'color-button.ui',
   'combo-box.ui',
@@ -27,6 +29,7 @@ ui_files = [
   'fontchooser.ui',
   'font-button.ui',
   'frame.ui',
+  'gedit-shortcuts.ui',
   'glarea.ui',
   'grid.ui',
   'headerbar.ui',
@@ -50,7 +53,7 @@ ui_files = [
   'panes.ui',
   'password-entry.ui',
   'picture.ui',
-  'popover.ui',
+  #'popover.ui',
   'printdialog.ui',
   'progressbar.ui',
   'radio-button.ui',
@@ -68,6 +71,7 @@ ui_files = [
   'stackswitcher.ui',
   'statusbar.ui',
   'switch.ui',
+  'switch-state.ui',
   'toggle-button.ui',
   'video.ui',
   'volumebutton.ui',
@@ -77,12 +81,22 @@ ui_files = [
 
 gtk_builder_tool = find_program('gtk4-builder-tool')
 
-if get_option('update_screenshots')
+if get_option('screenshots')
   foreach ui_file: ui_files
     png_file = ui_file.replace('.ui', '.png')
     gtk_images += custom_target('@0@ from @1@'.format(png_file, ui_file),
                                 input: [ui_file, 'style.css'],
                                 output: png_file,
+                                command: [ gtk_builder_tool, 'screenshot',
+                                           '--force',
+                                           '--css', '@INPUT1@',
+                                           '@INPUT0@', '@OUTPUT@' ])
+
+    dark_png_file = ui_file.replace('.ui', '-dark.png')
+    gtk_images += custom_target('@0@ from @1@'.format(dark_png_file, ui_file),
+                                input: [ui_file, 'style.css'],
+                                output: dark_png_file,
+                                env: [ 'GTK_THEME=Default-dark' ],
                                 command: [ gtk_builder_tool, 'screenshot',
                                            '--force',
                                            '--css', '@INPUT1@',

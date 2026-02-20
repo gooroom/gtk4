@@ -1,5 +1,4 @@
 gtk_css_public_sources = files([
-  'gtkcsslocation.c',
   'gtkcsserror.c',
   'gtkcsssection.c',
 ])
@@ -7,8 +6,9 @@ gtk_css_public_sources = files([
 gtk_css_private_sources = files([
   'gtkcssdataurl.c',
   'gtkcssparser.c',
-  'gtkcsstokenizer.c',
   'gtkcssserializer.c',
+  'gtkcsstokenizer.c',
+  'gtkcssvariablevalue.c',
 ])
 
 gtk_css_public_headers = files([
@@ -42,6 +42,8 @@ libgtk_css = static_library('gtk_css',
     gtk_css_public_sources,
     gtk_css_private_sources,
     gtk_css_enums,
+    gdkversionmacros_h,
+    gdk_visibility_h,
   ],
   dependencies: gtk_css_deps,
   include_directories: [ confinc, ],

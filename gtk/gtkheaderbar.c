@@ -26,22 +26,24 @@
 #include "gtkbuildable.h"
 #include "gtkcenterbox.h"
 #include "gtklabel.h"
-#include "gtknative.h"
 #include "gtkprivate.h"
-#include "gtksizerequest.h"
 #include "gtktypebuiltins.h"
 #include "gtkwidgetprivate.h"
 #include "gtkwindowcontrols.h"
 #include "gtkwindowhandle.h"
+#include "gtkbuilderprivate.h"
 
 #include <string.h>
 
 /**
  * GtkHeaderBar:
  *
- * `GtkHeaderBar` is a widget for creating custom title bars for windows.
+ * Creates a custom titlebar for a window.
  *
- * ![An example GtkHeaderBar](headerbar.png)
+ * <picture>
+ *   <source srcset="headerbar-dark.png" media="(prefers-color-scheme: dark)">
+ *   <img alt="An example GtkHeaderBar" src="headerbar.png">
+ * </picture>
  *
  * `GtkHeaderBar` is similar to a horizontal `GtkCenterBox`. It allows
  * children to be placed at the start or the end. In addition, it allows
@@ -61,7 +63,7 @@
  *
  * The `GtkHeaderBar` implementation of the `GtkBuildable` interface supports
  * adding children at the start or end sides by specifying “start” or “end” as
- * the “type” attribute of a <child> element, or setting the title widget by
+ * the “type” attribute of a `<child>` element, or setting the title widget by
  * specifying “title” value.
  *
  * By default the `GtkHeaderBar` uses a `GtkLabel` displaying the title of the
@@ -109,7 +111,7 @@
  *
  * # Accessibility
  *
- * `GtkHeaderBar` uses the %GTK_ACCESSIBLE_ROLE_GROUP role.
+ * `GtkHeaderBar` uses the [enum@Gtk.AccessibleRole.group] role.
  */
 
 #define MIN_TITLE_CHARS 5
@@ -132,6 +134,7 @@ struct _GtkHeaderBar
   char *decoration_layout;
 
   guint show_title_buttons : 1;
+  guint use_native_controls : 1;
   guint track_default_decoration : 1;
 };
 
@@ -147,6 +150,7 @@ enum {
   PROP_TITLE_WIDGET,
   PROP_SHOW_TITLE_BUTTONS,
   PROP_DECORATION_LAYOUT,
+  PROP_USE_NATIVE_CONTROLS,
   LAST_PROP
 };
 
@@ -167,6 +171,9 @@ create_window_controls (GtkHeaderBar *bar)
   g_object_bind_property (bar, "decoration-layout",
                           controls, "decoration-layout",
                           G_BINDING_SYNC_CREATE);
+  g_object_bind_property (bar, "use-native-controls",
+                          controls, "use-native-controls",
+                          G_BINDING_SYNC_CREATE);
   g_object_bind_property (controls, "empty",
                           controls, "visible",
                           G_BINDING_SYNC_CREATE | G_BINDING_INVERT_BOOLEAN);
@@ -176,6 +183,9 @@ create_window_controls (GtkHeaderBar *bar)
   controls = gtk_window_controls_new (GTK_PACK_END);
   g_object_bind_property (bar, "decoration-layout",
                           controls, "decoration-layout",
+                          G_BINDING_SYNC_CREATE);
+  g_object_bind_property (bar, "use-native-controls",
+                          controls, "use-native-controls",
                           G_BINDING_SYNC_CREATE);
   g_object_bind_property (controls, "empty",
                           controls, "visible",
@@ -231,6 +241,8 @@ update_default_decoration (GtkHeaderBar *bar)
 void
 _gtk_header_bar_track_default_decoration (GtkHeaderBar *bar)
 {
+  g_assert (GTK_IS_HEADER_BAR (bar));
+
   bar->track_default_decoration = TRUE;
 
   update_default_decoration (bar);
@@ -282,19 +294,19 @@ construct_title_label (GtkHeaderBar *bar)
 
 /**
  * gtk_header_bar_set_title_widget:
- * @bar: a `GtkHeaderBar`
+ * @bar: a header bar
  * @title_widget: (nullable): a widget to use for a title
  *
- * Sets the title for the `GtkHeaderBar`.
+ * Sets the title for the header bar.
  *
- * When set to %NULL, the headerbar will display the title of
+ * When set to `NULL`, the headerbar will display the title of
  * the window it is contained in.
  *
  * The title should help a user identify the current view.
  * To achieve the same style as the builtin title, use the
  * “title” style class.
  *
- * You should set the title widget to %NULL, for the window
+ * You should set the title widget to `NULL`, for the window
  * title label to be visible again.
  */
 void
@@ -302,8 +314,7 @@ gtk_header_bar_set_title_widget (GtkHeaderBar *bar,
                                  GtkWidget    *title_widget)
 {
   g_return_if_fail (GTK_IS_HEADER_BAR (bar));
-  if (title_widget)
-    g_return_if_fail (GTK_IS_WIDGET (title_widget));
+  g_return_if_fail (title_widget == NULL || bar->title_widget == title_widget || gtk_widget_get_parent (title_widget) == NULL);
 
   /* No need to do anything if the title widget stays the same */
   if (bar->title_widget == title_widget)
@@ -331,13 +342,13 @@ gtk_header_bar_set_title_widget (GtkHeaderBar *bar,
 
 /**
  * gtk_header_bar_get_title_widget:
- * @bar: a `GtkHeaderBar`
+ * @bar: a header bar
  *
- * Retrieves the title widget of the header.
+ * Retrieves the title widget of the header bar.
  *
  * See [method@Gtk.HeaderBar.set_title_widget].
  *
- * Returns: (nullable) (transfer none): the title widget of the header
+ * Returns: (nullable) (transfer none): the title widget
  */
 GtkWidget *
 gtk_header_bar_get_title_widget (GtkHeaderBar *bar)
@@ -419,6 +430,10 @@ gtk_header_bar_get_property (GObject    *object,
       g_value_set_string (value, gtk_header_bar_get_decoration_layout (bar));
       break;
 
+    case PROP_USE_NATIVE_CONTROLS:
+      g_value_set_boolean (value, gtk_header_bar_get_use_native_controls (bar));
+      break;
+
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
       break;
@@ -445,6 +460,10 @@ gtk_header_bar_set_property (GObject      *object,
 
     case PROP_DECORATION_LAYOUT:
       gtk_header_bar_set_decoration_layout (bar, g_value_get_string (value));
+      break;
+
+    case PROP_USE_NATIVE_CONTROLS:
+      gtk_header_bar_set_use_native_controls (bar, g_value_get_boolean (value));
       break;
 
     default:
@@ -475,10 +494,10 @@ gtk_header_bar_pack (GtkHeaderBar *bar,
 
 /**
  * gtk_header_bar_remove:
- * @bar: a `GtkHeaderBar`
+ * @bar: a header bar
  * @child: the child to remove
  *
- * Removes a child from the `GtkHeaderBar`.
+ * Removes a child from the header bar.
  *
  * The child must have been added with
  * [method@Gtk.HeaderBar.pack_start],
@@ -563,13 +582,18 @@ gtk_header_bar_class_init (GtkHeaderBarClass *class)
   widget_class->unroot = gtk_header_bar_unroot;
   widget_class->get_request_mode = gtk_header_bar_get_request_mode;
 
+  /**
+   * GtkHeaderBar:title-widget:
+   *
+   * The title widget to display.
+   */
   header_bar_props[PROP_TITLE_WIDGET] =
       g_param_spec_object ("title-widget", NULL, NULL,
                            GTK_TYPE_WIDGET,
-                           G_PARAM_READWRITE|G_PARAM_STATIC_STRINGS);
+                           G_PARAM_READWRITE|G_PARAM_STATIC_STRINGS|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkHeaderBar:show-title-buttons: (attributes org.gtk.Property.get=gtk_header_bar_get_show_title_buttons org.gtk.Property.set=gtk_header_bar_set_show_title_buttons)
+   * GtkHeaderBar:show-title-buttons:
    *
    * Whether to show title buttons like close, minimize, maximize.
    *
@@ -584,7 +608,7 @@ gtk_header_bar_class_init (GtkHeaderBarClass *class)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkHeaderBar:decoration-layout: (attributes org.gtk.Property.get=gtk_header_bar_get_decoration_layout org.gtk.Property.set=gtk_header_bar_set_decoration_layout)
+   * GtkHeaderBar:decoration-layout:
    *
    * The decoration layout for buttons.
    *
@@ -595,6 +619,25 @@ gtk_header_bar_class_init (GtkHeaderBarClass *class)
       g_param_spec_string ("decoration-layout", NULL, NULL,
                            NULL,
                            GTK_PARAM_READWRITE);
+
+  /**
+   * GtkHeaderBar:use-native-controls:
+   *
+   * Whether to show platform native close/minimize/maximize buttons.
+   *
+   * For macOS, the [property@Gtk.HeaderBar:decoration-layout] property
+   * can be used to enable/disable controls.
+   *
+   * On Linux, this option has no effect.
+   *
+   * See also [Using GTK on Apple macOS](osx.html?native-window-controls).
+   *
+   * Since: 4.18
+   */
+  header_bar_props[PROP_USE_NATIVE_CONTROLS] =
+      g_param_spec_boolean ("use-native-controls", NULL, NULL,
+                            FALSE,
+                            GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   g_object_class_install_properties (object_class, LAST_PROP, header_bar_props);
 
@@ -609,6 +652,7 @@ gtk_header_bar_init (GtkHeaderBar *bar)
   bar->title_widget = NULL;
   bar->decoration_layout = NULL;
   bar->show_title_buttons = TRUE;
+  bar->use_native_controls = FALSE;
 
   bar->handle = gtk_window_handle_new ();
   gtk_widget_set_parent (bar->handle, GTK_WIDGET (bar));
@@ -637,15 +681,26 @@ gtk_header_bar_buildable_add_child (GtkBuildable *buildable,
                                     const char   *type)
 {
   if (g_strcmp0 (type, "title") == 0)
-    gtk_header_bar_set_title_widget (GTK_HEADER_BAR (buildable), GTK_WIDGET (child));
+    {
+      gtk_buildable_child_deprecation_warning (buildable, builder, "title", "title-widget");
+      gtk_header_bar_set_title_widget (GTK_HEADER_BAR (buildable), GTK_WIDGET (child));
+    }
   else if (g_strcmp0 (type, "start") == 0)
-    gtk_header_bar_pack_start (GTK_HEADER_BAR (buildable), GTK_WIDGET (child));
+    {
+      gtk_header_bar_pack_start (GTK_HEADER_BAR (buildable), GTK_WIDGET (child));
+    }
   else if (g_strcmp0 (type, "end") == 0)
-    gtk_header_bar_pack_end (GTK_HEADER_BAR (buildable), GTK_WIDGET (child));
+    {
+      gtk_header_bar_pack_end (GTK_HEADER_BAR (buildable), GTK_WIDGET (child));
+    }
   else if (type == NULL && GTK_IS_WIDGET (child))
-    gtk_header_bar_pack_start (GTK_HEADER_BAR (buildable), GTK_WIDGET (child));
+    {
+      gtk_header_bar_pack_start (GTK_HEADER_BAR (buildable), GTK_WIDGET (child));
+    }
   else
-    parent_buildable_iface->add_child (buildable, builder, child, type);
+    {
+      parent_buildable_iface->add_child (buildable, builder, child, type);
+    }
 }
 
 static void
@@ -658,11 +713,10 @@ gtk_header_bar_buildable_init (GtkBuildableIface *iface)
 
 /**
  * gtk_header_bar_pack_start:
- * @bar: A `GtkHeaderBar`
- * @child: the `GtkWidget` to be added to @bar
+ * @bar: A header bar
+ * @child: the widget to be added to @bar
  *
- * Adds @child to @bar, packed with reference to the
- * start of the @bar.
+ * Adds a child to the header bar, packed with reference to the start.
  */
 void
 gtk_header_bar_pack_start (GtkHeaderBar *bar,
@@ -673,11 +727,10 @@ gtk_header_bar_pack_start (GtkHeaderBar *bar,
 
 /**
  * gtk_header_bar_pack_end:
- * @bar: A `GtkHeaderBar`
- * @child: the `GtkWidget` to be added to @bar
+ * @bar: A header bar
+ * @child: the widget to be added to @bar
  *
- * Adds @child to @bar, packed with reference to the
- * end of the @bar.
+ * Adds a child to the header bar, packed with reference to the end.
  */
 void
 gtk_header_bar_pack_end (GtkHeaderBar *bar,
@@ -700,13 +753,13 @@ gtk_header_bar_new (void)
 }
 
 /**
- * gtk_header_bar_get_show_title_buttons: (attributes org.gtk.Method.get_property=show-title-buttons)
- * @bar: a `GtkHeaderBar`
+ * gtk_header_bar_get_show_title_buttons:
+ * @bar: a header bar
  *
  * Returns whether this header bar shows the standard window
  * title buttons.
  *
- * Returns: %TRUE if title buttons are shown
+ * Returns: true if title buttons are shown
  */
 gboolean
 gtk_header_bar_get_show_title_buttons (GtkHeaderBar *bar)
@@ -717,9 +770,9 @@ gtk_header_bar_get_show_title_buttons (GtkHeaderBar *bar)
 }
 
 /**
- * gtk_header_bar_set_show_title_buttons: (attributes org.gtk.Method.set_property=show-title-buttons)
- * @bar: a `GtkHeaderBar`
- * @setting: %TRUE to show standard title buttons
+ * gtk_header_bar_set_show_title_buttons:
+ * @bar: a header bar
+ * @setting: true to show standard title buttons
  *
  * Sets whether this header bar shows the standard window
  * title buttons.
@@ -758,9 +811,9 @@ gtk_header_bar_set_show_title_buttons (GtkHeaderBar *bar,
 }
 
 /**
- * gtk_header_bar_set_decoration_layout: (attributes org.gtk.Method.set_property=decoration-layout)
- * @bar: a `GtkHeaderBar`
- * @layout: (nullable): a decoration layout, or %NULL to unset the layout
+ * gtk_header_bar_set_decoration_layout:
+ * @bar: a header bar
+ * @layout: (nullable): a decoration layout
  *
  * Sets the decoration layout for this header bar.
  *
@@ -777,7 +830,7 @@ gtk_header_bar_set_show_title_buttons (GtkHeaderBar *bar,
  * from those on the right. Recognized button names are minimize,
  * maximize, close and icon (the window icon).
  *
- * For example, “icon:minimize,maximize,close” specifies a icon
+ * For example, “icon:minimize,maximize,close” specifies an icon
  * on the left, and minimize, maximize and close buttons on the right.
  */
 void
@@ -793,10 +846,10 @@ gtk_header_bar_set_decoration_layout (GtkHeaderBar *bar,
 }
 
 /**
- * gtk_header_bar_get_decoration_layout: (attributes org.gtk.Method.get_property=decoration-layout)
- * @bar: a `GtkHeaderBar`
+ * gtk_header_bar_get_decoration_layout:
+ * @bar: a header bar
  *
- * Gets the decoration layout of the `GtkHeaderBar`.
+ * Gets the decoration layout of the header bar.
  *
  * Returns: (nullable): the decoration layout
  */
@@ -806,4 +859,51 @@ gtk_header_bar_get_decoration_layout (GtkHeaderBar *bar)
   g_return_val_if_fail (GTK_IS_HEADER_BAR (bar), NULL);
 
   return bar->decoration_layout;
+}
+
+/**
+ * gtk_header_bar_get_use_native_controls:
+ * @bar: a header bar
+ *
+ * Returns whether this header bar shows platform
+ * native window controls.
+ *
+ * Returns: true if native window controls are shown
+ *
+ * Since: 4.18
+ */
+gboolean
+gtk_header_bar_get_use_native_controls (GtkHeaderBar *bar)
+{
+  return bar->use_native_controls;
+}
+
+/**
+ * gtk_header_bar_set_use_native_controls:
+ * @bar: a header bar
+ * @setting: true to show native window controls
+ *
+ * Sets whether this header bar shows native window controls.
+ *
+ * This option shows the "stoplight" buttons on macOS.
+ * For Linux, this option has no effect.
+ *
+ * See also [Using GTK on Apple macOS](osx.html?native-window-controls).
+ *
+ * Since: 4.18
+ */
+void
+gtk_header_bar_set_use_native_controls (GtkHeaderBar *bar,
+                                         gboolean      setting)
+{
+  g_return_if_fail (GTK_IS_HEADER_BAR (bar));
+
+  setting = setting != FALSE;
+
+  if (bar->use_native_controls == setting)
+    return;
+
+  bar->use_native_controls = setting;
+
+  g_object_notify_by_pspec (G_OBJECT (bar), header_bar_props[PROP_USE_NATIVE_CONTROLS]);
 }

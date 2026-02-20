@@ -20,10 +20,10 @@
 
 #include "gtkwindowhandle.h"
 
-#include "gtkactionmuxerprivate.h"
 #include "gtkbinlayout.h"
 #include "gtkbox.h"
 #include "gtkbuildable.h"
+#include "gtkbuilderprivate.h"
 #include "gtkdragsourceprivate.h"
 #include "gtkgestureclick.h"
 #include "gtkgesturedrag.h"
@@ -40,10 +40,11 @@
 /**
  * GtkWindowHandle:
  *
- * `GtkWindowHandle` is a titlebar area widget.
+ * Implements titlebar functionality for a window.
  *
- * When added into a window, it can be dragged to move the window, and handles
- * right click, double click and middle click as expected of a titlebar.
+ * When added into a window, it can be dragged to move the window,
+ * and it implements the right click, double click and middle click
+ * behaviors that are expected of a titlebar.
  *
  * # CSS nodes
  *
@@ -51,7 +52,10 @@
  *
  * # Accessibility
  *
- * `GtkWindowHandle` uses the %GTK_ACCESSIBLE_ROLE_GROUP role.
+ * Until GTK 4.10, `GtkWindowHandle` used the [enum@Gtk.AccessibleRole.group] role.
+ *
+ * Starting from GTK 4.12, `GtkWindowHandle` uses the [enum@Gtk.AccessibleRole.generic]
+ * role.
  */
 
 struct _GtkWindowHandle {
@@ -200,18 +204,21 @@ do_popup_fallback (GtkWindowHandle *self,
       GdkSurface *surface;
       double px, py;
       double nx, ny;
+      graphene_point_t p;
 
       native = gtk_widget_get_native (GTK_WIDGET (self));
       surface = gtk_native_get_surface (native);
       gdk_surface_get_device_position (surface, device, &px, &py, NULL);
       gtk_native_get_surface_transform (native, &nx, &ny);
 
-      gtk_widget_translate_coordinates (GTK_WIDGET (gtk_widget_get_native (GTK_WIDGET (self))),
-                                       GTK_WIDGET (self),
-                                       px - nx, py - ny,
-                                       &px, &py);
-      rect.x = px;
-      rect.y = py;
+      if (!gtk_widget_compute_point (GTK_WIDGET (gtk_widget_get_native (GTK_WIDGET (self))),
+                                     GTK_WIDGET (self),
+                                     &GRAPHENE_POINT_INIT (px - nx, py - ny),
+                                     &p))
+        graphene_point_init (&p, 0, 0);
+
+      rect.x = p.x;
+      rect.y = p.y;
     }
 
   gtk_popover_set_pointing_to (GTK_POPOVER (self->fallback_menu), &rect);
@@ -256,10 +263,17 @@ do_popup_fallback (GtkWindowHandle *self,
 
 static void
 do_popup (GtkWindowHandle *self,
-          GdkEvent        *event)
+          GtkGestureClick *gesture)
 {
   GdkSurface *surface =
     gtk_native_get_surface (gtk_widget_get_native (GTK_WIDGET (self)));
+  GdkEventSequence *sequence;
+  GdkEvent *event;
+
+  sequence = gtk_gesture_single_get_current_sequence (GTK_GESTURE_SINGLE (gesture));
+  event = gtk_gesture_get_last_event (GTK_GESTURE (gesture), sequence);
+  if (!event)
+    return;
 
   if (!gdk_toplevel_show_window_menu (GDK_TOPLEVEL (surface), event))
     do_popup_fallback (self, event);
@@ -267,7 +281,7 @@ do_popup (GtkWindowHandle *self,
 
 static gboolean
 perform_titlebar_action_fallback (GtkWindowHandle    *self,
-                                  GdkEvent           *event,
+                                  GtkGestureClick    *click_gesture,
                                   GdkTitlebarGesture  gesture)
 {
   GtkSettings *settings;
@@ -306,7 +320,7 @@ perform_titlebar_action_fallback (GtkWindowHandle    *self,
                                 "window.minimize",
                                 NULL);
   else if (g_str_equal (action, "menu"))
-    do_popup (self, event);
+    do_popup (self, click_gesture);
   else
     {
       g_warning ("Unsupported titlebar action %s", action);
@@ -320,7 +334,7 @@ perform_titlebar_action_fallback (GtkWindowHandle    *self,
 
 static gboolean
 perform_titlebar_action (GtkWindowHandle *self,
-                         GdkEvent        *event,
+			 GtkGestureClick *click_gesture,
                          guint            button,
                          int              n_press)
 {
@@ -349,7 +363,7 @@ perform_titlebar_action (GtkWindowHandle *self,
   if (gdk_toplevel_titlebar_gesture (GDK_TOPLEVEL (surface), gesture))
     return TRUE;
 
-  return perform_titlebar_action_fallback (self, event, gesture);
+  return perform_titlebar_action_fallback (self, click_gesture, gesture);
 }
 
 static void
@@ -360,17 +374,10 @@ click_gesture_pressed_cb (GtkGestureClick *gesture,
                           GtkWindowHandle *self)
 {
   GtkWidget *widget;
-  GdkEventSequence *sequence;
-  GdkEvent *event;
   guint button;
 
   widget = GTK_WIDGET (self);
-  sequence = gtk_gesture_single_get_current_sequence (GTK_GESTURE_SINGLE (gesture));
   button = gtk_gesture_single_get_current_button (GTK_GESTURE_SINGLE (gesture));
-  event = gtk_gesture_get_last_event (GTK_GESTURE (gesture), sequence);
-
-  if (!event)
-    return;
 
   if (n_press > 1)
     gtk_gesture_set_state (self->drag_gesture, GTK_EVENT_SEQUENCE_DENIED);
@@ -387,25 +394,25 @@ click_gesture_pressed_cb (GtkGestureClick *gesture,
     case GDK_BUTTON_PRIMARY:
       if (n_press == 2)
         {
-          perform_titlebar_action (self, event, button, n_press);
-          gtk_gesture_set_sequence_state (GTK_GESTURE (gesture),
-                                          sequence, GTK_EVENT_SEQUENCE_CLAIMED);
+          perform_titlebar_action (self, gesture, button, n_press);
+          gtk_gesture_set_state (GTK_GESTURE (gesture),
+				 GTK_EVENT_SEQUENCE_CLAIMED);
         }
       break;
 
     case GDK_BUTTON_SECONDARY:
-      if (perform_titlebar_action (self, event, button, n_press))
-        gtk_gesture_set_sequence_state (GTK_GESTURE (gesture),
-                                        sequence, GTK_EVENT_SEQUENCE_CLAIMED);
+      if (perform_titlebar_action (self, gesture, button, n_press))
+        gtk_gesture_set_state (GTK_GESTURE (gesture),
+			       GTK_EVENT_SEQUENCE_CLAIMED);
 
       gtk_event_controller_reset (GTK_EVENT_CONTROLLER (gesture));
       gtk_event_controller_reset (GTK_EVENT_CONTROLLER (self->drag_gesture));
       break;
 
     case GDK_BUTTON_MIDDLE:
-      if (perform_titlebar_action (self, event, button, n_press))
-        gtk_gesture_set_sequence_state (GTK_GESTURE (gesture),
-                                        sequence, GTK_EVENT_SEQUENCE_CLAIMED);
+      if (perform_titlebar_action (self, gesture, button, n_press))
+        gtk_gesture_set_state (GTK_GESTURE (gesture),
+			       GTK_EVENT_SEQUENCE_CLAIMED);
       break;
 
     default:
@@ -423,7 +430,7 @@ drag_gesture_update_cb (GtkGestureDrag  *gesture,
     {
       double start_x, start_y;
       double native_x, native_y;
-      double window_x, window_y;
+      graphene_point_t p;
       GtkNative *native;
       GdkSurface *surface;
 
@@ -433,21 +440,25 @@ drag_gesture_update_cb (GtkGestureDrag  *gesture,
 
       native = gtk_widget_get_native (GTK_WIDGET (self));
 
-      gtk_widget_translate_coordinates (GTK_WIDGET (self),
-                                        GTK_WIDGET (native),
-                                        start_x, start_y,
-                                        &window_x, &window_y);
+      if (!gtk_widget_compute_point (GTK_WIDGET (self),
+                                     GTK_WIDGET (native),
+                                     &GRAPHENE_POINT_INIT (start_x, start_y),
+                                     &p))
+        graphene_point_init (&p, start_x, start_y);
 
       gtk_native_get_surface_transform (native, &native_x, &native_y);
-      window_x += native_x;
-      window_y += native_y;
+      p.x += native_x;
+      p.y += native_y;
+
+      if (GTK_IS_WINDOW (native))
+        gtk_window_unfullscreen (GTK_WINDOW (native));
 
       surface = gtk_native_get_surface (native);
       if (GDK_IS_TOPLEVEL (surface))
         gdk_toplevel_begin_move (GDK_TOPLEVEL (surface),
                                  gtk_gesture_get_device (GTK_GESTURE (gesture)),
                                  gtk_gesture_single_get_current_button (GTK_GESTURE_SINGLE (gesture)),
-                                 window_x, window_y,
+                                 p.x, p.y,
                                  gtk_event_controller_get_current_event_time (GTK_EVENT_CONTROLLER (gesture)));
 
       gtk_event_controller_reset (GTK_EVENT_CONTROLLER (gesture));
@@ -528,7 +539,7 @@ gtk_window_handle_class_init (GtkWindowHandleClass *klass)
   widget_class->unrealize = gtk_window_handle_unrealize;
 
   /**
-   * GtkWindowHandle:child: (attributes org.gtk.Property.get=gtk_window_handle_get_child org.gtk.Property.set=gtk_window_handle_set_child)
+   * GtkWindowHandle:child:
    *
    * The child widget.
    */
@@ -541,7 +552,7 @@ gtk_window_handle_class_init (GtkWindowHandleClass *klass)
 
   gtk_widget_class_set_layout_manager_type (widget_class, GTK_TYPE_BIN_LAYOUT);
   gtk_widget_class_set_css_name (widget_class, I_("windowhandle"));
-  gtk_widget_class_set_accessible_role (widget_class, GTK_ACCESSIBLE_ROLE_GROUP);
+  gtk_widget_class_set_accessible_role (widget_class, GTK_ACCESSIBLE_ROLE_GENERIC);
 }
 
 static void
@@ -568,9 +579,14 @@ gtk_window_handle_buildable_add_child (GtkBuildable *buildable,
                                        const char   *type)
 {
   if (GTK_IS_WIDGET (child))
-    gtk_window_handle_set_child (GTK_WINDOW_HANDLE (buildable), GTK_WIDGET (child));
+    {
+      gtk_buildable_child_deprecation_warning (buildable, builder, NULL, "child");
+      gtk_window_handle_set_child (GTK_WINDOW_HANDLE (buildable), GTK_WIDGET (child));
+    }
   else
-    parent_buildable_iface->add_child (buildable, builder, child, type);
+    {
+      parent_buildable_iface->add_child (buildable, builder, child, type);
+    }
 }
 
 static void
@@ -595,7 +611,7 @@ gtk_window_handle_new (void)
 }
 
 /**
- * gtk_window_handle_get_child: (attributes org.gtk.Method.get_property=child)
+ * gtk_window_handle_get_child:
  * @self: a `GtkWindowHandle`
  *
  * Gets the child widget of @self.
@@ -611,7 +627,7 @@ gtk_window_handle_get_child (GtkWindowHandle *self)
 }
 
 /**
- * gtk_window_handle_set_child: (attributes org.gtk.Method.set_property=child)
+ * gtk_window_handle_set_child:
  * @self: a `GtkWindowHandle`
  * @child: (nullable): the child widget
  *
@@ -622,7 +638,7 @@ gtk_window_handle_set_child (GtkWindowHandle *self,
                              GtkWidget       *child)
 {
   g_return_if_fail (GTK_IS_WINDOW_HANDLE (self));
-  g_return_if_fail (child == NULL || GTK_IS_WIDGET (child));
+  g_return_if_fail (child == NULL || self->child == child || gtk_widget_get_parent (child) == NULL);
 
   if (self->child == child)
     return;

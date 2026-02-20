@@ -17,8 +17,7 @@
  * Authors: Alexander Larsson <alexl@gnome.org>
  */
 
-#ifndef __GTK_CSS_INITIAL_VALUE_PRIVATE_H__
-#define __GTK_CSS_INITIAL_VALUE_PRIVATE_H__
+#pragma once
 
 #include "gtkcssvalueprivate.h"
 
@@ -26,12 +25,9 @@ G_BEGIN_DECLS
 
 GtkCssValue *   _gtk_css_initial_value_new            (void);
 GtkCssValue *   _gtk_css_initial_value_get            (void);
-GtkCssValue *   _gtk_css_initial_value_new_compute    (guint             property_id,
-                                                       GtkStyleProvider *provider,
-                                                       GtkCssStyle      *style,
-                                                       GtkCssStyle      *parent_style);
+GtkCssValue *   _gtk_css_initial_value_new_compute    (guint                 property_id,
+                                                       GtkCssComputeContext *context);
 
 
 G_END_DECLS
 
-#endif /* __GTK_CSS_INITIAL_VALUE_PRIVATE_H__ */

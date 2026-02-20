@@ -27,8 +27,6 @@
 #include "gtkeditable.h"
 #include "gtkeventcontrollerkey.h"
 #include "gtkgestureclick.h"
-#include "gtkbox.h"
-#include "gtkimage.h"
 #include <glib/gi18n-lib.h>
 #include "gtkmarshalers.h"
 #include "gtkpasswordentrybuffer.h"
@@ -42,9 +40,12 @@
 /**
  * GtkPasswordEntry:
  *
- * `GtkPasswordEntry` is an entry that has been tailored for entering secrets.
+ * A single-line text entry widget for entering passwords and other secrets.
  *
- * ![An example GtkPasswordEntry](password-entry.png)
+ * <picture>
+ *   <source srcset="password-entry-dark.png" media="(prefers-color-scheme: dark)">
+ *   <img alt="An example GtkPasswordEntry" src="password-entry.png">
+ * </picture>
  *
  * It does not show its contents in clear text, does not allow to copy it
  * to the clipboard, and it shows a warning when Caps Lock is engaged. If
@@ -73,7 +74,7 @@
  *
  * # Accessibility
  *
- * `GtkPasswordEntry` uses the %GTK_ACCESSIBLE_ROLE_TEXT_BOX role.
+ * `GtkPasswordEntry` uses the [enum@Gtk.AccessibleRole.text_box] role.
  */
 
 struct _GtkPasswordEntry
@@ -123,13 +124,10 @@ caps_lock_state_changed (GdkDevice  *device,
 {
   GtkPasswordEntry *entry = GTK_PASSWORD_ENTRY (widget);
 
-  if (gtk_editable_get_editable (GTK_EDITABLE (entry)) &&
-      gtk_widget_has_focus (entry->entry) &&
-      !gtk_text_get_visibility (GTK_TEXT (entry->entry)) &&
-      gdk_device_get_caps_lock_state (device))
-    gtk_widget_show (entry->icon);
-  else
-    gtk_widget_hide (entry->icon);
+  gtk_widget_set_visible (entry->icon, gtk_editable_get_editable (GTK_EDITABLE (entry)) &&
+                                       gtk_widget_has_focus (entry->entry) &&
+                                       !gtk_text_get_visibility (GTK_TEXT (entry->entry)) &&
+                                       gdk_device_get_caps_lock_state (device));
 }
 
 static void
@@ -213,7 +211,10 @@ gtk_password_entry_init (GtkPasswordEntry *entry)
   g_signal_connect_swapped (entry->entry, "notify::has-focus", G_CALLBACK (focus_changed), entry);
   g_signal_connect_swapped (entry->entry, "activate", G_CALLBACK (activate_cb), entry);
 
-  entry->icon = gtk_image_new_from_icon_name ("caps-lock-symbolic");
+  entry->icon = g_object_new (GTK_TYPE_IMAGE,
+                              "icon-name", "caps-lock-symbolic",
+                              "accessible-role", GTK_ACCESSIBLE_ROLE_ALERT,
+                              NULL);
   gtk_widget_set_tooltip_text (entry->icon, _("Caps Lock is on"));
   gtk_widget_add_css_class (entry->icon, "caps-lock-indicator");
   gtk_widget_set_cursor (entry->icon, gtk_widget_get_cursor (entry->entry));
@@ -254,12 +255,23 @@ gtk_password_entry_realize (GtkWidget *widget)
 }
 
 static void
+gtk_password_entry_unrealize (GtkWidget *widget)
+{
+  GtkPasswordEntry *entry = GTK_PASSWORD_ENTRY (widget);
+
+  if (entry->keyboard)
+    {
+      g_signal_handlers_disconnect_by_func (entry->keyboard, caps_lock_state_changed, entry);
+      entry->keyboard = NULL;
+    }
+
+  GTK_WIDGET_CLASS (gtk_password_entry_parent_class)->unrealize (widget);
+}
+
+static void
 gtk_password_entry_dispose (GObject *object)
 {
   GtkPasswordEntry *entry = GTK_PASSWORD_ENTRY (object);
-
-  if (entry->keyboard)
-    g_signal_handlers_disconnect_by_func (entry->keyboard, caps_lock_state_changed, entry);
 
   if (entry->entry)
     gtk_editable_finish_delegate (GTK_EDITABLE (entry));
@@ -451,6 +463,7 @@ gtk_password_entry_class_init (GtkPasswordEntryClass *klass)
   object_class->set_property = gtk_password_entry_set_property;
 
   widget_class->realize = gtk_password_entry_realize;
+  widget_class->unrealize = gtk_password_entry_unrealize;
   widget_class->measure = gtk_password_entry_measure;
   widget_class->size_allocate = gtk_password_entry_size_allocate;
   widget_class->mnemonic_activate = gtk_password_entry_mnemonic_activate;
@@ -479,7 +492,7 @@ gtk_password_entry_class_init (GtkPasswordEntryClass *klass)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkPasswordEntry:show-peek-icon: (attributes org.gtk.Property.get=gtk_password_entry_get_show_peek_icon org.gtk.Property.set=gtk_password_entry_set_show_peek_icon)
+   * GtkPasswordEntry:show-peek-icon:
    *
    * Whether to show an icon for revealing the content.
    */
@@ -489,7 +502,7 @@ gtk_password_entry_class_init (GtkPasswordEntryClass *klass)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkPasswordEntry:extra-menu: (attributes org.gtk.Property.get=gtk_password_entry_get_extra_menu org.gtk.Property.set=gtk_password_entry_set_extra_menu)
+   * GtkPasswordEntry:extra-menu:
    *
    * A menu model whose contents will be appended to
    * the context menu.
@@ -541,19 +554,7 @@ static gboolean
 gtk_password_entry_accessible_get_platform_state (GtkAccessible              *self,
                                                   GtkAccessiblePlatformState  state)
 {
-  GtkPasswordEntry *entry = GTK_PASSWORD_ENTRY (self);
-
-  switch (state)
-    {
-    case GTK_ACCESSIBLE_PLATFORM_STATE_FOCUSABLE:
-      return gtk_widget_get_focusable (GTK_WIDGET (entry->entry));
-    case GTK_ACCESSIBLE_PLATFORM_STATE_FOCUSED:
-      return gtk_widget_has_focus (GTK_WIDGET (entry->entry));
-    case GTK_ACCESSIBLE_PLATFORM_STATE_ACTIVE:
-      return FALSE;
-    default:
-      g_assert_not_reached ();
-    }
+  return gtk_editable_delegate_get_accessible_platform_state (GTK_EDITABLE (self), state);
 }
 
 static void
@@ -594,7 +595,7 @@ gtk_password_entry_new (void)
 }
 
 /**
- * gtk_password_entry_set_show_peek_icon: (attributes org.gtk.Method.set_property=show-peek-icon)
+ * gtk_password_entry_set_show_peek_icon:
  * @entry: a `GtkPasswordEntry`
  * @show_peek_icon: whether to show the peek icon
  *
@@ -649,7 +650,7 @@ gtk_password_entry_set_show_peek_icon (GtkPasswordEntry *entry,
 }
 
 /**
- * gtk_password_entry_get_show_peek_icon: (attributes org.gtk.Method.get_property=show-peek-icon)
+ * gtk_password_entry_get_show_peek_icon:
  * @entry: a `GtkPasswordEntry`
  *
  * Returns whether the entry is showing an icon to
@@ -666,7 +667,7 @@ gtk_password_entry_get_show_peek_icon (GtkPasswordEntry *entry)
 }
 
 /**
- * gtk_password_entry_set_extra_menu: (attributes org.gtk.Method.set_property=extra-menu)
+ * gtk_password_entry_set_extra_menu:
  * @entry: a `GtkPasswordEntry`
  * @model: (nullable): a `GMenuModel`
  *
@@ -717,7 +718,7 @@ gtk_password_entry_set_extra_menu (GtkPasswordEntry *entry,
 }
 
 /**
- * gtk_password_entry_get_extra_menu: (attributes org.gtk.Method.get_property=extra-menu)
+ * gtk_password_entry_get_extra_menu:
  * @entry: a `GtkPasswordEntry`
  *
  * Gets the menu model set with gtk_password_entry_set_extra_menu().

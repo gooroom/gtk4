@@ -22,8 +22,7 @@
  * GTK+ at ftp://ftp.gtk.org/pub/gtk/.
  */
 
-#ifndef __GTK_WINDOW_H__
-#define __GTK_WINDOW_H__
+#pragma once
 
 
 #if !defined (__GTK_H_INSIDE__) && !defined (GTK_COMPILATION)
@@ -62,7 +61,6 @@ struct _GtkWindow
  *   mnemonics that are associated with window changes.
  * @enable_debugging: Class handler for the `GtkWindow::enable-debugging`
  *   keybinding signal.
- * @close_request: Class handler for the `GtkWindow::close-request` signal.
  */
 struct _GtkWindowClass
 {
@@ -77,6 +75,13 @@ struct _GtkWindowClass
   void	   (* keys_changed)     (GtkWindow *window);
   gboolean (* enable_debugging) (GtkWindow *window,
                                  gboolean   toggle);
+  /**
+   * GtkWindowClass::close_request:
+   *
+   * Class handler for the [signal@Window::close-request] signal.
+   *
+   * Returns: Whether the window should be destroyed
+   */
   gboolean (* close_request)    (GtkWindow *window);
 
   /*< private >*/
@@ -182,7 +187,7 @@ GList*     gtk_window_list_toplevels (void);
 
 GDK_AVAILABLE_IN_ALL
 void     gtk_window_present            (GtkWindow *window);
-GDK_AVAILABLE_IN_ALL
+GDK_DEPRECATED_IN_4_14_FOR(gtk_window_present)
 void     gtk_window_present_with_time  (GtkWindow *window,
 				        guint32    timestamp);
 GDK_AVAILABLE_IN_ALL
@@ -245,6 +250,9 @@ gboolean gtk_window_is_maximized           (GtkWindow    *window);
 GDK_AVAILABLE_IN_ALL
 gboolean gtk_window_is_fullscreen          (GtkWindow    *window);
 
+GDK_AVAILABLE_IN_4_12
+gboolean gtk_window_is_suspended           (GtkWindow    *window);
+
 GDK_AVAILABLE_IN_ALL
 void     gtk_window_destroy                (GtkWindow    *window);
 
@@ -262,4 +270,3 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(GtkWindowGroup, g_object_unref)
 
 G_END_DECLS
 
-#endif /* __GTK_WINDOW_H__ */

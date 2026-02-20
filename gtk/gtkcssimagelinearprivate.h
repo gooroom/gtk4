@@ -17,8 +17,7 @@
  * Authors: Benjamin Otte <otte@gnome.org>
  */
 
-#ifndef __GTK_CSS_IMAGE_LINEAR_PRIVATE_H__
-#define __GTK_CSS_IMAGE_LINEAR_PRIVATE_H__
+#pragma once
 
 #include "gtk/gtkcssimageprivate.h"
 #include "gtk/gtkcssvalueprivate.h"
@@ -49,6 +48,9 @@ struct _GtkCssImageLinear
   guint repeating :1;
   GtkCssValue *angle;
 
+  GtkCssColorSpace color_space;
+  GtkCssHueInterpolation hue_interp;
+
   guint n_stops;
   GtkCssImageLinearColorStop *color_stops;
 };
@@ -62,4 +64,3 @@ GType          _gtk_css_image_linear_get_type             (void) G_GNUC_CONST;
 
 G_END_DECLS
 
-#endif /* __GTK_CSS_IMAGE_LINEAR_PRIVATE_H__ */

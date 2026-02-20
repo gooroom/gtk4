@@ -304,7 +304,7 @@ handle_cache_method (GDBusConnection       *connection,
 
       self->in_get_items = FALSE;
 
-      GTK_DEBUG (A11Y, "Returning %lu items", g_variant_n_children (items));
+      GTK_DEBUG (A11Y, "Returning %" G_GSIZE_FORMAT " items", g_variant_n_children (items));
 
       g_dbus_method_invocation_return_value (invocation, items);
     }
@@ -444,6 +444,9 @@ gtk_at_spi_cache_remove_context (GtkAtSpiCache   *self,
   g_return_if_fail (GTK_IS_AT_SPI_CONTEXT (context));
 
   const char *path = gtk_at_spi_context_get_context_path (context);
+  if (path == NULL)
+    return;
+
   if (!g_hash_table_contains (self->contexts_by_path, path))
     return;
 

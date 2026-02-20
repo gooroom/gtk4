@@ -28,6 +28,7 @@
 #include "gtkrangeprivate.h"
 
 #include "gtkaccessible.h"
+#include "gtkaccessiblerange.h"
 #include "gtkadjustmentprivate.h"
 #include "gtkcolorscaleprivate.h"
 #include "gtkcssboxesprivate.h"
@@ -52,8 +53,7 @@
 /**
  * GtkRange:
  *
- * `GtkRange` is the common base class for widgets which visualize an
- * adjustment.
+ * Base class for widgets which visualize an adjustment.
  *
  * Widgets that are derived from `GtkRange` include
  * [class@Gtk.Scale] and [class@Gtk.Scrollbar].
@@ -61,6 +61,12 @@
  * Apart from signals for monitoring the parameters of the adjustment,
  * `GtkRange` provides properties and methods for setting a
  * “fill level” on range widgets. See [method@Gtk.Range.set_fill_level].
+ *
+ * # Shortcuts and Gestures
+ *
+ * The `GtkRange` slider is draggable. Holding the <kbd>Shift</kbd> key while
+ * dragging, or initiating the drag with a long-press will enable the
+ * fine-tuning mode.
  */
 
 
@@ -246,8 +252,12 @@ static gboolean      gtk_range_scroll_controller_scroll (GtkEventControllerScrol
 static void          gtk_range_set_orientation          (GtkRange       *range,
                                                          GtkOrientation  orientation);
 
+static void gtk_range_accessible_range_init (GtkAccessibleRangeInterface *iface);
+
 G_DEFINE_TYPE_WITH_CODE (GtkRange, gtk_range, GTK_TYPE_WIDGET,
                          G_ADD_PRIVATE (GtkRange)
+                         G_IMPLEMENT_INTERFACE (GTK_TYPE_ACCESSIBLE_RANGE,
+                                                gtk_range_accessible_range_init)
                          G_IMPLEMENT_INTERFACE (GTK_TYPE_ORIENTABLE,
                                                 NULL))
 
@@ -360,21 +370,24 @@ gtk_range_class_init (GtkRangeClass *class)
                   G_TYPE_BOOLEAN, 2,
                   GTK_TYPE_SCROLL_TYPE,
                   G_TYPE_DOUBLE);
+  g_signal_set_va_marshaller (signals[CHANGE_VALUE],
+                              G_TYPE_FROM_CLASS (gobject_class),
+                              _gtk_marshal_BOOLEAN__ENUM_DOUBLEv);
 
   g_object_class_override_property (gobject_class, PROP_ORIENTATION, "orientation");
 
   /**
-   * GtkRange:adjustment: (attributes org.gtk.Property.get=gtk_range_get_adjustment org.gtk.Property.set=gtk_range_set_adjustment)
+   * GtkRange:adjustment:
    *
    * The adjustment that is controlled by the range.
    */
   properties[PROP_ADJUSTMENT] =
       g_param_spec_object ("adjustment", NULL, NULL,
                            GTK_TYPE_ADJUSTMENT,
-                           GTK_PARAM_READWRITE|G_PARAM_CONSTRUCT);
+                           GTK_PARAM_READWRITE|G_PARAM_CONSTRUCT|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkRange:inverted: (attributes org.gtk.Property.get=gtk_range_get_inverted org.gtk.Property.set=gtk_range_set_inverted)
+   * GtkRange:inverted:
    *
    * If %TRUE, the direction in which the slider moves is inverted.
    */
@@ -384,7 +397,7 @@ gtk_range_class_init (GtkRangeClass *class)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkRange:show-fill-level: (attributes org.gtk.Property.get=gtk_range_get_show_fill_level org.gtk.Property.set=gtk_range_set_show_fill_level)
+   * GtkRange:show-fill-level:
    *
    * Controls whether fill level indicator graphics are displayed
    * on the trough.
@@ -395,7 +408,7 @@ gtk_range_class_init (GtkRangeClass *class)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkRange:restrict-to-fill-level: (attributes org.gtk.Property.get=gtk_range_get_restrict_to_fill_level org.gtk.Property.set=gtk_range_set_restrict_to_fill_level)
+   * GtkRange:restrict-to-fill-level:
    *
    * Controls whether slider movement is restricted to an
    * upper boundary set by the fill level.
@@ -406,7 +419,7 @@ gtk_range_class_init (GtkRangeClass *class)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkRange:fill-level: (attributes org.gtk.Property.get=gtk_range_get_fill_level org.gtk.Property.set=gtk_range_set_fill_level)
+   * GtkRange:fill-level:
    *
    * The fill level (e.g. prebuffering of a network stream).
    */
@@ -417,7 +430,7 @@ gtk_range_class_init (GtkRangeClass *class)
                            GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkRange:round-digits: (attributes org.gtk.Property.get=gtk_range_get_round_digits org.gtk.Property.set=gtk_range_set_round_digits)
+   * GtkRange:round-digits:
    *
    * The number of digits to round the value to when
    * it changes.
@@ -433,6 +446,22 @@ gtk_range_class_init (GtkRangeClass *class)
   g_object_class_install_properties (gobject_class, LAST_PROP, properties);
 
   gtk_widget_class_set_css_name (widget_class, I_("range"));
+  gtk_widget_class_set_accessible_role (widget_class, GTK_ACCESSIBLE_ROLE_GENERIC);
+}
+
+static gboolean
+accessible_range_set_current_value (GtkAccessibleRange *accessible_range,
+                                    double              value)
+{
+  gtk_range_set_value (GTK_RANGE (accessible_range), value);
+
+  return TRUE;
+}
+
+static void
+gtk_range_accessible_range_init (GtkAccessibleRangeInterface *iface)
+{
+  iface->set_current_value = accessible_range_set_current_value;
 }
 
 static void
@@ -605,7 +634,7 @@ gtk_range_set_orientation (GtkRange       *range,
 }
 
 /**
- * gtk_range_get_adjustment: (attributes org.gtk.Method.get_property=adjustment)
+ * gtk_range_get_adjustment:
  * @range: a `GtkRange`
  *
  * Get the adjustment which is the “model” object for `GtkRange`.
@@ -626,7 +655,7 @@ gtk_range_get_adjustment (GtkRange *range)
 }
 
 /**
- * gtk_range_set_adjustment: (attributes org.gtk.Method.set_property=adjustment)
+ * gtk_range_set_adjustment:
  * @range: a `GtkRange`
  * @adjustment: a `GtkAdjustment`
  *
@@ -762,7 +791,7 @@ update_fill_position (GtkRange *range)
 }
 
 /**
- * gtk_range_set_inverted: (attributes org.gtk.Method.set_property=inverted)
+ * gtk_range_set_inverted:
  * @range: a `GtkRange`
  * @setting: %TRUE to invert the range
  *
@@ -797,7 +826,7 @@ gtk_range_set_inverted (GtkRange *range,
 }
 
 /**
- * gtk_range_get_inverted: (attributes org.gtk.Method.get_property=inverted)
+ * gtk_range_get_inverted:
  * @range: a `GtkRange`
  *
  * Gets whether the range is inverted.
@@ -990,7 +1019,7 @@ gtk_range_get_slider_range (GtkRange *range,
   else
     {
       if (slider_start)
-        *slider_start = slider_bounds.origin.y;
+        *slider_start = slider_bounds.origin.x;
       if (slider_end)
         *slider_end = slider_bounds.origin.x + slider_bounds.size.width;
     }
@@ -1114,7 +1143,7 @@ gtk_range_get_value (GtkRange *range)
 }
 
 /**
- * gtk_range_set_show_fill_level: (attributes org.gtk.Method.set_property=show-fill-level)
+ * gtk_range_set_show_fill_level:
  * @range: A `GtkRange`
  * @show_fill_level: Whether a fill level indicator graphics is shown.
  *
@@ -1154,7 +1183,7 @@ gtk_range_set_show_fill_level (GtkRange *range,
 }
 
 /**
- * gtk_range_get_show_fill_level: (attributes org.gtk.Method.get_property=show-fill-level)
+ * gtk_range_get_show_fill_level:
  * @range: A `GtkRange`
  *
  * Gets whether the range displays the fill level graphically.
@@ -1172,7 +1201,7 @@ gtk_range_get_show_fill_level (GtkRange *range)
 }
 
 /**
- * gtk_range_set_restrict_to_fill_level: (attributes org.gtk.Method.set_property=restrict-to-fill-level)
+ * gtk_range_set_restrict_to_fill_level:
  * @range: A `GtkRange`
  * @restrict_to_fill_level: Whether the fill level restricts slider movement.
  *
@@ -1201,7 +1230,7 @@ gtk_range_set_restrict_to_fill_level (GtkRange *range,
 }
 
 /**
- * gtk_range_get_restrict_to_fill_level: (attributes org.gtk.Method.get_property=restrict-to-fill-level)
+ * gtk_range_get_restrict_to_fill_level:
  * @range: A `GtkRange`
  *
  * Gets whether the range is restricted to the fill level.
@@ -1219,7 +1248,7 @@ gtk_range_get_restrict_to_fill_level (GtkRange *range)
 }
 
 /**
- * gtk_range_set_fill_level: (attributes org.gtk.Method.set_property=fill-level)
+ * gtk_range_set_fill_level:
  * @range: a `GtkRange`
  * @fill_level: the new position of the fill level indicator
  *
@@ -1263,7 +1292,7 @@ gtk_range_set_fill_level (GtkRange *range,
 }
 
 /**
- * gtk_range_get_fill_level: (attributes org.gtk.Method.get_property=fill-level)
+ * gtk_range_get_fill_level:
  * @range: A `GtkRange`
  *
  * Gets the current position of the fill level indicator.
@@ -1431,18 +1460,17 @@ gtk_range_allocate_trough (GtkGizmo *gizmo,
   if (lower == upper)
     value = 0;
   else
-    value = (gtk_adjustment_get_value (priv->adjustment) - lower) / (upper - lower);
+    value = (gtk_adjustment_get_value (priv->adjustment) - lower) /
+            (upper - page_size - lower);
 
   if (priv->show_fill_level &&
       upper - page_size - lower != 0)
     {
       double level, fill;
       GtkAllocation fill_alloc;
-
       fill_alloc = (GtkAllocation) {0, 0, width, height};
 
       level = CLAMP (priv->fill_level, lower, upper - page_size);
-
       fill = (level - lower) / (upper - lower - page_size);
 
       if (priv->orientation == GTK_ORIENTATION_HORIZONTAL)
@@ -1675,7 +1703,13 @@ gtk_range_render_trough (GtkGizmo    *gizmo,
     gtk_widget_snapshot_child (GTK_WIDGET (gizmo), priv->fill_widget, snapshot);
 
   if (priv->highlight_widget)
-    gtk_widget_snapshot_child (GTK_WIDGET (gizmo), priv->highlight_widget, snapshot);
+    {
+      GtkCssBoxes boxes;
+      gtk_css_boxes_init (&boxes, GTK_WIDGET (gizmo));
+      gtk_snapshot_push_rounded_clip (snapshot, gtk_css_boxes_get_border_box (&boxes));
+      gtk_widget_snapshot_child (GTK_WIDGET (gizmo), priv->highlight_widget, snapshot);
+      gtk_snapshot_pop (snapshot);
+    }
 
   gtk_widget_snapshot_child (GTK_WIDGET (gizmo), priv->slider_widget, snapshot);
 }
@@ -1837,19 +1871,21 @@ update_initial_slider_position (GtkRange *range,
                                 double    y)
 {
   GtkRangePrivate *priv = gtk_range_get_instance_private (range);
+  graphene_point_t p;
 
-  gtk_widget_translate_coordinates (GTK_WIDGET (range), priv->trough_widget,
-                                    x, y, &x, &y);
+  if (!gtk_widget_compute_point (GTK_WIDGET (range), priv->trough_widget,
+                                 &GRAPHENE_POINT_INIT (x, y), &p))
+    graphene_point_init (&p, x, y);
 
   if (priv->orientation == GTK_ORIENTATION_HORIZONTAL)
     {
       priv->slide_initial_slider_position = MAX (0, priv->slider_x);
-      priv->slide_initial_coordinate_delta = x - priv->slide_initial_slider_position;
+      priv->slide_initial_coordinate_delta = p.x - priv->slide_initial_slider_position;
     }
   else
     {
       priv->slide_initial_slider_position = MAX (0, priv->slider_y);
-      priv->slide_initial_coordinate_delta = y - priv->slide_initial_slider_position;
+      priv->slide_initial_coordinate_delta = p.y - priv->slide_initial_slider_position;
     }
 }
 
@@ -1929,22 +1965,23 @@ gtk_range_click_gesture_pressed (GtkGestureClick *gesture,
             (!primary_warps && shift_pressed && button == GDK_BUTTON_PRIMARY) ||
             (!primary_warps && button == GDK_BUTTON_MIDDLE)))
     {
-      double slider_range_x, slider_range_y;
+      graphene_point_t p;
       graphene_rect_t slider_bounds;
 
-      gtk_widget_translate_coordinates (priv->trough_widget, widget,
-                                        priv->slider_x, priv->slider_y,
-                                        &slider_range_x, &slider_range_y);
+      if (!gtk_widget_compute_point (priv->trough_widget, widget,
+                                     &GRAPHENE_POINT_INIT (priv->slider_x, priv->slider_y),
+                                     &p))
+        graphene_point_init (&p, priv->slider_x, priv->slider_y);
 
       /* If we aren't fixed, center on the slider. I.e. if this is not a scale... */
       if (!priv->slider_size_fixed &&
           gtk_widget_compute_bounds (priv->slider_widget, priv->slider_widget, &slider_bounds))
         {
-          slider_range_x += (slider_bounds.size.width  / 2);
-          slider_range_y += (slider_bounds.size.height / 2);
+          p.x += (slider_bounds.size.width  / 2);
+          p.y += (slider_bounds.size.height / 2);
         }
 
-      update_initial_slider_position (range, slider_range_x, slider_range_y);
+      update_initial_slider_position (range, p.x, p.y);
 
       range_grab_add (range, priv->slider_widget);
 
@@ -2010,10 +2047,11 @@ update_slider_position (GtkRange *range,
   double mark_delta;
   double zoom;
   int i;
-  double x, y;
+  graphene_point_t p;
 
-  gtk_widget_translate_coordinates (GTK_WIDGET (range), priv->trough_widget,
-                                    mouse_x, mouse_y, &x, &y);
+  if (!gtk_widget_compute_point(GTK_WIDGET (range), priv->trough_widget,
+                                &GRAPHENE_POINT_INIT (mouse_x, mouse_y), &p))
+    graphene_point_init (&p, mouse_x, mouse_y);
 
   if (priv->zoom &&
       gtk_widget_compute_bounds (priv->trough_widget, priv->trough_widget, &trough_bounds))
@@ -2046,15 +2084,15 @@ update_slider_position (GtkRange *range,
         zoom_divisor = zoom - 1.0;
 
       if (priv->orientation == GTK_ORIENTATION_VERTICAL)
-        priv->slide_initial_slider_position = (zoom * (y - priv->slide_initial_coordinate_delta) - slider_bounds.origin.y) / zoom_divisor;
+        priv->slide_initial_slider_position = (zoom * (p.y - priv->slide_initial_coordinate_delta) - slider_bounds.origin.y) / zoom_divisor;
       else
-        priv->slide_initial_slider_position = (zoom * (x - priv->slide_initial_coordinate_delta) - slider_bounds.origin.x) / zoom_divisor;
+        priv->slide_initial_slider_position = (zoom * (p.x - priv->slide_initial_coordinate_delta) - slider_bounds.origin.x) / zoom_divisor;
     }
 
   if (priv->orientation == GTK_ORIENTATION_VERTICAL)
-    delta = y - (priv->slide_initial_coordinate_delta + priv->slide_initial_slider_position);
+    delta = p.y - (priv->slide_initial_coordinate_delta + priv->slide_initial_slider_position);
   else
-    delta = x - (priv->slide_initial_coordinate_delta + priv->slide_initial_slider_position);
+    delta = p.x - (priv->slide_initial_coordinate_delta + priv->slide_initial_slider_position);
 
   c = priv->slide_initial_slider_position + zoom * delta;
 
@@ -2258,9 +2296,9 @@ update_autoscroll_mode (GtkRange *range,
         }
 
       if (pos < SCROLL_EDGE_SIZE)
-        mode = priv->inverted ? GTK_SCROLL_STEP_FORWARD : GTK_SCROLL_STEP_BACKWARD;
+        mode = should_invert (range) ? GTK_SCROLL_STEP_FORWARD : GTK_SCROLL_STEP_BACKWARD;
       else if (pos > (size - SCROLL_EDGE_SIZE))
-        mode = priv->inverted ? GTK_SCROLL_STEP_BACKWARD : GTK_SCROLL_STEP_FORWARD;
+        mode = should_invert (range) ? GTK_SCROLL_STEP_BACKWARD : GTK_SCROLL_STEP_FORWARD;
     }
 
   if (mode != priv->autoscroll_mode)
@@ -2328,10 +2366,7 @@ gtk_range_adjustment_changed (GtkAdjustment *adjustment,
   double upper = gtk_adjustment_get_upper (priv->adjustment);
   double lower = gtk_adjustment_get_lower (priv->adjustment);
 
-  if (upper == lower && GTK_IS_SCALE (range))
-    gtk_widget_hide (priv->slider_widget);
-  else
-    gtk_widget_show (priv->slider_widget);
+  gtk_widget_set_visible (priv->slider_widget, upper != lower || !GTK_IS_SCALE (range));
 
   gtk_widget_queue_allocate (priv->trough_widget);
 
@@ -2677,19 +2712,20 @@ gtk_range_calc_marks (GtkRange *range)
 {
   GtkRangePrivate *priv = gtk_range_get_instance_private (range);
   GdkRectangle slider;
-  double x, y;
+  graphene_point_t p;
   int i;
 
   for (i = 0; i < priv->n_marks; i++)
     {
       gtk_range_compute_slider_position (range, priv->marks[i], &slider);
-      gtk_widget_translate_coordinates (priv->trough_widget, GTK_WIDGET (range),
-                                        slider.x, slider.y, &x, &y);
+      if (!gtk_widget_compute_point (priv->trough_widget, GTK_WIDGET (range),
+                                     &GRAPHENE_POINT_INIT (slider.x, slider.y), &p))
+        graphene_point_init (&p, slider.x, slider.y);
 
       if (priv->orientation == GTK_ORIENTATION_HORIZONTAL)
-        priv->mark_pos[i] = x + slider.width / 2;
+        priv->mark_pos[i] = p.x + slider.width / 2;
       else
-        priv->mark_pos[i] = y + slider.height / 2;
+        priv->mark_pos[i] = p.y + slider.height / 2;
     }
 }
 
@@ -2857,7 +2893,7 @@ _gtk_range_get_stop_positions (GtkRange  *range,
 }
 
 /**
- * gtk_range_set_round_digits: (attributes org.gtk.Method.set_property=round-digits)
+ * gtk_range_set_round_digits:
  * @range: a `GtkRange`
  * @round_digits: the precision in digits, or -1
  *
@@ -2883,7 +2919,7 @@ gtk_range_set_round_digits (GtkRange *range,
 }
 
 /**
- * gtk_range_get_round_digits: (attributes org.gtk.Method.get_property=round-digits)
+ * gtk_range_get_round_digits:
  * @range: a `GtkRange`
  *
  * Gets the number of digits to round the value to when

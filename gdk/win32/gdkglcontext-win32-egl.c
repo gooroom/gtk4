@@ -83,20 +83,13 @@ gdk_win32_gl_context_egl_end_frame (GdkDrawContext *draw_context,
                                     cairo_region_t *painted)
 {
   GdkGLContext *context = GDK_GL_CONTEXT (draw_context);
-  GdkWin32GLContextEGL *context_egl = GDK_WIN32_GL_CONTEXT_EGL (context);
   GdkSurface *surface = gdk_gl_context_get_surface (context);
   GdkDisplay *display = gdk_gl_context_get_display (context);
-  cairo_rectangle_int_t whole_window;
   EGLSurface egl_surface;
 
   GDK_DRAW_CONTEXT_CLASS (gdk_win32_gl_context_egl_parent_class)->end_frame (draw_context, painted);
 
   gdk_gl_context_make_current (context);
-  whole_window =
-    (GdkRectangle) { 0, 0,
-	                 gdk_surface_get_width (surface),
-					 gdk_surface_get_height (surface)
-                   };
 
   egl_surface = gdk_surface_get_egl_surface (surface);
 
@@ -105,7 +98,7 @@ gdk_win32_gl_context_egl_end_frame (GdkDrawContext *draw_context,
       GdkRectangle rect = {0, 0, gdk_surface_get_width (surface), gdk_surface_get_height (surface)};
 
       /* We need to do gdk_window_invalidate_rect() so that we don't get glitches after maximizing or
-       *  restoring or using aerosnap
+       *  restoring
        */
       gdk_surface_invalidate_rect (surface, &rect);
       reset_egl_force_redraw (surface);
@@ -115,13 +108,20 @@ gdk_win32_gl_context_egl_end_frame (GdkDrawContext *draw_context,
 }
 
 static void
-gdk_win32_gl_context_egl_begin_frame (GdkDrawContext *draw_context,
-                                      gboolean        prefers_high_depth,
-                                      cairo_region_t *update_area)
+gdk_win32_gl_context_egl_begin_frame (GdkDrawContext  *draw_context,
+                                      GdkMemoryDepth   depth,
+                                      cairo_region_t  *update_area,
+                                      GdkColorState  **out_color_state,
+                                      GdkMemoryDepth  *out_depth)
 {
   gdk_win32_surface_handle_queued_move_resize (draw_context);
 
-  GDK_DRAW_CONTEXT_CLASS (gdk_win32_gl_context_egl_parent_class)->begin_frame (draw_context, prefers_high_depth, update_area);
+  GDK_DRAW_CONTEXT_CLASS (gdk_win32_gl_context_egl_parent_class)->begin_frame (draw_context, depth, update_area, out_color_state, out_depth);
+}
+
+static void
+gdk_win32_gl_context_egl_empty_frame (GdkDrawContext *draw_context)
+{
 }
 
 static void
@@ -134,6 +134,7 @@ gdk_win32_gl_context_egl_class_init (GdkWin32GLContextClass *klass)
 
   draw_context_class->begin_frame = gdk_win32_gl_context_egl_begin_frame;
   draw_context_class->end_frame = gdk_win32_gl_context_egl_end_frame;
+  draw_context_class->empty_frame = gdk_win32_gl_context_egl_empty_frame;
 }
 
 static void

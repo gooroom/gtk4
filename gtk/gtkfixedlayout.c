@@ -21,8 +21,7 @@
 /**
  * GtkFixedLayout:
  *
- * `GtkFixedLayout` is a layout manager which can place child widgets
- * at fixed positions.
+ * Places child widgets at fixed positions.
  *
  * Most applications should never use this layout manager; fixed positioning
  * and sizing requires constant recalculations on where children need to be
@@ -153,7 +152,7 @@ gtk_fixed_layout_child_class_init (GtkFixedLayoutChildClass *klass)
   gobject_class->finalize = gtk_fixed_layout_child_finalize;
 
   /**
-   * GtkFixedLayoutChild:transform: (attributes org.gtk.Property.get=gtk_fixed_layout_child_get_transform org.gtk.Property.set=gtk_fixed_layout_child_set_transform)
+   * GtkFixedLayoutChild:transform:
    *
    * The transform of the child.
    */
@@ -173,7 +172,7 @@ gtk_fixed_layout_child_init (GtkFixedLayoutChild *self)
 }
 
 /**
- * gtk_fixed_layout_child_set_transform: (attributes org.gtk.Method.set_property=transform)
+ * gtk_fixed_layout_child_set_transform:
  * @child: a `GtkFixedLayoutChild`
  * @transform: a `GskTransform`
  *

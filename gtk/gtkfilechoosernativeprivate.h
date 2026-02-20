@@ -16,10 +16,9 @@
  * License along with this library. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef __GTK_FILE_CHOOSER_NATIVE_PRIVATE_H__
-#define __GTK_FILE_CHOOSER_NATIVE_PRIVATE_H__
+#pragma once
 
-#include <gtk/gtkfilechoosernative.h>
+#include <gtk/deprecated/gtkfilechoosernative.h>
 
 G_BEGIN_DECLS
 
@@ -61,11 +60,11 @@ void gtk_file_chooser_native_win32_hide (GtkFileChooserNative *self);
 gboolean gtk_file_chooser_native_quartz_show (GtkFileChooserNative *self);
 void gtk_file_chooser_native_quartz_hide (GtkFileChooserNative *self);
 
-typedef void (* PortalErrorHandler) (GtkFileChooserNative *self);
-gboolean gtk_file_chooser_native_portal_show (GtkFileChooserNative *self,
-                                              PortalErrorHandler    error_handler);
+gboolean gtk_file_chooser_native_android_show (GtkFileChooserNative *self);
+void gtk_file_chooser_native_android_hide (GtkFileChooserNative *self);
+
+gboolean gtk_file_chooser_native_portal_show (GtkFileChooserNative *self);
 void gtk_file_chooser_native_portal_hide (GtkFileChooserNative *self);
 
 G_END_DECLS
 
-#endif /* __GTK_FILE_CHOOSER_NATIVE_PRIVATE_H__ */

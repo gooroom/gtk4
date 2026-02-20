@@ -22,8 +22,7 @@
  * GTK+ at ftp://ftp.gtk.org/pub/gtk/.
  */
 
-#ifndef __GTK_MAIN_H__
-#define __GTK_MAIN_H__
+#pragma once
 
 
 #if !defined (__GTK_H_INSIDE__) && !defined (GTK_COMPILATION)
@@ -83,6 +82,10 @@ gboolean gtk_init_check_abi_check (int     num_checks,
 
 GDK_AVAILABLE_IN_ALL
 void              gtk_disable_setlocale    (void);
+
+GDK_AVAILABLE_IN_4_18
+void              gtk_disable_portals      (void);
+
 GDK_AVAILABLE_IN_ALL
 PangoLanguage *   gtk_get_default_language (void) G_GNUC_CONST;
 GDK_AVAILABLE_IN_ALL
@@ -91,4 +94,3 @@ GtkTextDirection  gtk_get_locale_direction (void);
 
 G_END_DECLS
 
-#endif /* __GTK_MAIN_H__ */

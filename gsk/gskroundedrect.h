@@ -16,8 +16,7 @@
  * License along with this library. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef __GSK_ROUNDED_RECT_H__
-#define __GSK_ROUNDED_RECT_H__
+#pragma once
 
 #if !defined (__GSK_H_INSIDE__) && !defined (GTK_COMPILATION)
 #error "Only <gsk/gsk.h> can be included directly."
@@ -35,6 +34,7 @@ G_BEGIN_DECLS
  * @_h: the height
  *
  * Initializes a `GskRoundedRect` when declaring it.
+ *
  * All corner sizes will be initialized to 0.
  */
 #define GSK_ROUNDED_RECT_INIT(_x,_y,_w,_h)       (GskRoundedRect) { .bounds = GRAPHENE_RECT_INIT(_x,_y,_w,_h), \
@@ -44,8 +44,6 @@ G_BEGIN_DECLS
                                                                        GRAPHENE_SIZE_INIT(0, 0),\
                                                                        GRAPHENE_SIZE_INIT(0, 0),\
                                                                     }}
-
-typedef struct _GskRoundedRect           GskRoundedRect;
 
 struct _GskRoundedRect
 {
@@ -97,4 +95,3 @@ gboolean                gsk_rounded_rect_intersects_rect        (const GskRounde
 
 G_END_DECLS
 
-#endif /* __GSK_ROUNDED_RECT_H__ */

@@ -19,7 +19,7 @@
  * Modified by the GTK+ Team and others 1997-2000.  See the AUTHORS
  * file for a list of people on the GTK+ Team.  See the ChangeLog
  * files for a list of changes.  These files are distributed with
- * GTK+ at ftp://ftp.gtk.org/pub/gtk/. 
+ * GTK+ at ftp://ftp.gtk.org/pub/gtk/.
  */
 
 #include "config.h"
@@ -27,12 +27,11 @@
 #include "gtkimageprivate.h"
 
 #include "gtkiconhelperprivate.h"
-#include "gtkicontheme.h"
 #include "gtkprivate.h"
 #include "gtksnapshot.h"
 #include "gtktypebuiltins.h"
 #include "gtkwidgetprivate.h"
-#include "gdkpixbufutilsprivate.h"
+#include "gdktextureutilsprivate.h"
 
 #include <math.h>
 #include <string.h>
@@ -41,9 +40,12 @@
 /**
  * GtkImage:
  *
- * The `GtkImage` widget displays an image.
+ * Displays an image.
  *
- * ![An example GtkImage](image.png)
+ * picture>
+ *   <source srcset="image-dark.png" media="(prefers-color-scheme: dark)">
+ *   <img alt="An example GtkImage" src="image.png">
+ * </picture>
  *
  * Various kinds of object can be displayed as an image; most typically,
  * you would load a `GdkTexture` from a file, using the convenience function
@@ -79,7 +81,7 @@
  *
  * ## Accessibility
  *
- * `GtkImage` uses the `GTK_ACCESSIBLE_ROLE_IMG` role.
+ * `GtkImage` uses the [enum@Gtk.AccessibleRole.img] role.
  */
 
 typedef struct _GtkImageClass GtkImageClass;
@@ -128,6 +130,8 @@ static void gtk_image_get_property         (GObject      *object,
                                             guint         prop_id,
                                             GValue       *value,
                                             GParamSpec   *pspec);
+static void gtk_image_clear_internal       (GtkImage *self,
+                                            gboolean  notify);
 
 enum
 {
@@ -168,7 +172,7 @@ gtk_image_class_init (GtkImageClass *class)
   widget_class->system_setting_changed = gtk_image_system_setting_changed;
 
   /**
-   * GtkImage:paintable: (attributes org.gtk.Property.get=gtk_image_get_paintable org.gtk.Property.set=gtk_image_set_from_paintable)
+   * GtkImage:paintable: (getter get_paintable) (setter set_from_paintable)
    *
    * The `GdkPaintable` to display.
    */
@@ -180,7 +184,7 @@ gtk_image_class_init (GtkImageClass *class)
   /**
    * GtkImage:file: (attributes org.gtk.Property.set=gtk_image_set_from_file)
    *
-   * The `GFile to display.
+   * A path to the file to display.
    */
   image_props[PROP_FILE] =
       g_param_spec_string ("file", NULL, NULL,
@@ -188,7 +192,7 @@ gtk_image_class_init (GtkImageClass *class)
                            GTK_PARAM_READWRITE);
 
   /**
-   * GtkImage:icon-size: (attributes org.gtk.Property.get=gtk_image_get_icon_size org.gtk.Property.set=gtk_image_set_icon_size org.gtk.Property.set=gtk_image_set_icon_size)
+   * GtkImage:icon-size:
    *
    * The symbolic size to display icons at.
    */
@@ -199,7 +203,7 @@ gtk_image_class_init (GtkImageClass *class)
                          GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkImage:pixel-size: (attributes org.gtk.Property.get=gtk_image_get_pixel_size org.gtk.Property.set=gtk_image_set_pixel_size)
+   * GtkImage:pixel-size:
    *
    * The size in pixels to display icons at.
    *
@@ -214,7 +218,7 @@ gtk_image_class_init (GtkImageClass *class)
                         GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkImage:icon-name: (attributes org.gtk.Property.get=gtk_image_get_icon_name org.gtk.Property.set=gtk_image_set_from_icon_name)
+   * GtkImage:icon-name: (getter get_icon_name) (setter set_from_icon_name)
    *
    * The name of the icon in the icon theme.
    *
@@ -226,7 +230,7 @@ gtk_image_class_init (GtkImageClass *class)
                            GTK_PARAM_READWRITE);
 
   /**
-   * GtkImage:gicon: (attributes org.gtk.Property.get=gtk_image_get_gicon org.gtk.Property.set=gtk_image_set_from_gicon)
+   * GtkImage:gicon: (getter get_gicon) (setter set_from_gicon)
    *
    * The `GIcon` displayed in the GtkImage.
    *
@@ -249,7 +253,7 @@ gtk_image_class_init (GtkImageClass *class)
                            GTK_PARAM_READWRITE);
 
   /**
-   * GtkImage:storage-type: (attributes org.gtk.Property.get=gtk_image_get_storage_type)
+   * GtkImage:storage-type:
    *
    * The representation being used for image data.
    */
@@ -295,7 +299,7 @@ gtk_image_finalize (GObject *object)
 {
   GtkImage *image = GTK_IMAGE (object);
 
-  gtk_image_clear (image);
+  gtk_image_clear_internal (image, FALSE);
 
   g_clear_object (&image->icon_helper);
 
@@ -348,7 +352,7 @@ gtk_image_set_property (GObject      *object,
     }
 }
 
-static void 
+static void
 gtk_image_get_property (GObject     *object,
 			guint        prop_id,
 			GValue      *value,
@@ -474,6 +478,9 @@ gtk_image_new_from_resource (const char *resource_path)
  * want that, you should use [ctor@Gtk.Image.new_from_icon_name].
  *
  * Returns: a new `GtkImage`
+ *
+ * Deprecated: 4.12: Use [ctor@Gtk.Image.new_from_paintable] and
+ *   [ctor@Gdk.Texture.new_for_pixbuf] instead
  */
 GtkWidget*
 gtk_image_new_from_pixbuf (GdkPixbuf *pixbuf)
@@ -482,9 +489,11 @@ gtk_image_new_from_pixbuf (GdkPixbuf *pixbuf)
 
   image = g_object_new (GTK_TYPE_IMAGE, NULL);
 
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
   gtk_image_set_from_pixbuf (image, pixbuf);
+G_GNUC_END_IGNORE_DEPRECATIONS
 
-  return GTK_WIDGET (image);  
+  return GTK_WIDGET (image);
 }
 
 /**
@@ -511,7 +520,7 @@ gtk_image_new_from_paintable (GdkPaintable *paintable)
 
   gtk_image_set_from_paintable (image, paintable);
 
-  return GTK_WIDGET (image);  
+  return GTK_WIDGET (image);
 }
 
 /**
@@ -563,7 +572,7 @@ gtk_image_new_from_gicon (GIcon *icon)
 }
 
 /**
- * gtk_image_set_from_file: (attributes org.gtk.Method.set_property=file)
+ * gtk_image_set_from_file: (set-property file)
  * @image: a `GtkImage`
  * @filename: (type filename) (nullable): a filename
  *
@@ -592,7 +601,7 @@ gtk_image_set_from_file (GtkImage    *image,
     }
 
   scale_factor = gtk_widget_get_scale_factor (GTK_WIDGET (image));
-  paintable = gdk_paintable_new_from_path_scaled (filename, scale_factor);
+  paintable = gdk_paintable_new_from_filename_scaled (filename, scale_factor);
 
   if (paintable == NULL)
     {
@@ -631,7 +640,7 @@ resource_is_pixdata (const char *resource_path)
   if (data_size < sizeof(guint32))
     goto out;
 
-  magic = (stream[0] << 24) + (stream[1] << 16) + (stream[2] << 8) + stream[3];
+  magic = (((guint32)(stream[0])) << 24) | (((guint32)(stream[1])) << 16) | (((guint32)(stream[2])) << 8) | (guint32)(stream[3]);
   if (magic == GDK_PIXBUF_MAGIC_NUMBER)
     ret = TRUE;
 
@@ -641,7 +650,7 @@ out:
 }
 
 /**
- * gtk_image_set_from_resource: (attributes org.gtk.Method.set_property=resource)
+ * gtk_image_set_from_resource: (set-property resource)
  * @image: a `GtkImage`
  * @resource_path: (nullable): a resource path
  *
@@ -699,7 +708,7 @@ gtk_image_set_from_resource (GtkImage   *image,
 
 
 /**
- * gtk_image_set_from_pixbuf: (attributes org.gtk.Method.set_property=paintable)
+ * gtk_image_set_from_pixbuf:
  * @image: a `GtkImage`
  * @pixbuf: (nullable): a `GdkPixbuf` or `NULL`
  *
@@ -710,6 +719,8 @@ gtk_image_set_from_resource (GtkImage   *image,
  * Note: This is a helper for [method@Gtk.Image.set_from_paintable],
  * and you can't get back the exact pixbuf once this is called,
  * only a paintable.
+ *
+ * Deprecated: 4.12: Use [method@Gtk.Image.set_from_paintable] instead
  */
 void
 gtk_image_set_from_pixbuf (GtkImage  *image,
@@ -732,7 +743,7 @@ gtk_image_set_from_pixbuf (GtkImage  *image,
 }
 
 /**
- * gtk_image_set_from_icon_name: (attributes org.gtk.Method.set_property=icon-name)
+ * gtk_image_set_from_icon_name: (set-property icon-name)
  * @image: a `GtkImage`
  * @icon_name: (nullable): an icon name
  *
@@ -754,12 +765,13 @@ gtk_image_set_from_icon_name  (GtkImage    *image,
     _gtk_icon_helper_set_icon_name (image->icon_helper, icon_name);
 
   g_object_notify_by_pspec (G_OBJECT (image), image_props[PROP_ICON_NAME]);
+  g_object_notify_by_pspec (G_OBJECT (image), image_props[PROP_STORAGE_TYPE]);
 
   g_object_thaw_notify (G_OBJECT (image));
 }
 
 /**
- * gtk_image_set_from_gicon: (attributes org.gtk.Method.set_property=gicon)
+ * gtk_image_set_from_gicon: (set-property gicon)
  * @image: a `GtkImage`
  * @icon: an icon
  *
@@ -787,7 +799,8 @@ gtk_image_set_from_gicon  (GtkImage       *image,
     }
 
   g_object_notify_by_pspec (G_OBJECT (image), image_props[PROP_GICON]);
-  
+  g_object_notify_by_pspec (G_OBJECT (image), image_props[PROP_STORAGE_TYPE]);
+
   g_object_thaw_notify (G_OBJECT (image));
 }
 
@@ -806,7 +819,7 @@ gtk_image_paintable_invalidate_size (GdkPaintable *paintable,
 }
 
 /**
- * gtk_image_set_from_paintable: (attributes org.gtk.Method.set_property=paintable)
+ * gtk_image_set_from_paintable: (set-property paintable)
  * @image: a `GtkImage`
  * @paintable: (nullable): a `GdkPaintable`
  *
@@ -849,12 +862,13 @@ gtk_image_set_from_paintable (GtkImage     *image,
     }
 
   g_object_notify_by_pspec (G_OBJECT (image), image_props[PROP_PAINTABLE]);
-  
+  g_object_notify_by_pspec (G_OBJECT (image), image_props[PROP_STORAGE_TYPE]);
+
   g_object_thaw_notify (G_OBJECT (image));
 }
 
 /**
- * gtk_image_get_storage_type: (attributes org.gtk.Method.get_property=storage-type)
+ * gtk_image_get_storage_type:
  * @image: a `GtkImage`
  *
  * Gets the type of representation being used by the `GtkImage`
@@ -874,7 +888,7 @@ gtk_image_get_storage_type (GtkImage *image)
 }
 
 /**
- * gtk_image_get_paintable: (attributes org.gtk.Method.get_property=paintable)
+ * gtk_image_get_paintable:
  * @image: a `GtkImage`
  *
  * Gets the image `GdkPaintable` being displayed by the `GtkImage`.
@@ -895,7 +909,7 @@ gtk_image_get_paintable (GtkImage *image)
 }
 
 /**
- * gtk_image_get_icon_name: (attributes org.gtk.Method.get_property=icon-name)
+ * gtk_image_get_icon_name:
  * @image: a `GtkImage`
  *
  * Gets the icon name and size being displayed by the `GtkImage`.
@@ -916,7 +930,7 @@ gtk_image_get_icon_name (GtkImage *image)
 }
 
 /**
- * gtk_image_get_gicon: (attributes org.gtk.Method.get_property=gicon)
+ * gtk_image_get_gicon:
  * @image: a `GtkImage`
  *
  * Gets the `GIcon` being displayed by the `GtkImage`.
@@ -1013,7 +1027,7 @@ gtk_image_snapshot (GtkWidget   *widget,
 
       x = (width - ceil (w)) / 2;
 
-      baseline = gtk_widget_get_allocated_baseline (widget);
+      baseline = gtk_widget_get_baseline (widget);
       if (baseline == -1)
         y = floor(height - ceil (h)) / 2;
       else
@@ -1061,7 +1075,7 @@ gtk_image_set_from_definition (GtkImage           *image,
   g_return_if_fail (GTK_IS_IMAGE (image));
 
   g_object_freeze_notify (G_OBJECT (image));
-  
+
   gtk_image_clear (image);
 
   if (def != NULL)
@@ -1071,6 +1085,8 @@ gtk_image_set_from_definition (GtkImage           *image,
       gtk_image_notify_for_storage_type (image, gtk_image_definition_get_storage_type (def));
     }
 
+  g_object_notify_by_pspec (G_OBJECT (image), image_props[PROP_STORAGE_TYPE]);
+
   g_object_thaw_notify (G_OBJECT (image));
 }
 
@@ -1078,6 +1094,60 @@ GtkImageDefinition *
 gtk_image_get_definition (GtkImage *image)
 {
   return gtk_icon_helper_get_definition (image->icon_helper);
+}
+
+static void
+gtk_image_clear_internal (GtkImage *self,
+                          gboolean  notify)
+{
+  GtkImageType storage_type = gtk_image_get_storage_type (self);
+  GObject *gobject = G_OBJECT (self);
+
+  if (notify)
+    {
+      if (storage_type != GTK_IMAGE_EMPTY)
+        g_object_notify_by_pspec (gobject, image_props[PROP_STORAGE_TYPE]);
+
+      g_object_notify_by_pspec (gobject, image_props[PROP_ICON_SIZE]);
+
+      gtk_image_notify_for_storage_type (self, storage_type);
+    }
+
+  if (self->filename)
+    {
+      g_free (self->filename);
+      self->filename = NULL;
+
+      if (notify)
+        g_object_notify_by_pspec (gobject, image_props[PROP_FILE]);
+    }
+
+  if (self->resource_path)
+    {
+      g_free (self->resource_path);
+      self->resource_path = NULL;
+
+      if (notify)
+        g_object_notify_by_pspec (gobject, image_props[PROP_RESOURCE]);
+    }
+
+  if (storage_type == GTK_IMAGE_PAINTABLE)
+    {
+      GdkPaintable *paintable = _gtk_icon_helper_peek_paintable (self->icon_helper);
+      const guint flags = gdk_paintable_get_flags (paintable);
+
+      if ((flags & GDK_PAINTABLE_STATIC_CONTENTS) == 0)
+        g_signal_handlers_disconnect_by_func (paintable,
+                                              gtk_image_paintable_invalidate_contents,
+                                              self);
+
+      if ((flags & GDK_PAINTABLE_STATIC_SIZE) == 0)
+        g_signal_handlers_disconnect_by_func (paintable,
+                                              gtk_image_paintable_invalidate_size,
+                                              self);
+    }
+
+  _gtk_icon_helper_clear (self->icon_helper);
 }
 
 /**
@@ -1089,50 +1159,10 @@ gtk_image_get_definition (GtkImage *image)
 void
 gtk_image_clear (GtkImage *image)
 {
-  GtkImageType storage_type;
+  g_return_if_fail (GTK_IS_IMAGE (image));
 
   g_object_freeze_notify (G_OBJECT (image));
-  storage_type = gtk_image_get_storage_type (image);
-
-  if (storage_type != GTK_IMAGE_EMPTY)
-    g_object_notify_by_pspec (G_OBJECT (image), image_props[PROP_STORAGE_TYPE]);
-
-  g_object_notify_by_pspec (G_OBJECT (image), image_props[PROP_ICON_SIZE]);
-
-  gtk_image_notify_for_storage_type (image, storage_type);
-
-  if (image->filename)
-    {
-      g_free (image->filename);
-      image->filename = NULL;
-      g_object_notify_by_pspec (G_OBJECT (image), image_props[PROP_FILE]);
-    }
-
-  if (image->resource_path)
-    {
-      g_free (image->resource_path);
-      image->resource_path = NULL;
-      g_object_notify_by_pspec (G_OBJECT (image), image_props[PROP_RESOURCE]);
-    }
-
-  if (storage_type == GTK_IMAGE_PAINTABLE)
-    {
-      GdkPaintable *paintable = _gtk_icon_helper_peek_paintable (image->icon_helper);
-      const guint flags = gdk_paintable_get_flags (paintable);
-
-      if ((flags & GDK_PAINTABLE_STATIC_CONTENTS) == 0)
-        g_signal_handlers_disconnect_by_func (paintable,
-                                              gtk_image_paintable_invalidate_contents,
-                                              image);
-
-      if ((flags & GDK_PAINTABLE_STATIC_SIZE) == 0)
-        g_signal_handlers_disconnect_by_func (paintable,
-                                              gtk_image_paintable_invalidate_size,
-                                              image);
-    }
-
-  _gtk_icon_helper_clear (image->icon_helper);
-
+  gtk_image_clear_internal (image, TRUE);
   g_object_thaw_notify (G_OBJECT (image));
 }
 
@@ -1153,10 +1183,8 @@ gtk_image_measure (GtkWidget      *widget,
   if (orientation == GTK_ORIENTATION_VERTICAL)
     {
       baseline_align = gtk_image_get_baseline_align (GTK_IMAGE (widget));
-      if (minimum_baseline)
-        *minimum_baseline = *minimum * baseline_align;
-      if (natural_baseline)
-        *natural_baseline = *natural * baseline_align;
+      *minimum_baseline = *minimum * baseline_align;
+      *natural_baseline = *natural * baseline_align;
     }
 }
 
@@ -1186,7 +1214,7 @@ gtk_image_system_setting_changed (GtkWidget        *widget,
 }
 
 /**
- * gtk_image_set_pixel_size: (attributes org.gtk.Method.set_property=pixel-size)
+ * gtk_image_set_pixel_size:
  * @image: a `GtkImage`
  * @pixel_size: the new pixel size
  *
@@ -1210,7 +1238,7 @@ gtk_image_set_pixel_size (GtkImage *image,
 }
 
 /**
- * gtk_image_get_pixel_size: (attributes org.gtk.Method.get_property=pixel-size)
+ * gtk_image_get_pixel_size:
  * @image: a `GtkImage`
  *
  * Gets the pixel size used for named icons.
@@ -1226,7 +1254,7 @@ gtk_image_get_pixel_size (GtkImage *image)
 }
 
 /**
- * gtk_image_set_icon_size: (attributes org.gtk.Method.set_property=icon-size)
+ * gtk_image_set_icon_size:
  * @image: a `GtkImage`
  * @icon_size: the new icon size
  *
@@ -1247,7 +1275,7 @@ gtk_image_set_icon_size (GtkImage    *image,
 }
 
 /**
- * gtk_image_get_icon_size: (attributes org.gtk.Method.get_property=icon-size)
+ * gtk_image_get_icon_size:
  * @image: a `GtkImage`
  *
  * Gets the icon size used by the @image when rendering icons.

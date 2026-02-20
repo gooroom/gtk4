@@ -16,8 +16,7 @@
  * License along with this library. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef __GTK_BUILDABLE_H__
-#define __GTK_BUILDABLE_H__
+#pragma once
 
 #if !defined (__GTK_H_INSIDE__) && !defined (GTK_COMPILATION)
 #error "Only <gtk/gtk.h> can be included directly."
@@ -41,7 +40,9 @@ typedef struct _GtkBuildableParser GtkBuildableParser;
 /**
  * GtkBuildableParseContext:
  *
- * An opaque context struct for `GtkBuildableParser`.
+ * Provides context for parsing GtkBuilder UI files.
+ *
+ * `GtkBuildableParseContext` is an opaque struct.
  */
 
 /**
@@ -105,18 +106,18 @@ struct _GtkBuildableParser
  * @set_buildable_property: Sets a property of a buildable object.
  *  It is normally not necessary to implement this, g_object_set_property()
  *  is used by default. `GtkWindow` implements this to delay showing itself
- *  (i.e. setting the [property@GtkWidget:visible] property) until the whole
+ *  (i.e. setting the [property@Gtk.Widget:visible] property) until the whole
  *  interface is created.
  * @construct_child: Constructs a child of a buildable that has been
  *  specified as “constructor” in the UI definition. This can be used to
- *  reference a widget created in a <ui> tag which is outside
+ *  reference a widget created in a `<ui>` tag which is outside
  *  of the normal GtkBuilder UI definition hierarchy.  A reference to the
  *  constructed object is returned and becomes owned by the caller.
  * @custom_tag_start: Implement this if the buildable needs to parse
- *  content below <child>. To handle an element, the implementation
+ *  content below `<child>`. To handle an element, the implementation
  *  must fill in the @parser and @user_data and return %TRUE.
  *  `GtkWidget` implements this to parse accessible attributes specified
- *  in <accessibility> elements.
+ *  in `<accessibility>` elements.
  *  Note that @user_data must be freed in @custom_tag_end or @custom_finished.
  * @custom_tag_end: Called for the end tag of each custom element that is
  *  handled by the buildable (see @custom_tag_start).
@@ -132,8 +133,7 @@ struct _GtkBuildableParser
  *  Implement this if the buildable has internal children that may
  *  need to be accessed from a UI definition.
  *
- * The `GtkBuildableIface` interface contains methods that are
- * necessary to allow `GtkBuilder` to construct an object from
+ * Contains methods to let `GtkBuilder` construct an object from
  * a `GtkBuilder` UI definition.
  */
 struct _GtkBuildableIface
@@ -264,4 +264,3 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(GtkBuildable, g_object_unref)
 
 G_END_DECLS
 
-#endif /* __GTK_BUILDABLE_H__ */

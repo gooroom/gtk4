@@ -17,8 +17,7 @@
  * Authors: Matthias Clasen <mclasen@redhat.com>
  */
 
-#ifndef __GDK_TOPLEVEL_H__
-#define __GDK_TOPLEVEL_H__
+#pragma once
 
 #if !defined(__GDK_H_INSIDE__) && !defined(GTK_COMPILATION)
 #error "Only <gdk/gdk.h> can be included directly."
@@ -95,6 +94,14 @@ typedef enum
  * will give an indication of tiledness without any of the per-edge states
  * being set.
  */
+
+/**
+ * GDK_TOPLEVEL_STATE_SUSPENDED:
+ *
+ * The surface is not visible to the user.
+ *
+ * Since: 4.12
+ */
 typedef enum
 {
   GDK_TOPLEVEL_STATE_MINIMIZED        = 1 << 0,
@@ -112,14 +119,18 @@ typedef enum
   GDK_TOPLEVEL_STATE_BOTTOM_TILED     = 1 << 12,
   GDK_TOPLEVEL_STATE_BOTTOM_RESIZABLE = 1 << 13,
   GDK_TOPLEVEL_STATE_LEFT_TILED       = 1 << 14,
-  GDK_TOPLEVEL_STATE_LEFT_RESIZABLE   = 1 << 15
+  GDK_TOPLEVEL_STATE_LEFT_RESIZABLE   = 1 << 15,
+  GDK_TOPLEVEL_STATE_SUSPENDED        = 1 << 16
 } GdkToplevelState;
 
 /**
  * GdkTitlebarGesture:
- * @GDK_TITLEBAR_GESTURE_DOUBLE_CLICK:
- * @GDK_TITLEBAR_GESTURE_RIGHT_CLICK:
- * @GDK_TITLEBAR_GESTURE_MIDDLE_CLICK:
+ * @GDK_TITLEBAR_GESTURE_DOUBLE_CLICK: double click gesture
+ * @GDK_TITLEBAR_GESTURE_RIGHT_CLICK: right click gesture
+ * @GDK_TITLEBAR_GESTURE_MIDDLE_CLICK: middle click gesture
+ *
+ * The kind of title bar gesture to emit with
+ * [method@Gdk.Toplevel.titlebar_gesture].
  *
  * Since: 4.4
  */
@@ -217,4 +228,3 @@ gboolean      gdk_toplevel_titlebar_gesture          (GdkToplevel        *toplev
 
 G_END_DECLS
 
-#endif /* __GDK_TOPLEVEL_H__ */

@@ -25,93 +25,55 @@
 #include "gtkatspicontextprivate.h"
 #include "gtkatspiprivate.h"
 #include "gtkatspiutilsprivate.h"
-#include "gtkaccessibleprivate.h"
+#include "gtkatspisocket.h"
 #include "gtkpopover.h"
-#include "gtkwidget.h"
-#include "gtkwindow.h"
 
 #include "a11y/atspi/atspi-component.h"
 
-#include "gtkdebug.h"
-
-#include <gio/gio.h>
-
-static void
-translate_coordinates_to_widget (GtkWidget      *widget,
-                                 AtspiCoordType  coordtype,
-                                 int             xi,
-                                 int             yi,
-                                 int            *xo,
-                                 int            *yo)
+static GtkAccessible *
+find_first_accessible_non_socket (GtkAccessible *accessible)
 {
-  double x = xi;
-  double y = yi;
+  GtkAccessible *parent = gtk_accessible_get_accessible_parent (accessible);
 
-  switch (coordtype)
+  while (parent != NULL)
     {
-    case ATSPI_COORD_TYPE_SCREEN:
-      g_warning ("Screen coordinates not supported, reported positions will be wrong");
-      G_GNUC_FALLTHROUGH;
+      g_object_unref (parent);
 
-    case ATSPI_COORD_TYPE_WINDOW:
-      gtk_widget_translate_coordinates (GTK_WIDGET (gtk_widget_get_root (widget)),
-                                        widget,
-                                        x, y,
-                                        &x, &y);
-      break;
+      if (!GTK_IS_AT_SPI_SOCKET (parent))
+        return parent;
 
-    case ATSPI_COORD_TYPE_PARENT:
-      gtk_widget_translate_coordinates (gtk_widget_get_parent (widget),
-                                        widget,
-                                        x, y,
-                                        &x, &y);
-      break;
-
-    default:
-      g_assert_not_reached ();
+      parent = gtk_accessible_get_accessible_parent (parent);
     }
 
-  *xo = (int)x;
-  *yo = (int)y;
+  return NULL;
 }
 
-static void
-translate_coordinates_from_widget (GtkWidget      *widget,
-                                   AtspiCoordType  coordtype,
-                                   int             xi,
-                                   int             yi,
-                                   int            *xo,
-                                   int            *yo)
+static GtkAccessible *
+accessible_at_point (GtkAccessible *parent,
+                     int            x,
+                     int            y,
+                     bool           children_only)
 {
-  double x = xi;
-  double y = yi;
+  GtkAccessible *result = NULL;
+  int px, py, width, height;
 
-  switch (coordtype)
+  if (!gtk_accessible_get_bounds (parent, &px, &py, &width, &height))
+    return NULL;
+
+  if (!children_only && x >= px && x <= px + width && y >= py && y <= py + height)
+    result = parent;
+
+  for (GtkAccessible *child = gtk_accessible_get_first_accessible_child (parent);
+       child != NULL;
+       child = gtk_accessible_get_next_accessible_sibling (child))
     {
-    case ATSPI_COORD_TYPE_SCREEN:
-      g_warning ("Screen coordinates not supported, reported positions will be wrong");
-      G_GNUC_FALLTHROUGH;
-
-    case ATSPI_COORD_TYPE_WINDOW:
-      gtk_widget_translate_coordinates (widget,
-                                        GTK_WIDGET (gtk_widget_get_root (widget)),
-                                        x, y,
-                                        &x, &y);
-      break;
-
-    case ATSPI_COORD_TYPE_PARENT:
-      gtk_widget_translate_coordinates (widget,
-                                        gtk_widget_get_parent (widget),
-                                        x, y,
-                                        &x, &y);
-      break;
-
-    default:
-      g_assert_not_reached ();
+      GtkAccessible *found = accessible_at_point (child, x - px, y - py, FALSE);
+      g_object_unref (child);
+      if (found)
+        result = found;
     }
 
-  *xo = (int)x;
-  *yo = (int)y;
+  return result;
 }
 
 static void
@@ -126,53 +88,65 @@ component_handle_method (GDBusConnection       *connection,
 {
   GtkATContext *self = user_data;
   GtkAccessible *accessible = gtk_at_context_get_accessible (self);
-  GtkWidget *widget = GTK_WIDGET (accessible);
+
+  if (GTK_IS_AT_SPI_SOCKET (accessible))
+     accessible = find_first_accessible_non_socket (accessible);
 
   if (g_strcmp0 (method_name, "Contains") == 0)
     {
       int x, y;
+      int bounds_x, bounds_y, width, height;
       AtspiCoordType coordtype;
       gboolean ret;
 
       g_variant_get (parameters, "(iiu)", &x, &y, &coordtype);
 
-      translate_coordinates_to_widget (widget, coordtype, x, y, &x, &y);
+      gtk_at_spi_translate_coordinates_to_accessible (accessible, coordtype, x, y, &x, &y);
 
-      ret = gtk_widget_contains (widget, x, y);
+      if (gtk_accessible_get_bounds (accessible, &bounds_x, &bounds_y, &width, &height))
+        ret = x >= 0 && x <= bounds_x && y >= 0 && y <= bounds_y;
+      else
+        ret = FALSE;
+
       g_dbus_method_invocation_return_value (invocation, g_variant_new ("(b)", ret));
     }
   else if (g_strcmp0 (method_name, "GetAccessibleAtPoint") == 0)
     {
       int x, y;
       AtspiCoordType coordtype;
-      GtkWidget *child;
+      GtkAccessible *child;
 
       g_variant_get (parameters, "(iiu)", &x, &y, &coordtype);
+      gtk_at_spi_translate_coordinates_to_accessible (accessible, coordtype, x, y, &x, &y);
 
-      translate_coordinates_to_widget (widget, coordtype, x, y, &x, &y);
-
-      child = gtk_widget_pick (widget, x, y, GTK_PICK_DEFAULT);
+      child = accessible_at_point (accessible, x, y, TRUE);
       if (!child)
         {
           g_dbus_method_invocation_return_value (invocation, g_variant_new ("(@(so))", gtk_at_spi_null_ref ()));
         }
       else
         {
-          GtkAtSpiContext *ctx = GTK_AT_SPI_CONTEXT (gtk_accessible_get_at_context (GTK_ACCESSIBLE (child)));
+          GtkATContext *context = gtk_accessible_get_at_context (child);
+          GtkAtSpiContext *ctx = GTK_AT_SPI_CONTEXT (context);
+
+          /* Realize the ATContext in order to get its ref */
+          gtk_at_context_realize (context);
 
           g_dbus_method_invocation_return_value (invocation, g_variant_new ("(@(so))", gtk_at_spi_context_to_ref (ctx)));
+
+          g_object_unref (context);
         }
     }
   else if (g_strcmp0 (method_name, "GetExtents") == 0)
     {
       AtspiCoordType coordtype;
-      int x, y;
-      int width = gtk_widget_get_width (widget);
-      int height = gtk_widget_get_height (widget);
+      int x, y, width, height;
+
+      gtk_accessible_get_bounds (accessible, &x, &y, &width, &height);
 
       g_variant_get (parameters, "(u)", &coordtype);
 
-      translate_coordinates_from_widget (widget, coordtype, 0, 0, &x, &y);
+      gtk_at_spi_translate_coordinates_from_accessible (accessible, coordtype, 0, 0, &x, &y);
 
       g_dbus_method_invocation_return_value (invocation, g_variant_new ("((iiii))", x, y, width, height));
     }
@@ -183,14 +157,15 @@ component_handle_method (GDBusConnection       *connection,
 
       g_variant_get (parameters, "(u)", &coordtype);
 
-      translate_coordinates_from_widget (widget, coordtype, 0, 0, &x, &y);
+      gtk_at_spi_translate_coordinates_from_accessible (accessible, coordtype, 0, 0, &x, &y);
 
       g_dbus_method_invocation_return_value (invocation, g_variant_new ("(ii)", x, y));
     }
   else if (g_strcmp0 (method_name, "GetSize") == 0)
     {
-      int width = gtk_widget_get_width (widget);
-      int height = gtk_widget_get_height (widget);
+      int x, y, width, height;
+
+      gtk_accessible_get_bounds (accessible, &x, &y, &width, &height);
 
       g_dbus_method_invocation_return_value (invocation, g_variant_new ("(ii)", width, height));
     }
@@ -198,9 +173,9 @@ component_handle_method (GDBusConnection       *connection,
     {
       AtspiComponentLayer layer;
 
-      if (GTK_IS_WINDOW (widget))
+      if (self->accessible_role == GTK_ACCESSIBLE_ROLE_WINDOW)
         layer = ATSPI_COMPONENT_LAYER_WINDOW;
-      else if (GTK_IS_POPOVER (widget))
+      else if (GTK_IS_POPOVER (accessible))
         layer = ATSPI_COMPONENT_LAYER_POPUP;
       else
         layer = ATSPI_COMPONENT_LAYER_WIDGET;
@@ -217,7 +192,10 @@ component_handle_method (GDBusConnection       *connection,
     }
   else if (g_strcmp0 (method_name, "GetAlpha") == 0)
     {
-      double opacity = gtk_widget_get_opacity (widget);
+      double opacity = 1.0;
+
+      if (GTK_IS_WIDGET (accessible))
+        opacity = gtk_widget_get_opacity (GTK_WIDGET (accessible));
 
       g_dbus_method_invocation_return_value (invocation, g_variant_new ("(d)", opacity));
     }
@@ -250,8 +228,5 @@ static const GDBusInterfaceVTable component_vtable = {
 const GDBusInterfaceVTable *
 gtk_atspi_get_component_vtable (GtkAccessible *accessible)
 {
-  if (GTK_IS_WIDGET (accessible))
-    return &component_vtable;
-
-  return NULL;
+  return &component_vtable;
 }

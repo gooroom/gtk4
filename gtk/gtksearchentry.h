@@ -25,8 +25,7 @@
  * GTK+ at ftp://ftp.gtk.org/pub/gtk/.
  */
 
-#ifndef __GTK_SEARCH_ENTRY_H__
-#define __GTK_SEARCH_ENTRY_H__
+#pragma once
 
 #if !defined (__GTK_H_INSIDE__) && !defined (GTK_COMPILATION)
 #error "Only <gtk/gtk.h> can be included directly."
@@ -60,8 +59,25 @@ void gtk_search_entry_set_search_delay (GtkSearchEntry *entry,
 GDK_AVAILABLE_IN_4_8
 guint gtk_search_entry_get_search_delay (GtkSearchEntry *entry);
 
+GDK_AVAILABLE_IN_4_10
+void            gtk_search_entry_set_placeholder_text (GtkSearchEntry *entry,
+                                                       const char     *text);
+GDK_AVAILABLE_IN_4_10
+const char *    gtk_search_entry_get_placeholder_text (GtkSearchEntry *entry);
+
+GDK_AVAILABLE_IN_4_14
+void            gtk_search_entry_set_input_purpose (GtkSearchEntry  *entry,
+                                                    GtkInputPurpose  purpose);
+GDK_AVAILABLE_IN_4_14
+GtkInputPurpose gtk_search_entry_get_input_purpose (GtkSearchEntry *entry);
+
+GDK_AVAILABLE_IN_4_14
+void            gtk_search_entry_set_input_hints (GtkSearchEntry *entry,
+                                                  GtkInputHints   hints);
+GDK_AVAILABLE_IN_4_14
+GtkInputHints   gtk_search_entry_get_input_hints (GtkSearchEntry *entry);
+
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(GtkSearchEntry, g_object_unref)
 
 G_END_DECLS
 
-#endif /* __GTK_SEARCH_ENTRY_H__ */

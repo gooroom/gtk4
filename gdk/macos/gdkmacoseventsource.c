@@ -37,11 +37,15 @@
 /*
  * This file implementations integration between the GLib main loop and
  * the native system of the Core Foundation run loop and Cocoa event
- * handling. There are basically two different cases that we need to
- * handle: either the GLib main loop is in control (the application
- * has called gtk_main(), or is otherwise iterating the main loop), or
- * CFRunLoop is in control (we are in a modal operation such as window
- * resizing or drag-and-drop.)
+ * handling. There are basically three different cases that we need to
+ * handle:
+ *
+ * - the GLib main loop is in control. The application has called
+ *   gtk_main(), or is otherwise iterating the main loop.
+ * - CFRunLoop is in control. We are in a modal operation such as window
+ *   resizing.
+ * - CFRunLoop is running a nested loop. This happens when a drag-and-drop
+ *   operation has been initiated.
  *
  * When the GLib main loop is in control we integrate in native event
  * handling in two ways: first we add a GSource that handles checking
@@ -57,14 +61,23 @@
  * stages of the GLib main loop (prepare, check, dispatch), and make the
  * appropriate calls into GLib.
  *
- * Both cases share a single problem: the OS X API’s don’t allow us to
+ * When initiating a drag operation, a nested CFRunLoop is executed.
+ * The nested run loop is started when fetching a native event in our GLib
+ * main loop. The application does not receive any events until the nested loop
+ * is finished. We work around this by forwarding the
+ * events that trigger the callbacks of the NSDraggingSource protocol.
+ * The "run loop observer" is executing the GLib main loop stages as long as we're
+ * in the nested run loop, as if CFRunLoop were in control.
+ * See also GdkMacosWindow.
+ *
+ * All cases share a single problem: the macOS API’s don’t allow us to
  * wait simultaneously for file descriptors and for events. So when we
  * need to do a blocking wait that includes file descriptor activity, we
  * push the actual work of calling select() to a helper thread (the
  * "select thread") and wait for native events in the main thread.
  *
  * The main known limitation of this code is that if a callback is triggered
- * via the OS X run loop while we are "polling" (in either case described
+ * via the macOS run loop while we are "polling" (in either case described
  * above), iteration of the GLib main loop is not possible from within
  * that callback. If the programmer tries to do so explicitly, then they
  * will get a warning from GLib "main loop already active in another thread".
@@ -157,7 +170,7 @@ static int getting_events = 0;
  ************************************************************/
 
 /* The states in our state machine, see comments in select_thread_func()
- * for descriptiions of each state
+ * for descriptions of each state
  */
 typedef enum {
   BEFORE_START,
@@ -167,7 +180,6 @@ typedef enum {
   POLLING_DESCRIPTORS,
 } SelectThreadState;
 
-#ifdef G_ENABLE_DEBUG
 static const char *const state_names[]  = {
   "BEFORE_START",
   "WAITING",
@@ -175,7 +187,6 @@ static const char *const state_names[]  = {
   "POLLING_RESTART",
   "POLLING_DESCRIPTORS"
 };
-#endif
 
 static SelectThreadState select_thread_state = BEFORE_START;
 
@@ -361,7 +372,6 @@ select_thread_start (void)
     }
 }
 
-#ifdef G_ENABLE_DEBUG
 static void
 dump_poll_result (GPollFD *ufds,
                   guint    nfds)
@@ -387,7 +397,6 @@ dump_poll_result (GPollFD *ufds,
   gdk_debug_message ("%s", s->str);
   g_string_free (s, TRUE);
 }
-#endif
 
 static gboolean
 pollfds_equal (GPollFD *old_pollfds,
@@ -455,13 +464,11 @@ select_thread_start_poll (GPollFD *ufds,
   n_ready = old_poll_func (ufds, nfds, 0);
   if (n_ready > 0 || timeout == 0)
     {
-#ifdef G_ENABLE_DEBUG
-      if ((_gdk_debug_flags & GDK_DEBUG_EVENTLOOP) && n_ready > 0)
+      if (GDK_DEBUG_CHECK (EVENTLOOP) && n_ready > 0)
         {
           gdk_debug_message ("EventLoop: Found ready file descriptors before waiting");
           dump_poll_result (ufds, nfds);
         }
-#endif
 
       return n_ready;
     }
@@ -599,13 +606,11 @@ select_thread_collect_poll (GPollFD *ufds, guint nfds)
             }
         }
 
-#ifdef G_ENABLE_DEBUG
-      if (_gdk_debug_flags & GDK_DEBUG_EVENTLOOP)
+      if (GDK_DEBUG_CHECK (EVENTLOOP))
         {
           gdk_debug_message ("EventLoop: Found ready file descriptors after waiting");
           dump_poll_result (ufds, nfds);
         }
-#endif
     }
 
   SELECT_THREAD_UNLOCK ();
@@ -638,6 +643,23 @@ _gdk_macos_event_source_get_pending (void)
     event = g_queue_pop_tail (current_events);
 
   return event;
+}
+
+static void
+_gdk_macos_event_source_queue_event (NSEvent *event)
+{
+  /* Just used to wake us up; if an event and a FD arrived at the same
+    * time; could have come from a previous iteration in some cases,
+    * but the spurious wake up is harmless if a little inefficient.
+    */
+  if (!event ||
+      ([event type] == NSEventTypeApplicationDefined &&
+       [event subtype] == GDK_MACOS_EVENT_SUBTYPE_EVENTLOOP))
+    return;
+
+  if (!current_events)
+    current_events = g_queue_new ();
+  g_queue_push_head (current_events, [event retain]);
 }
 
 static gboolean
@@ -712,7 +734,14 @@ gdk_macos_event_source_dispatch (GSource     *source,
 
   if (event)
     {
-      _gdk_event_emit (event);
+      gboolean handled = _gdk_event_emit (event);
+
+      if (!handled)
+        {
+          NSEvent *nsevent = _gdk_macos_display_get_exact_nsevent (event);
+          if (nsevent != NULL)
+            [NSApp sendEvent: nsevent];
+        }
 
       gdk_event_unref (event);
     }
@@ -747,10 +776,11 @@ poll_func (GPollFD *ufds,
   NSEvent *event;
   NSDate *limit_date;
   int n_ready;
+  guint64 execution_id;
 
-  static GPollFD *last_ufds;
+  static guint64 execution_count = 0;
 
-  last_ufds = ufds;
+  execution_id = ++execution_count;
 
   n_ready = select_thread_start_poll (ufds, nfds, timeout_);
   if (n_ready > 0)
@@ -770,35 +800,20 @@ poll_func (GPollFD *ufds,
                                dequeue: YES];
   getting_events--;
 
-  /* We check if last_ufds did not change since the time this function was
+  /* Here last_ufds might have changed since the time this function was
    * called. It is possible that a recursive main loop (and thus recursive
    * invocation of this poll function) is triggered while in
    * nextEventMatchingMask:. If during that time new fds are added,
-   * the cached fds array might be replaced in g_main_context_iterate().
-   * So, we should avoid accessing the old fd array (still pointed at by
-   * ufds) here in that case, since it might have been freed. We avoid this
-   * by not calling the collect stage.
+   * the cached fds array might be replaced in g_main_context_iterate(),
+   * or if the fds change, they might be replaced in the array contents and
+   * not match the ones the collect stage expects. So we check if we entered
+   * any nested mainloop (checking the ufds pointer changed is not enough).
+   * We avoid this by not calling the collect stage.
    */
-  if (last_ufds == ufds && n_ready < 0)
+  if (execution_id == execution_count && n_ready < 0)
     n_ready = select_thread_collect_poll (ufds, nfds);
 
-  if (event &&
-      [event type] == NSEventTypeApplicationDefined &&
-      [event subtype] == GDK_MACOS_EVENT_SUBTYPE_EVENTLOOP)
-    {
-      /* Just used to wake us up; if an event and a FD arrived at the same
-       * time; could have come from a previous iteration in some cases,
-       * but the spurious wake up is harmless if a little inefficient.
-       */
-      event = NULL;
-    }
-
-  if (event)
-    {
-      if (!current_events)
-        current_events = g_queue_new ();
-      g_queue_push_head (current_events, [event retain]);
-    }
+  _gdk_macos_event_source_queue_event (event);
 
   return n_ready;
 }
@@ -1018,7 +1033,10 @@ run_loop_observer_callback (CFRunLoopObserverRef observer,
       break;
     }
 
-  if (getting_events > 0) /* Activity we triggered */
+  /* DnD starts a nested runloop, or so it seems.
+     If we have such a loop, we still want to run
+     our idle handlers. */
+  if (getting_events > 0 && current_loop_level < 2)
     return;
 
   switch (activity)
@@ -1042,7 +1060,6 @@ run_loop_observer_callback (CFRunLoopObserverRef observer,
       run_loop_exit ();
       break;
     case kCFRunLoopAllActivities:
-      /* TODO: Do most of the above? */
     default:
       break;
     }

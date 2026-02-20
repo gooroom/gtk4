@@ -19,10 +19,10 @@
 /**
  * GtkFileFilter:
  *
- * `GtkFileFilter` filters files by name or mime type.
+ * Filters files by name or mime type.
  *
  * `GtkFileFilter` can be used to restrict the files being shown in a
- * `GtkFileChooser`. Files can be filtered based on their name (with
+ * file chooser. Files can be filtered based on their name (with
  * [method@Gtk.FileFilter.add_pattern] or [method@Gtk.FileFilter.add_suffix])
  * or on their mime type (with [method@Gtk.FileFilter.add_mime_type]).
  *
@@ -32,8 +32,8 @@
  * text/plain. Note that `GtkFileFilter` allows wildcards for the
  * subtype of a mime type, so you can e.g. filter for image/\*.
  *
- * Normally, file filters are used by adding them to a `GtkFileChooser`
- * (see [method@Gtk.FileChooser.add_filter]), but it is also possible to
+ * Normally, file filters are used by adding them to a file chooser
+ * (see [method@Gtk.FileDialog.set_filters]), but it is also possible to
  * manually use a file filter on any [class@Gtk.FilterListModel] containing
  * `GFileInfo` objects.
  *
@@ -68,15 +68,22 @@
  */
 
 #include "config.h"
-#include <string.h>
-
-#include <gdk-pixbuf/gdk-pixbuf.h>
 
 #include "gtkfilefilterprivate.h"
+
 #include "gtkbuildable.h"
 #include "gtkbuilderprivate.h"
-#include "gtkprivate.h"
 #include "gtkfilter.h"
+#include "gtkprivate.h"
+
+#ifdef GDK_WINDOWING_ANDROID
+#include "android/gdkandroidinit-private.h"
+#include "android/gdkandroidutils-private.h"
+#endif
+
+#include <glib/gi18n-lib.h>
+#include <gdk-pixbuf/gdk-pixbuf.h>
+#include <string.h>
 
 typedef struct _GtkFileFilterClass GtkFileFilterClass;
 typedef struct _FilterRule FilterRule;
@@ -120,6 +127,9 @@ struct _FilterRule
 enum {
   PROP_0,
   PROP_NAME,
+  PROP_PATTERNS,
+  PROP_MIME_TYPES,
+  PROP_SUFFIXES,
   NUM_PROPERTIES
 };
 
@@ -149,12 +159,35 @@ gtk_file_filter_set_property (GObject      *object,
                               GParamSpec   *pspec)
 {
   GtkFileFilter *filter = GTK_FILE_FILTER (object);
+  const char * const *strv;
 
   switch (prop_id)
     {
     case PROP_NAME:
       gtk_file_filter_set_name (filter, g_value_get_string (value));
       break;
+
+    case PROP_PATTERNS:
+      strv = (const char * const *) g_value_get_boxed (value);
+      if (strv)
+        for (int i = 0; strv[i]; i++)
+          gtk_file_filter_add_pattern (filter, strv[i]);
+      break;
+
+    case PROP_MIME_TYPES:
+      strv = (const char * const *) g_value_get_boxed (value);
+      if (strv)
+        for (int i = 0; strv[i]; i++)
+          gtk_file_filter_add_mime_type (filter, strv[i]);
+      break;
+
+    case PROP_SUFFIXES:
+      strv = (const char * const *) g_value_get_boxed (value);
+      if (strv)
+        for (int i = 0; strv[i]; i++)
+          gtk_file_filter_add_suffix (filter, strv[i]);
+      break;
+
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
       break;
@@ -174,6 +207,7 @@ gtk_file_filter_get_property (GObject    *object,
     case PROP_NAME:
       g_value_set_string (value, filter->name);
       break;
+
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
       break;
@@ -196,7 +230,7 @@ filter_rule_free (FilterRule *rule)
     default:
       break;
     }
-  g_slice_free (FilterRule, rule);
+  g_free (rule);
 }
 
 static void
@@ -226,17 +260,53 @@ gtk_file_filter_class_init (GtkFileFilterClass *class)
   filter_class->match = gtk_file_filter_match;
 
   /**
-   * GtkFileFilter:name: (attributes org.gtk.Property.get=gtk_file_filter_get_name org.gtk.Property.set=gtk_file_filter_set_name)
+   * GtkFileFilter:name:
    *
    * The human-readable name of the filter.
    *
-   * This is the string that will be displayed in the file chooser
-   * user interface if there is a selectable list of filters.
+   * This is the string that will be displayed in the user interface
+   * if there is a selectable list of filters.
    */
   props[PROP_NAME] =
       g_param_spec_string ("name", NULL, NULL,
                            NULL,
                            G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
+
+  /**
+   * GtkFileFilter:patterns:
+   *
+   * The patterns that this filter matches.
+   *
+   * Since: 4.10
+   */
+  props[PROP_PATTERNS] =
+      g_param_spec_boxed ("patterns", NULL, NULL,
+                          G_TYPE_STRV,
+                          G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY | G_PARAM_STATIC_STRINGS);
+
+  /**
+   * GtkFileFilter:mime-types:
+   *
+   * The MIME types that this filter matches.
+   *
+   * Since: 4.10
+   */
+  props[PROP_MIME_TYPES] =
+      g_param_spec_boxed ("mime-types", NULL, NULL,
+                          G_TYPE_STRV,
+                          G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY | G_PARAM_STATIC_STRINGS);
+
+  /**
+   * GtkFileFilter:suffixes:
+   *
+   * The suffixes that this filter matches.
+   *
+   * Since: 4.10
+   */
+  props[PROP_SUFFIXES] =
+      g_param_spec_boxed ("suffixes", NULL, NULL,
+                          G_TYPE_STRV,
+                          G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY | G_PARAM_STATIC_STRINGS);
 
   g_object_class_install_properties (gobject_class, NUM_PROPERTIES, props);
 }
@@ -377,7 +447,9 @@ gtk_file_filter_buildable_custom_tag_start (GtkBuildable       *buildable,
 
   if (strcmp (tagname, "mime-types") == 0)
     {
-      data = g_slice_new0 (SubParserData);
+      gtk_buildable_tag_deprecation_warning (buildable,builder, "mime-types", "mime-types");
+
+      data = g_new0 (SubParserData, 1);
       data->string = g_string_new ("");
       data->type = PARSE_MIME_TYPES;
       data->filter = GTK_FILE_FILTER (buildable);
@@ -388,7 +460,9 @@ gtk_file_filter_buildable_custom_tag_start (GtkBuildable       *buildable,
     }
   else if (strcmp (tagname, "patterns") == 0)
     {
-      data = g_slice_new0 (SubParserData);
+      gtk_buildable_tag_deprecation_warning (buildable,builder, "patterns", "patterns");
+
+      data = g_new0 (SubParserData, 1);
       data->string = g_string_new ("");
       data->type = PARSE_PATTERNS;
       data->filter = GTK_FILE_FILTER (buildable);
@@ -399,7 +473,9 @@ gtk_file_filter_buildable_custom_tag_start (GtkBuildable       *buildable,
     }
   else if (strcmp (tagname, "suffixes") == 0)
     {
-      data = g_slice_new0 (SubParserData);
+      gtk_buildable_tag_deprecation_warning (buildable,builder, "suffixes", "suffixes");
+
+      data = g_new0 (SubParserData, 1);
       data->string = g_string_new ("");
       data->type = PARSE_SUFFIXES;
       data->filter = GTK_FILE_FILTER (buildable);
@@ -426,7 +502,7 @@ gtk_file_filter_buildable_custom_tag_end (GtkBuildable *buildable,
       SubParserData *data = (SubParserData*)user_data;
 
       g_string_free (data->string, TRUE);
-      g_slice_free (SubParserData, data);
+      g_free (data);
     }
 }
 
@@ -468,14 +544,13 @@ gtk_file_filter_new (void)
 }
 
 /**
- * gtk_file_filter_set_name: (attributes org.gtk.Method.set_property=name)
- * @filter: a `GtkFileFilter`
- * @name: (nullable): the human-readable-name for the filter, or %NULL
- *   to remove any existing name.
+ * gtk_file_filter_set_name:
+ * @filter: a file filter
+ * @name: (nullable): the human-readable name for the filter
  *
  * Sets a human-readable name of the filter.
  *
- * This is the string that will be displayed in the file chooser
+ * This is the string that will be displayed in the user interface
  * if there is a selectable list of filters.
  */
 void
@@ -494,14 +569,14 @@ gtk_file_filter_set_name (GtkFileFilter *filter,
 }
 
 /**
- * gtk_file_filter_get_name: (attributes org.gtk.Method.get_property=name)
- * @filter: a `GtkFileFilter`
+ * gtk_file_filter_get_name:
+ * @filter: a file filter
  *
  * Gets the human-readable name for the filter.
  *
  * See [method@Gtk.FileFilter.set_name].
  *
- * Returns: (nullable): The human-readable name of the filter
+ * Returns: (nullable): the human-readable name of the filter
  */
 const char *
 gtk_file_filter_get_name (GtkFileFilter *filter)
@@ -542,10 +617,10 @@ file_filter_add_attribute (GtkFileFilter *filter,
 
 /**
  * gtk_file_filter_add_mime_type:
- * @filter: A `GtkFileFilter`
+ * @filter: A file filter
  * @mime_type: name of a MIME type
  *
- * Adds a rule allowing a given mime type to @filter.
+ * Adds a rule allowing a given mime type.
  */
 void
 gtk_file_filter_add_mime_type (GtkFileFilter *filter,
@@ -556,7 +631,7 @@ gtk_file_filter_add_mime_type (GtkFileFilter *filter,
   g_return_if_fail (GTK_IS_FILE_FILTER (filter));
   g_return_if_fail (mime_type != NULL);
 
-  rule = g_slice_new (FilterRule);
+  rule = g_new (FilterRule, 1);
   rule->type = FILTER_RULE_MIME_TYPE;
   rule->u.content_types = g_new0 (char *, 2);
   rule->u.content_types[0] = g_content_type_from_mime_type (mime_type);
@@ -567,10 +642,10 @@ gtk_file_filter_add_mime_type (GtkFileFilter *filter,
 
 /**
  * gtk_file_filter_add_pattern:
- * @filter: a `GtkFileFilter`
- * @pattern: a shell style glob
+ * @filter: a file filter
+ * @pattern: a shell style glob pattern
  *
- * Adds a rule allowing a shell style glob to a filter.
+ * Adds a rule allowing a shell style glob pattern.
  *
  * Note that it depends on the platform whether pattern
  * matching ignores case or not. On Windows, it does, on
@@ -585,7 +660,7 @@ gtk_file_filter_add_pattern (GtkFileFilter *filter,
   g_return_if_fail (GTK_IS_FILE_FILTER (filter));
   g_return_if_fail (pattern != NULL);
 
-  rule = g_slice_new (FilterRule);
+  rule = g_new (FilterRule, 1);
   rule->type = FILTER_RULE_PATTERN;
   rule->u.pattern = g_strdup (pattern);
 
@@ -595,13 +670,19 @@ gtk_file_filter_add_pattern (GtkFileFilter *filter,
 
 /**
  * gtk_file_filter_add_suffix:
- * @filter: a `GtkFileFilter`
+ * @filter: a file filter
  * @suffix: filename suffix to match
  *
  * Adds a suffix match rule to a filter.
  *
- * This is similar to adding a match for the pattern
- * "*.@suffix".
+ * This is similar to adding a match for the pattern "*.@suffix"
+ *
+ * An exaple to filter files with the suffix ".sub":
+ * ```c
+ * gtk_file_filter_add_suffix (filter, "sub");
+ * ```
+ *
+ * Filters with multiple dots are allowed.
  *
  * In contrast to pattern matches, suffix matches
  * are *always* case-insensitive.
@@ -617,7 +698,7 @@ gtk_file_filter_add_suffix (GtkFileFilter *filter,
   g_return_if_fail (GTK_IS_FILE_FILTER (filter));
   g_return_if_fail (suffix != NULL);
 
-  rule = g_slice_new (FilterRule);
+  rule = g_new (FilterRule, 1);
   rule->type = FILTER_RULE_SUFFIX;
   rule->u.pattern = g_strconcat ("*.", suffix, NULL);
 
@@ -627,10 +708,9 @@ gtk_file_filter_add_suffix (GtkFileFilter *filter,
 
 /**
  * gtk_file_filter_add_pixbuf_formats:
- * @filter: a `GtkFileFilter`
+ * @filter: a file filter
  *
- * Adds a rule allowing image files in the formats supported
- * by GdkPixbuf.
+ * Adds a rule allowing image files in the formats supported by `GdkPixbuf`.
  *
  * This is equivalent to calling [method@Gtk.FileFilter.add_mime_type]
  * for all the supported mime types.
@@ -644,7 +724,7 @@ gtk_file_filter_add_pixbuf_formats (GtkFileFilter *filter)
 
   g_return_if_fail (GTK_IS_FILE_FILTER (filter));
 
-  rule = g_slice_new (FilterRule);
+  rule = g_new (FilterRule, 1);
   rule->type = FILTER_RULE_PIXBUF_FORMATS;
 
   array = g_ptr_array_new ();
@@ -658,9 +738,9 @@ gtk_file_filter_add_pixbuf_formats (GtkFileFilter *filter)
       mime_types = gdk_pixbuf_format_get_mime_types (l->data);
 
       for (i = 0; mime_types[i] != NULL; i++)
-        {
-          g_ptr_array_add (array, g_content_type_from_mime_type (mime_types[i]));
-        }
+        g_ptr_array_add (array, g_content_type_from_mime_type (mime_types[i]));
+
+      g_strfreev (mime_types);
     }
   g_slist_free (formats);
 
@@ -674,14 +754,13 @@ gtk_file_filter_add_pixbuf_formats (GtkFileFilter *filter)
 
 /**
  * gtk_file_filter_get_attributes:
- * @filter: a `GtkFileFilter`
+ * @filter: a file filter
  *
  * Gets the attributes that need to be filled in for the `GFileInfo`
  * passed to this filter.
  *
  * This function will not typically be used by applications;
- * it is intended principally for use in the implementation
- * of `GtkFileChooser`.
+ * it is intended for use in file chooser implementation.
  *
  * Returns: (transfer none): the attributes
  */
@@ -692,8 +771,6 @@ gtk_file_filter_get_attributes (GtkFileFilter *filter)
 }
 
 #ifdef GDK_WINDOWING_MACOS
-
-#import <Foundation/Foundation.h>
 
 NSArray * _gtk_file_filter_get_as_pattern_nsstrings (GtkFileFilter *filter)
 {
@@ -707,16 +784,21 @@ NSArray * _gtk_file_filter_get_as_pattern_nsstrings (GtkFileFilter *filter)
       switch (rule->type)
         {
         case FILTER_RULE_MIME_TYPE:
+        case FILTER_RULE_PIXBUF_FORMATS:
           {
-            // convert mime-types to UTI
-            NSString *mime_type_nsstring = [NSString stringWithUTF8String: rule->u.content_types[0]];
-            NSString *uti_nsstring = (NSString *) UTTypeCreatePreferredIdentifierForTag (kUTTagClassMIMEType, (CFStringRef) mime_type_nsstring, NULL);
-            if (uti_nsstring == NULL)
+            int i;
+
+            // GContentType from GIO use UTI on macOS since glib version 2.51
+            for (i = 0; rule->u.content_types[i] != NULL; i++)
               {
-                [array release];
-                return NULL;
+                NSString *uti_nsstring = [NSString stringWithUTF8String: rule->u.content_types[i]];
+                if (uti_nsstring == NULL)
+                  {
+                    [array release];
+                    return NULL;
+                  }
+                [array addObject:uti_nsstring];
               }
-            [array addObject:uti_nsstring];
           }
           break;
 
@@ -736,37 +818,54 @@ NSArray * _gtk_file_filter_get_as_pattern_nsstrings (GtkFileFilter *filter)
             char *pattern_c = g_string_free (pattern, FALSE);
             NSString *pattern_nsstring = [NSString stringWithUTF8String:pattern_c];
             g_free (pattern_c);
-            [pattern_nsstring retain];
             [array addObject:pattern_nsstring];
           }
           break;
-
-        case FILTER_RULE_PIXBUF_FORMATS:
-          {
-            GSList *formats, *l;
-
-            formats = gdk_pixbuf_get_formats ();
-            for (l = formats; l; l = l->next)
-              {
-                int i;
-                char **extensions;
-
-                extensions = gdk_pixbuf_format_get_extensions (l->data);
-
-                for (i = 0; extensions[i] != NULL; i++)
-                  {
-                    NSString *extension = [NSString stringWithUTF8String: extensions[i]];
-                    [extension retain];
-                    [array addObject:extension];
-                  }
-                g_strfreev (extensions);
-              }
-            g_slist_free (formats);
-            break;
-          }
        }
     }
   return array;
+}
+#endif
+
+#ifdef GDK_WINDOWING_ANDROID
+void _gtk_file_filter_store_types_in_list (GtkFileFilter *filter, jobject list)
+{
+  JNIEnv *env = gdk_android_get_env ();
+  (*env)->PushLocalFrame (env, 2);
+
+  for (GSList *i = filter->rules; i != NULL; i = i->next)
+    {
+      FilterRule *rule = i->data;
+
+      switch (rule->type)
+        {
+        case FILTER_RULE_MIME_TYPE:
+        case FILTER_RULE_PIXBUF_FORMATS:
+          {
+            for (gsize j = 0; rule->u.content_types[j] != NULL; j++)
+              {
+                jstring content_type = gdk_android_utf8_to_java (rule->u.content_types[j]);
+                jstring normalized = (*env)->CallStaticObjectMethod (env, gdk_android_get_java_cache ()->a_intent.klass,
+                                                                     gdk_android_get_java_cache ()->a_intent.normalize_mimetype,
+                                                                     content_type);
+                (*env)->CallBooleanMethod (env, list,
+                                           gdk_android_get_java_cache ()->j_list.add,
+                                           normalized);
+                (*env)->DeleteLocalRef (env, normalized);
+                (*env)->DeleteLocalRef (env, content_type);
+              }
+          }
+          break;
+
+        case FILTER_RULE_SUFFIX:
+        case FILTER_RULE_PATTERN:
+        default:
+          // unsupported
+          break;
+       }
+    }
+
+  (*env)->PopLocalFrame (env, NULL);
 }
 #endif
 
@@ -913,7 +1012,7 @@ gtk_file_filter_match (GtkFilter *filter,
 
 /**
  * gtk_file_filter_to_gvariant:
- * @filter: a `GtkFileFilter`
+ * @filter: a file filter
  *
  * Serialize a file filter to an `a{sv}` variant.
  *
@@ -924,6 +1023,13 @@ gtk_file_filter_to_gvariant (GtkFileFilter *filter)
 {
   GVariantBuilder builder;
   GSList *l;
+  GVariant *result;
+  char *name;
+
+  if (filter->name)
+    name = g_strdup (filter->name);
+  else
+    name = NULL;
 
   g_variant_builder_init (&builder, G_VARIANT_TYPE ("a(us)"));
   for (l = filter->rules; l; l = l->next)
@@ -935,6 +1041,8 @@ gtk_file_filter_to_gvariant (GtkFileFilter *filter)
         {
         case FILTER_RULE_PATTERN:
           g_variant_builder_add (&builder, "(us)", 0, rule->u.pattern);
+          if (name == NULL)
+            name = g_strdup (rule->u.pattern);
           break;
 
         case FILTER_RULE_SUFFIX:
@@ -945,13 +1053,24 @@ gtk_file_filter_to_gvariant (GtkFileFilter *filter)
             char *pattern = _gtk_make_ci_glob_pattern (rule->u.pattern);
             g_variant_builder_add (&builder, "(us)", 0, pattern);
             g_free (pattern);
+            if (name == NULL)
+              name = g_strdup (rule->u.pattern);
           }
           break;
 
         case FILTER_RULE_MIME_TYPE:
         case FILTER_RULE_PIXBUF_FORMATS:
           for (i = 0; rule->u.content_types[i]; i++)
-            g_variant_builder_add (&builder, "(us)", 1, rule->u.content_types[i]);
+            {
+              g_variant_builder_add (&builder, "(us)", 1, rule->u.content_types[i]);
+              if (name == NULL)
+                {
+                  if (rule->type == FILTER_RULE_PIXBUF_FORMATS)
+                    name = g_strdup (_("Image"));
+                  else
+                    name = g_content_type_get_description (rule->u.content_types[i]);
+                }
+            }
           break;
 
         default:
@@ -959,7 +1078,14 @@ gtk_file_filter_to_gvariant (GtkFileFilter *filter)
         }
     }
 
-  return g_variant_new ("(s@a(us))", filter->name, g_variant_builder_end (&builder));
+  if (name == NULL)
+    name = g_strdup (_("Unspecified"));
+
+  result = g_variant_new ("(s@a(us))", name, g_variant_builder_end (&builder));
+
+  g_free (name);
+
+  return result;
 }
 
 /**

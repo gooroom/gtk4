@@ -28,7 +28,7 @@
 /**
  * GtkSorter:
  *
- * `GtkSorter` is an object to describe sorting criteria.
+ * Describes sorting criteria for a [class@Gtk.SortListModel].
  *
  * Its primary user is [class@Gtk.SortListModel]
  *
@@ -236,7 +236,7 @@ gtk_default_sort_keys_free (GtkSortKeys *keys)
 
   g_object_unref (self->sorter);
 
-  g_slice_free (GtkDefaultSortKeys, self);
+  g_free (self);
 }
 
 static gboolean
@@ -304,7 +304,7 @@ gtk_sorter_get_keys (GtkSorter *self)
   if (priv->keys)
     return gtk_sort_keys_ref (priv->keys);
 
-  fallback = gtk_sort_keys_new (GtkDefaultSortKeys, &GTK_DEFAULT_SORT_KEYS_CLASS, sizeof (gpointer), sizeof (gpointer));
+  fallback = gtk_sort_keys_new (GtkDefaultSortKeys, &GTK_DEFAULT_SORT_KEYS_CLASS, sizeof (gpointer), G_ALIGNOF (gpointer));
   fallback->sorter = g_object_ref (self);
 
   return (GtkSortKeys *) fallback;
@@ -325,7 +325,7 @@ gtk_sorter_get_keys (GtkSorter *self)
  * update the sort order without a full resorting. Refer to
  * the [enum@Gtk.SorterChange] documentation for details.
  *
- * This function is intended for implementors of `GtkSorter`
+ * This function is intended for implementers of `GtkSorter`
  * subclasses and should not be called from other functions.
  */
 void
@@ -372,7 +372,7 @@ gtk_sorter_changed_with_keys (GtkSorter       *self,
  */
 #ifdef __GI_SCANNER__
 /**
- * gtk_ordering_from_cmpfunc:
+ * gtk_ordering_from_cmpfunc: (skip)
  * @cmpfunc_result: Result of a comparison function
  *
  * Converts the result of a `GCompareFunc` like strcmp() to a

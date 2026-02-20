@@ -5,7 +5,7 @@
     <property name="default-width">200</property>
     <property name="default-height">200</property>
     <property name="icon-name">document-open</property>
-    <child>
+    <property name="child">
       <object class="GtkGrid">
         <child>
           <object class="GtkBox">
@@ -62,13 +62,13 @@
         <child>
           <object class="GtkScrolledWindow">
             <property name="has-frame">1</property>
-            <child>
+            <property name="child">
               <object class="GtkTextView">
                 <property name="hexpand">1</property>
                 <property name="vexpand">1</property>
                 <property name="buffer">buffer</property>
               </object>
-            </child>
+            </property>
             <layout>
               <property name="column">0</property>
               <property name="row">2</property>
@@ -76,8 +76,13 @@
           </object>
         </child>
         <child>
-          <object class="GtkStatusbar" id="status">
+          <object class="GtkLabel" id="status">
             <property name="hexpand">1</property>
+            <property name="xalign">0</property>
+            <property name="margin-start">2</property>
+            <property name="margin-end">2</property>
+            <property name="margin-top">2</property>
+            <property name="margin-bottom">2</property>
             <layout>
               <property name="column">0</property>
               <property name="row">3</property>
@@ -85,7 +90,7 @@
           </object>
         </child>
       </object>
-    </child>
+    </property>
   </template>
   <menu id="toolmenu">
     <item>

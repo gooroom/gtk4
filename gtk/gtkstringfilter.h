@@ -17,8 +17,7 @@
  * Authors: Benjamin Otte <otte@gnome.org>
  */
 
-#ifndef __GTK_STRING_FILTER_H__
-#define __GTK_STRING_FILTER_H__
+#pragma once
 
 #if !defined (__GTK_H_INSIDE__) && !defined (GTK_COMPILATION)
 #error "Only <gtk/gtk.h> can be included directly."
@@ -32,11 +31,11 @@ G_BEGIN_DECLS
 /**
  * GtkStringFilterMatchMode:
  * @GTK_STRING_FILTER_MATCH_MODE_EXACT: The search string and
- *   text must match exactly.
+ *   text must match exactly
  * @GTK_STRING_FILTER_MATCH_MODE_SUBSTRING: The search string
- *   must be contained as a substring inside the text.
+ *   must be contained as a substring inside the text
  * @GTK_STRING_FILTER_MATCH_MODE_PREFIX: The text must begin
- *   with the search string.
+ *   with the search string
  *
  * Specifies how search strings are matched inside text.
  */
@@ -78,4 +77,3 @@ void                     gtk_string_filter_set_match_mode       (GtkStringFilter
 
 G_END_DECLS
 
-#endif /* __GTK_STRING_FILTER_H__ */

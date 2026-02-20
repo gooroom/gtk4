@@ -27,6 +27,7 @@
 #include <gdk/wayland/gdkwayland.h>
 #include <gdk/wayland/gdkdisplay-wayland.h>
 #include <gdk/wayland/gdksurface-wayland.h>
+#include <gdk/wayland/gdktoplevel-wayland-private.h>
 #include <gdk/wayland/idle-inhibit-unstable-v1-client-protocol.h>
 
 typedef struct
@@ -54,7 +55,7 @@ typedef struct
 static void
 gtk_application_wayland_inhibitor_free (GtkApplicationWaylandInhibitor *inhibitor)
 {
-  g_slice_free (GtkApplicationWaylandInhibitor, inhibitor);
+  g_free (inhibitor);
 }
 
 typedef struct
@@ -103,9 +104,37 @@ gtk_application_impl_wayland_before_emit (GtkApplicationImpl *impl,
 {
   const char *startup_notification_id = NULL;
 
-  g_variant_lookup (platform_data, "desktop-startup-id", "&s", &startup_notification_id);
+  g_variant_lookup (platform_data, "activation-token", "&s", &startup_notification_id);
+  if (!startup_notification_id)
+    g_variant_lookup (platform_data, "desktop-startup-id", "&s", &startup_notification_id);
 
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
   gdk_wayland_display_set_startup_notification_id (gdk_display_get_default (), startup_notification_id);
+G_GNUC_END_IGNORE_DEPRECATIONS
+}
+
+static void
+gtk_application_impl_wayland_window_removed (GtkApplicationImpl *impl,
+                                             GtkWindow          *window)
+{
+  GtkApplicationImplWayland *wayland = (GtkApplicationImplWayland *) impl;
+  GSList *iter;
+
+  for (iter = wayland->inhibitors; iter; iter = iter->next)
+    {
+      GtkApplicationWaylandInhibitor *inhibitor = iter->data;
+
+      if (inhibitor->surface && inhibitor->surface == gtk_native_get_surface (GTK_NATIVE (window)))
+        {
+          inhibitor->surface = NULL;
+
+          if (!inhibitor->dbus_cookie)
+            {
+              gtk_application_wayland_inhibitor_free (inhibitor);
+              wayland->inhibitors = g_slist_delete_link (wayland->inhibitors, iter);
+            }
+        }
+    }
 }
 
 static guint
@@ -122,12 +151,12 @@ gtk_application_impl_wayland_inhibit (GtkApplicationImpl         *impl,
   if (!flags)
     return 0;
 
-  inhibitor = g_slice_new0 (GtkApplicationWaylandInhibitor);
+  inhibitor = g_new0 (GtkApplicationWaylandInhibitor, 1);
   inhibitor->cookie = ++wayland->next_cookie;
   inhibitor->flags = flags;
   wayland->inhibitors = g_slist_prepend (wayland->inhibitors, inhibitor);
 
-  if (flags & GTK_APPLICATION_INHIBIT_IDLE)
+  if (flags & GTK_APPLICATION_INHIBIT_IDLE && window && impl->application == gtk_window_get_application (window))
     {
       surface = gtk_native_get_surface (GTK_NATIVE (window));
       if (GDK_IS_WAYLAND_TOPLEVEL (surface))
@@ -141,7 +170,8 @@ gtk_application_impl_wayland_inhibit (GtkApplicationImpl         *impl,
         }
     }
 
-  inhibitor->dbus_cookie = ((GtkApplicationImplWaylandClass *) G_OBJECT_GET_CLASS (wayland))->dbus_inhibit (impl, window, flags, reason);
+  if (flags)
+    inhibitor->dbus_cookie = ((GtkApplicationImplWaylandClass *) G_OBJECT_GET_CLASS (wayland))->dbus_inhibit (impl, window, flags, reason);
 
   return inhibitor->cookie;
 }
@@ -189,6 +219,8 @@ gtk_application_impl_wayland_class_init (GtkApplicationImplWaylandClass *class)
     gtk_application_impl_wayland_handle_window_realize;
   impl_class->before_emit =
     gtk_application_impl_wayland_before_emit;
+  impl_class->window_removed =
+    gtk_application_impl_wayland_window_removed;
   impl_class->inhibit =
     gtk_application_impl_wayland_inhibit;
   impl_class->uninhibit =

@@ -16,16 +16,16 @@
  * License along with this library. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef __GTK_SIZE_GROUP_PRIVATE_H__
-#define __GTK_SIZE_GROUP_PRIVATE_H__
+#pragma once
 
 #include <gtk/gtksizegroup.h>
 
 G_BEGIN_DECLS
 
-GHashTable * _gtk_size_group_get_widget_peers (GtkWidget           *for_widget,
-                                               GtkOrientation       orientation);
+void _gtk_size_group_get_widget_peers (GtkWidget      *for_widget,
+                                       GtkOrientation  orientation,
+                                       GHashTable    **peers,
+                                       GHashTable    **peers_for_both);
 
 G_END_DECLS
 
-#endif /* __GTK_SIZE_GROUP_PRIVATE_H__ */

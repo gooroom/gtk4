@@ -3,6 +3,8 @@
 #include <gdk/x11/gdkx.h>
 #endif
 
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+
 static void
 test_to_text_list (void)
 {
@@ -31,7 +33,9 @@ test_to_text_list (void)
 
       gdk_x11_free_text_list (list);
     }
+  else
 #endif
+    g_test_skip ("No X11 display");
 }
 
 int

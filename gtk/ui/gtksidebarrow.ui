@@ -12,19 +12,23 @@
         <style>
           <class name="sidebar-revealer"/>
         </style>
-        <child>
+        <property name="child">
           <object class="GtkBox">
             <child>
               <object class="GtkImage" id="start_icon_widget">
                 <style>
                   <class name="sidebar-icon"/>
                 </style>
+                <accessibility>
+                  <relation name="labelled-by">label_widget</relation>
+                </accessibility>
               </object>
             </child>
             <child>
               <object class="GtkLabel" id="label_widget">
                 <property name="hexpand">1</property>
                 <property name="xalign">0</property>
+                <property name="ellipsize">end</property>
                 <style>
                   <class name="sidebar-label"/>
                 </style>
@@ -63,7 +67,7 @@
               </object>
             </child>
           </object>
-        </child>
+        </property>
       </object>
     </property>
   </template>

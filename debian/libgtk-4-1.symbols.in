@@ -10,15 +10,15 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gdk_app_launch_context_set_timestamp@Base 4.0.0
  gdk_axis_flags_get_type@Base 4.0.0
  gdk_axis_use_get_type@Base 4.0.0
- gdk_broadway_cairo_context_get_type@Base 4.7.2+ds-1~
- gdk_broadway_display_get_surface_scale@Base 4.7.2+ds-1~
- gdk_broadway_display_get_type@Base 4.7.2+ds-1~
- gdk_broadway_display_hide_keyboard@Base 4.7.2+ds-1~
- gdk_broadway_display_set_surface_scale@Base 4.7.2+ds-1~
- gdk_broadway_display_show_keyboard@Base 4.7.2+ds-1~
- gdk_broadway_draw_context_get_type@Base 4.7.2+ds-1~
- gdk_broadway_monitor_get_type@Base 4.7.2+ds-1~
- gdk_broadway_surface_get_type@Base 4.7.2+ds-1~
+ gdk_broadway_cairo_context_get_type@Base 4.8.0
+ gdk_broadway_display_get_surface_scale@Base 4.8.0
+ gdk_broadway_display_get_type@Base 4.8.0
+ gdk_broadway_display_hide_keyboard@Base 4.8.0
+ gdk_broadway_display_set_surface_scale@Base 4.8.0
+ gdk_broadway_display_show_keyboard@Base 4.8.0
+ gdk_broadway_draw_context_get_type@Base 4.8.0
+ gdk_broadway_monitor_get_type@Base 4.8.0
+ gdk_broadway_surface_get_type@Base 4.8.0
  gdk_button_event_get_button@Base 4.0.0
  gdk_button_event_get_type@Base 4.0.0
  gdk_cairo_context_cairo_create@Base 4.0.0
@@ -29,6 +29,18 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gdk_cairo_region_create_from_surface@Base 4.0.0
  gdk_cairo_set_source_pixbuf@Base 4.0.0
  gdk_cairo_set_source_rgba@Base 4.0.0
+ gdk_cicp_params_build_color_state@Base 4.15.4
+ gdk_cicp_params_get_color_primaries@Base 4.15.4
+ gdk_cicp_params_get_matrix_coefficients@Base 4.15.4
+ gdk_cicp_params_get_range@Base 4.15.4
+ gdk_cicp_params_get_transfer_function@Base 4.15.4
+ gdk_cicp_params_get_type@Base 4.15.4
+ gdk_cicp_params_new@Base 4.15.4
+ gdk_cicp_params_set_color_primaries@Base 4.15.4
+ gdk_cicp_params_set_matrix_coefficients@Base 4.15.4
+ gdk_cicp_params_set_range@Base 4.15.4
+ gdk_cicp_params_set_transfer_function@Base 4.15.4
+ gdk_cicp_range_get_type@Base 4.15.4
  gdk_clipboard_get_content@Base 4.0.0
  gdk_clipboard_get_display@Base 4.0.0
  gdk_clipboard_get_formats@Base 4.0.0
@@ -50,6 +62,17 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gdk_clipboard_set_value@Base 4.0.0
  gdk_clipboard_store_async@Base 4.0.0
  gdk_clipboard_store_finish@Base 4.0.0
+ gdk_color_state_create_cicp_params@Base 4.15.4
+ gdk_color_state_equal@Base 4.15.4
+ gdk_color_state_get_oklab@Base 4.17.1
+ gdk_color_state_get_oklch@Base 4.17.1
+ gdk_color_state_get_rec2100_linear@Base 4.15.4
+ gdk_color_state_get_rec2100_pq@Base 4.15.4
+ gdk_color_state_get_srgb@Base 4.15.4
+ gdk_color_state_get_srgb_linear@Base 4.15.4
+ gdk_color_state_get_type@Base 4.15.4
+ gdk_color_state_ref@Base 4.15.4
+ gdk_color_state_unref@Base 4.15.4
  gdk_content_deserialize_async@Base 4.0.0
  gdk_content_deserialize_finish@Base 4.0.0
  gdk_content_deserializer_get_cancellable@Base 4.0.0
@@ -78,6 +101,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gdk_content_formats_get_gtypes@Base 4.0.0
  gdk_content_formats_get_mime_types@Base 4.0.0
  gdk_content_formats_get_type@Base 4.0.0
+ gdk_content_formats_is_empty@Base 4.17.1
  gdk_content_formats_match@Base 4.0.0
  gdk_content_formats_match_gtype@Base 4.0.0
  gdk_content_formats_match_mime_type@Base 4.0.0
@@ -131,14 +155,17 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gdk_cursor_get_name@Base 4.0.0
  gdk_cursor_get_texture@Base 4.0.0
  gdk_cursor_get_type@Base 4.0.0
+ gdk_cursor_new_from_callback@Base 4.15.4
  gdk_cursor_new_from_name@Base 4.0.0
  gdk_cursor_new_from_texture@Base 4.0.0
  gdk_delete_event_get_type@Base 4.0.0
+ gdk_device_get_active_layout_index@Base 4.17.4
  gdk_device_get_caps_lock_state@Base 4.0.0
  gdk_device_get_device_tool@Base 4.0.0
  gdk_device_get_direction@Base 4.0.0
  gdk_device_get_display@Base 4.0.0
  gdk_device_get_has_cursor@Base 4.0.0
+ gdk_device_get_layout_names@Base 4.17.4
  gdk_device_get_modifier_state@Base 4.0.0
  gdk_device_get_name@Base 4.0.0
  gdk_device_get_num_lock_state@Base 4.0.0
@@ -173,6 +200,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gdk_display_get_clipboard@Base 4.0.0
  gdk_display_get_default@Base 4.0.0
  gdk_display_get_default_seat@Base 4.0.0
+ gdk_display_get_dmabuf_formats@Base 4.13.5
  gdk_display_get_monitor_at_surface@Base 4.0.0
  gdk_display_get_monitors@Base 4.0.0
  gdk_display_get_name@Base 4.0.0
@@ -197,8 +225,49 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gdk_display_prepare_gl@Base 4.3.2
  gdk_display_put_event@Base 4.0.0
  gdk_display_supports_input_shapes@Base 4.0.0
+ gdk_display_supports_shadow_width@Base 4.13.8
  gdk_display_sync@Base 4.0.0
  gdk_display_translate_key@Base 4.0.0
+ gdk_dmabuf_downloader_get_type@Base 4.13.5
+ gdk_dmabuf_error_get_type@Base 4.13.5
+ gdk_dmabuf_error_quark@Base 4.13.5
+ gdk_dmabuf_formats_contains@Base 4.13.5
+ gdk_dmabuf_formats_equal@Base 4.13.8
+ gdk_dmabuf_formats_get_format@Base 4.13.5
+ gdk_dmabuf_formats_get_n_formats@Base 4.13.5
+ gdk_dmabuf_formats_get_type@Base 4.13.5
+ gdk_dmabuf_formats_ref@Base 4.13.5
+ gdk_dmabuf_formats_unref@Base 4.13.5
+ gdk_dmabuf_texture_builder_build@Base 4.13.5
+ gdk_dmabuf_texture_builder_get_color_state@Base 4.15.4
+ gdk_dmabuf_texture_builder_get_display@Base 4.13.5
+ gdk_dmabuf_texture_builder_get_fd@Base 4.13.5
+ gdk_dmabuf_texture_builder_get_fourcc@Base 4.13.5
+ gdk_dmabuf_texture_builder_get_height@Base 4.13.5
+ gdk_dmabuf_texture_builder_get_modifier@Base 4.13.5
+ gdk_dmabuf_texture_builder_get_n_planes@Base 4.13.5
+ gdk_dmabuf_texture_builder_get_offset@Base 4.13.5
+ gdk_dmabuf_texture_builder_get_premultiplied@Base 4.13.5
+ gdk_dmabuf_texture_builder_get_stride@Base 4.13.5
+ gdk_dmabuf_texture_builder_get_type@Base 4.13.5
+ gdk_dmabuf_texture_builder_get_update_region@Base 4.13.5
+ gdk_dmabuf_texture_builder_get_update_texture@Base 4.13.5
+ gdk_dmabuf_texture_builder_get_width@Base 4.13.5
+ gdk_dmabuf_texture_builder_new@Base 4.13.5
+ gdk_dmabuf_texture_builder_set_color_state@Base 4.15.4
+ gdk_dmabuf_texture_builder_set_display@Base 4.13.5
+ gdk_dmabuf_texture_builder_set_fd@Base 4.13.5
+ gdk_dmabuf_texture_builder_set_fourcc@Base 4.13.5
+ gdk_dmabuf_texture_builder_set_height@Base 4.13.5
+ gdk_dmabuf_texture_builder_set_modifier@Base 4.13.5
+ gdk_dmabuf_texture_builder_set_n_planes@Base 4.13.5
+ gdk_dmabuf_texture_builder_set_offset@Base 4.13.5
+ gdk_dmabuf_texture_builder_set_premultiplied@Base 4.13.5
+ gdk_dmabuf_texture_builder_set_stride@Base 4.13.5
+ gdk_dmabuf_texture_builder_set_update_region@Base 4.13.5
+ gdk_dmabuf_texture_builder_set_update_texture@Base 4.13.5
+ gdk_dmabuf_texture_builder_set_width@Base 4.13.5
+ gdk_dmabuf_texture_get_type@Base 4.13.5
  gdk_dnd_event_get_drop@Base 4.0.0
  gdk_dnd_event_get_type@Base 4.0.0
  gdk_drag_action_get_type@Base 4.0.0
@@ -218,6 +287,8 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gdk_drag_set_hotspot@Base 4.0.0
  gdk_drag_surface_get_type@Base 4.0.0
  gdk_drag_surface_present@Base 4.0.0
+ gdk_drag_surface_size_get_type@Base 4.12.0
+ gdk_drag_surface_size_set_size@Base 4.12.0
  gdk_draw_context_begin_frame@Base 4.0.0
  gdk_draw_context_end_frame@Base 4.0.0
  gdk_draw_context_get_display@Base 4.0.0
@@ -314,6 +385,29 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gdk_gl_context_set_use_es@Base 4.0.0
  gdk_gl_error_get_type@Base 4.0.0
  gdk_gl_error_quark@Base 4.0.0
+ gdk_gl_texture_builder_build@Base 4.12.0
+ gdk_gl_texture_builder_get_color_state@Base 4.15.4
+ gdk_gl_texture_builder_get_context@Base 4.12.0
+ gdk_gl_texture_builder_get_format@Base 4.12.0
+ gdk_gl_texture_builder_get_has_mipmap@Base 4.12.0
+ gdk_gl_texture_builder_get_height@Base 4.12.0
+ gdk_gl_texture_builder_get_id@Base 4.12.0
+ gdk_gl_texture_builder_get_sync@Base 4.12.0
+ gdk_gl_texture_builder_get_type@Base 4.12.0
+ gdk_gl_texture_builder_get_update_region@Base 4.12.0
+ gdk_gl_texture_builder_get_update_texture@Base 4.12.0
+ gdk_gl_texture_builder_get_width@Base 4.12.0
+ gdk_gl_texture_builder_new@Base 4.12.0
+ gdk_gl_texture_builder_set_color_state@Base 4.15.4
+ gdk_gl_texture_builder_set_context@Base 4.12.0
+ gdk_gl_texture_builder_set_format@Base 4.12.0
+ gdk_gl_texture_builder_set_has_mipmap@Base 4.12.0
+ gdk_gl_texture_builder_set_height@Base 4.12.0
+ gdk_gl_texture_builder_set_id@Base 4.12.0
+ gdk_gl_texture_builder_set_sync@Base 4.12.0
+ gdk_gl_texture_builder_set_update_region@Base 4.12.0
+ gdk_gl_texture_builder_set_update_texture@Base 4.12.0
+ gdk_gl_texture_builder_set_width@Base 4.12.0
  gdk_gl_texture_get_type@Base 4.0.0
  gdk_gl_texture_new@Base 4.0.0
  gdk_gl_texture_release@Base 4.0.0
@@ -342,16 +436,37 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gdk_keyval_to_unicode@Base 4.0.0
  gdk_keyval_to_upper@Base 4.0.0
  gdk_memory_format_get_type@Base 4.0.0
+ gdk_memory_texture_builder_build@Base 4.15.4
+ gdk_memory_texture_builder_get_bytes@Base 4.15.4
+ gdk_memory_texture_builder_get_color_state@Base 4.15.4
+ gdk_memory_texture_builder_get_format@Base 4.15.4
+ gdk_memory_texture_builder_get_height@Base 4.15.4
+ gdk_memory_texture_builder_get_stride@Base 4.15.4
+ gdk_memory_texture_builder_get_type@Base 4.15.4
+ gdk_memory_texture_builder_get_update_region@Base 4.15.4
+ gdk_memory_texture_builder_get_update_texture@Base 4.15.4
+ gdk_memory_texture_builder_get_width@Base 4.15.4
+ gdk_memory_texture_builder_new@Base 4.15.4
+ gdk_memory_texture_builder_set_bytes@Base 4.15.4
+ gdk_memory_texture_builder_set_color_state@Base 4.15.4
+ gdk_memory_texture_builder_set_format@Base 4.15.4
+ gdk_memory_texture_builder_set_height@Base 4.15.4
+ gdk_memory_texture_builder_set_stride@Base 4.15.4
+ gdk_memory_texture_builder_set_update_region@Base 4.15.4
+ gdk_memory_texture_builder_set_update_texture@Base 4.15.4
+ gdk_memory_texture_builder_set_width@Base 4.15.4
  gdk_memory_texture_get_type@Base 4.0.0
  gdk_memory_texture_new@Base 4.0.0
  gdk_modifier_type_get_type@Base 4.0.0
  gdk_monitor_get_connector@Base 4.0.0
+ gdk_monitor_get_description@Base 4.9.3
  gdk_monitor_get_display@Base 4.0.0
  gdk_monitor_get_geometry@Base 4.0.0
  gdk_monitor_get_height_mm@Base 4.0.0
  gdk_monitor_get_manufacturer@Base 4.0.0
  gdk_monitor_get_model@Base 4.0.0
  gdk_monitor_get_refresh_rate@Base 4.0.0
+ gdk_monitor_get_scale@Base 4.13.8
  gdk_monitor_get_scale_factor@Base 4.0.0
  gdk_monitor_get_subpixel_layout@Base 4.0.0
  gdk_monitor_get_type@Base 4.0.0
@@ -452,6 +567,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gdk_surface_get_frame_clock@Base 4.0.0
  gdk_surface_get_height@Base 4.0.0
  gdk_surface_get_mapped@Base 4.0.0
+ gdk_surface_get_scale@Base 4.12.0
  gdk_surface_get_scale_factor@Base 4.0.0
  gdk_surface_get_type@Base 4.0.0
  gdk_surface_get_width@Base 4.0.0
@@ -468,8 +584,22 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gdk_surface_set_opaque_region@Base 4.0.0
  gdk_surface_translate_coordinates@Base 4.0.0
  gdk_texture_download@Base 4.0.0
+ gdk_texture_downloader_copy@Base 4.10.0
+ gdk_texture_downloader_download_bytes@Base 4.10.0
+ gdk_texture_downloader_download_into@Base 4.10.0
+ gdk_texture_downloader_free@Base 4.10.0
+ gdk_texture_downloader_get_color_state@Base 4.15.4
+ gdk_texture_downloader_get_format@Base 4.10.0
+ gdk_texture_downloader_get_texture@Base 4.10.0
+ gdk_texture_downloader_get_type@Base 4.10.0
+ gdk_texture_downloader_new@Base 4.10.0
+ gdk_texture_downloader_set_color_state@Base 4.15.4
+ gdk_texture_downloader_set_format@Base 4.10.0
+ gdk_texture_downloader_set_texture@Base 4.10.0
  gdk_texture_error_get_type@Base 4.6.0
  gdk_texture_error_quark@Base 4.6.0
+ gdk_texture_get_color_state@Base 4.15.4
+ gdk_texture_get_format@Base 4.10.0
  gdk_texture_get_height@Base 4.0.0
  gdk_texture_get_type@Base 4.0.0
  gdk_texture_get_width@Base 4.0.0
@@ -556,13 +686,16 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  (arch=linux-any)gdk_wayland_popup_get_type@Base 4.0.0
  (arch=linux-any)gdk_wayland_seat_get_type@Base 4.0.0
  (arch=linux-any)gdk_wayland_seat_get_wl_seat@Base 4.0.0
+ (arch=linux-any)gdk_wayland_surface_force_next_commit@Base 4.17.3
  (arch=linux-any)gdk_wayland_surface_get_type@Base 4.0.0
  (arch=linux-any)gdk_wayland_surface_get_wl_surface@Base 4.0.0
+ (arch=linux-any)gdk_wayland_toplevel_drop_exported_handle@Base 4.12.0
  (arch=linux-any)gdk_wayland_toplevel_export_handle@Base 4.0.0
  (arch=linux-any)gdk_wayland_toplevel_get_type@Base 4.0.0
  (arch=linux-any)gdk_wayland_toplevel_set_application_id@Base 4.0.0
  (arch=linux-any)gdk_wayland_toplevel_set_transient_for_exported@Base 4.0.0
  (arch=linux-any)gdk_wayland_toplevel_unexport_handle@Base 4.0.0
+ (arch=linux-any)gdk_wayland_vulkan_context_get_type@Base 4.13.5
  gdk_x11_app_launch_context_get_type@Base 4.0.0
  gdk_x11_cairo_context_get_type@Base 4.0.0
  gdk_x11_device_get_id@Base 4.0.0
@@ -631,6 +764,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gdk_x11_surface_set_urgency_hint@Base 4.0.0
  gdk_x11_surface_set_user_time@Base 4.0.0
  gdk_x11_surface_set_utf8_property@Base 4.0.0
+ (arch=linux-any)gdk_x11_vulkan_context_get_type@Base 4.13.5
  gsk_blend_mode_get_type@Base 4.0.0
  gsk_blend_node_get_blend_mode@Base 4.0.0
  gsk_blend_node_get_bottom_child@Base 4.0.0
@@ -646,8 +780,8 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gsk_border_node_get_type@Base 4.0.0
  gsk_border_node_get_widths@Base 4.0.0
  gsk_border_node_new@Base 4.0.0
- gsk_broadway_renderer_get_type@Base 4.7.2+ds-1~
- gsk_broadway_renderer_new@Base 4.7.2+ds-1~
+ gsk_broadway_renderer_get_type@Base 4.8.0
+ gsk_broadway_renderer_new@Base 4.8.0
  gsk_cairo_node_get_draw_context@Base 4.0.0
  gsk_cairo_node_get_surface@Base 4.0.0
  gsk_cairo_node_get_type@Base 4.0.0
@@ -687,6 +821,12 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gsk_debug_node_get_message@Base 4.0.0
  gsk_debug_node_get_type@Base 4.0.0
  gsk_debug_node_new@Base 4.0.0
+ gsk_fill_node_get_child@Base 4.13.5
+ gsk_fill_node_get_fill_rule@Base 4.13.5
+ gsk_fill_node_get_path@Base 4.13.5
+ gsk_fill_node_get_type@Base 4.13.5
+ gsk_fill_node_new@Base 4.13.5
+ gsk_fill_rule_get_type@Base 4.13.5
  gsk_gl_renderer_get_type@Base 4.0.0
  gsk_gl_renderer_new@Base 4.0.0
  gsk_gl_shader_compile@Base 4.0.0
@@ -718,6 +858,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gsk_gl_shader_node_get_type@Base 4.0.0
  gsk_gl_shader_node_new@Base 4.0.0
  gsk_gl_uniform_type_get_type@Base 4.0.0
+ gsk_gpu_renderer_get_type@Base 4.13.5
  gsk_inset_shadow_node_get_blur_radius@Base 4.0.0
  gsk_inset_shadow_node_get_color@Base 4.0.0
  gsk_inset_shadow_node_get_dx@Base 4.0.0
@@ -726,12 +867,20 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gsk_inset_shadow_node_get_spread@Base 4.0.0
  gsk_inset_shadow_node_get_type@Base 4.0.0
  gsk_inset_shadow_node_new@Base 4.0.0
+ gsk_line_cap_get_type@Base 4.13.5
+ gsk_line_join_get_type@Base 4.13.5
  gsk_linear_gradient_node_get_color_stops@Base 4.0.0
  gsk_linear_gradient_node_get_end@Base 4.0.0
  gsk_linear_gradient_node_get_n_color_stops@Base 4.0.0
  gsk_linear_gradient_node_get_start@Base 4.0.0
  gsk_linear_gradient_node_get_type@Base 4.0.0
  gsk_linear_gradient_node_new@Base 4.0.0
+ gsk_mask_mode_get_type@Base 4.10.0
+ gsk_mask_node_get_mask@Base 4.9.4
+ gsk_mask_node_get_mask_mode@Base 4.10.0
+ gsk_mask_node_get_source@Base 4.9.4
+ gsk_mask_node_get_type@Base 4.9.4
+ gsk_mask_node_new@Base 4.9.4
  gsk_ngl_renderer_get_type@Base 4.3.1
  gsk_ngl_renderer_new@Base 4.3.1
  gsk_opacity_node_get_child@Base 4.0.0
@@ -746,6 +895,76 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gsk_outset_shadow_node_get_spread@Base 4.0.0
  gsk_outset_shadow_node_get_type@Base 4.0.0
  gsk_outset_shadow_node_new@Base 4.0.0
+ gsk_path_builder_add_cairo_path@Base 4.13.5
+ gsk_path_builder_add_circle@Base 4.13.5
+ gsk_path_builder_add_layout@Base 4.13.5
+ gsk_path_builder_add_path@Base 4.13.5
+ gsk_path_builder_add_rect@Base 4.13.5
+ gsk_path_builder_add_reverse_path@Base 4.13.5
+ gsk_path_builder_add_rounded_rect@Base 4.13.5
+ gsk_path_builder_add_segment@Base 4.13.5
+ gsk_path_builder_arc_to@Base 4.13.5
+ gsk_path_builder_close@Base 4.13.5
+ gsk_path_builder_conic_to@Base 4.13.5
+ gsk_path_builder_cubic_to@Base 4.13.5
+ gsk_path_builder_free_to_path@Base 4.13.5
+ gsk_path_builder_get_current_point@Base 4.13.5
+ gsk_path_builder_get_type@Base 4.13.5
+ gsk_path_builder_html_arc_to@Base 4.13.5
+ gsk_path_builder_line_to@Base 4.13.5
+ gsk_path_builder_move_to@Base 4.13.5
+ gsk_path_builder_new@Base 4.13.5
+ gsk_path_builder_quad_to@Base 4.13.5
+ gsk_path_builder_ref@Base 4.13.5
+ gsk_path_builder_rel_arc_to@Base 4.13.5
+ gsk_path_builder_rel_conic_to@Base 4.13.5
+ gsk_path_builder_rel_cubic_to@Base 4.13.5
+ gsk_path_builder_rel_html_arc_to@Base 4.13.5
+ gsk_path_builder_rel_line_to@Base 4.13.5
+ gsk_path_builder_rel_move_to@Base 4.13.5
+ gsk_path_builder_rel_quad_to@Base 4.13.5
+ gsk_path_builder_rel_svg_arc_to@Base 4.13.5
+ gsk_path_builder_svg_arc_to@Base 4.13.5
+ gsk_path_builder_to_path@Base 4.13.5
+ gsk_path_builder_unref@Base 4.13.5
+ gsk_path_direction_get_type@Base 4.13.5
+ gsk_path_foreach@Base 4.13.5
+ gsk_path_foreach_flags_get_type@Base 4.13.5
+ gsk_path_get_bounds@Base 4.13.5
+ gsk_path_get_closest_point@Base 4.13.5
+ gsk_path_get_end_point@Base 4.13.5
+ gsk_path_get_start_point@Base 4.13.5
+ gsk_path_get_stroke_bounds@Base 4.13.5
+ gsk_path_get_type@Base 4.13.5
+ gsk_path_in_fill@Base 4.13.5
+ gsk_path_is_closed@Base 4.13.5
+ gsk_path_is_empty@Base 4.13.5
+ gsk_path_measure_get_length@Base 4.13.5
+ gsk_path_measure_get_path@Base 4.13.5
+ gsk_path_measure_get_point@Base 4.13.5
+ gsk_path_measure_get_tolerance@Base 4.13.5
+ gsk_path_measure_get_type@Base 4.13.5
+ gsk_path_measure_new@Base 4.13.5
+ gsk_path_measure_new_with_tolerance@Base 4.13.5
+ gsk_path_measure_ref@Base 4.13.5
+ gsk_path_measure_unref@Base 4.13.5
+ gsk_path_operation_get_type@Base 4.13.5
+ gsk_path_parse@Base 4.13.5
+ gsk_path_point_compare@Base 4.13.5
+ gsk_path_point_copy@Base 4.13.5
+ gsk_path_point_equal@Base 4.13.5
+ gsk_path_point_free@Base 4.13.5
+ gsk_path_point_get_curvature@Base 4.13.5
+ gsk_path_point_get_distance@Base 4.13.5
+ gsk_path_point_get_position@Base 4.13.5
+ gsk_path_point_get_rotation@Base 4.13.5
+ gsk_path_point_get_tangent@Base 4.13.5
+ gsk_path_point_get_type@Base 4.13.5
+ gsk_path_print@Base 4.13.5
+ gsk_path_ref@Base 4.13.5
+ gsk_path_to_cairo@Base 4.13.5
+ gsk_path_to_string@Base 4.13.5
+ gsk_path_unref@Base 4.13.5
  gsk_radial_gradient_node_get_center@Base 4.0.0
  gsk_radial_gradient_node_get_color_stops@Base 4.0.0
  gsk_radial_gradient_node_get_end@Base 4.0.0
@@ -759,6 +978,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gsk_render_node_draw@Base 4.0.0
  gsk_render_node_get_bounds@Base 4.0.0
  gsk_render_node_get_node_type@Base 4.0.0
+ gsk_render_node_get_opaque_rect@Base 4.15.4
  gsk_render_node_get_type@Base 4.0.0
  gsk_render_node_ref@Base 4.0.0
  gsk_render_node_serialize@Base 4.0.0
@@ -770,6 +990,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gsk_renderer_is_realized@Base 4.0.0
  gsk_renderer_new_for_surface@Base 4.0.0
  gsk_renderer_realize@Base 4.0.0
+ gsk_renderer_realize_for_display@Base 4.13.5
  gsk_renderer_render@Base 4.0.0
  gsk_renderer_render_texture@Base 4.0.0
  gsk_renderer_unrealize@Base 4.0.0
@@ -816,6 +1037,33 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gsk_shadow_node_get_shadow@Base 4.0.0
  gsk_shadow_node_get_type@Base 4.0.0
  gsk_shadow_node_new@Base 4.0.0
+ gsk_stroke_copy@Base 4.13.5
+ gsk_stroke_equal@Base 4.13.5
+ gsk_stroke_free@Base 4.13.5
+ gsk_stroke_get_dash@Base 4.13.5
+ gsk_stroke_get_dash_offset@Base 4.13.5
+ gsk_stroke_get_line_cap@Base 4.13.5
+ gsk_stroke_get_line_join@Base 4.13.5
+ gsk_stroke_get_line_width@Base 4.13.5
+ gsk_stroke_get_miter_limit@Base 4.13.5
+ gsk_stroke_get_type@Base 4.13.5
+ gsk_stroke_new@Base 4.13.5
+ gsk_stroke_node_get_child@Base 4.13.5
+ gsk_stroke_node_get_path@Base 4.13.5
+ gsk_stroke_node_get_stroke@Base 4.13.5
+ gsk_stroke_node_get_type@Base 4.13.5
+ gsk_stroke_node_new@Base 4.13.5
+ gsk_stroke_set_dash@Base 4.13.5
+ gsk_stroke_set_dash_offset@Base 4.13.5
+ gsk_stroke_set_line_cap@Base 4.13.5
+ gsk_stroke_set_line_join@Base 4.13.5
+ gsk_stroke_set_line_width@Base 4.13.5
+ gsk_stroke_set_miter_limit@Base 4.13.5
+ gsk_stroke_to_cairo@Base 4.13.5
+ gsk_subsurface_node_get_child@Base 4.13.5
+ gsk_subsurface_node_get_subsurface@Base 4.13.5
+ gsk_subsurface_node_get_type@Base 4.13.5
+ gsk_subsurface_node_new@Base 4.13.5
  gsk_text_node_get_color@Base 4.0.0
  gsk_text_node_get_font@Base 4.0.0
  gsk_text_node_get_glyphs@Base 4.0.0
@@ -827,6 +1075,10 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gsk_texture_node_get_texture@Base 4.0.0
  gsk_texture_node_get_type@Base 4.0.0
  gsk_texture_node_new@Base 4.0.0
+ gsk_texture_scale_node_get_filter@Base 4.9.4
+ gsk_texture_scale_node_get_texture@Base 4.9.4
+ gsk_texture_scale_node_get_type@Base 4.9.4
+ gsk_texture_scale_node_new@Base 4.9.4
  gsk_transform_category_get_type@Base 4.0.0
  gsk_transform_equal@Base 4.0.0
  gsk_transform_get_category@Base 4.0.0
@@ -863,6 +1115,8 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gsk_value_get_render_node@Base 4.6.0
  gsk_value_set_render_node@Base 4.6.0
  gsk_value_take_render_node@Base 4.6.0
+ gsk_vulkan_renderer_get_type@Base 4.13.5
+ gsk_vulkan_renderer_new@Base 4.13.5
  gtk_about_dialog_add_credit_section@Base 4.0.0
  gtk_about_dialog_get_artists@Base 4.0.0
  gtk_about_dialog_get_authors@Base 4.0.0
@@ -906,22 +1160,45 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_accelerator_parse@Base 4.0.0
  gtk_accelerator_parse_with_keycode@Base 4.0.0
  gtk_accelerator_valid@Base 4.0.0
+ gtk_accessible_announce@Base 4.13.8
+ gtk_accessible_announcement_priority_get_type@Base 4.13.8
  gtk_accessible_autocomplete_get_type@Base 4.0.0
+ gtk_accessible_get_accessible_parent@Base 4.9.3
  gtk_accessible_get_accessible_role@Base 4.0.0
+ gtk_accessible_get_at_context@Base 4.9.3
+ gtk_accessible_get_bounds@Base 4.9.3
+ gtk_accessible_get_first_accessible_child@Base 4.9.3
+ gtk_accessible_get_next_accessible_sibling@Base 4.9.3
+ gtk_accessible_get_platform_state@Base 4.9.3
  gtk_accessible_get_type@Base 4.0.0
  gtk_accessible_invalid_state_get_type@Base 4.0.0
+ gtk_accessible_list_get_objects@Base 4.13.8
+ gtk_accessible_list_get_type@Base 4.13.8
+ gtk_accessible_list_new_from_array@Base 4.13.8
+ gtk_accessible_list_new_from_list@Base 4.13.8
+ gtk_accessible_platform_state_get_type@Base 4.9.3
  gtk_accessible_property_get_type@Base 4.0.0
  gtk_accessible_property_init_value@Base 4.0.0
+ gtk_accessible_range_get_type@Base 4.9.2
  gtk_accessible_relation_get_type@Base 4.0.0
  gtk_accessible_relation_init_value@Base 4.0.0
  gtk_accessible_reset_property@Base 4.0.0
  gtk_accessible_reset_relation@Base 4.0.0
  gtk_accessible_reset_state@Base 4.0.0
  gtk_accessible_role_get_type@Base 4.0.0
+ gtk_accessible_set_accessible_parent@Base 4.10.0
  gtk_accessible_sort_get_type@Base 4.0.0
  gtk_accessible_state_get_type@Base 4.0.0
  gtk_accessible_state_init_value@Base 4.0.0
+ gtk_accessible_text_content_change_get_type@Base 4.13.8
+ gtk_accessible_text_get_type@Base 4.13.8
+ gtk_accessible_text_granularity_get_type@Base 4.13.8
+ gtk_accessible_text_update_caret_position@Base 4.13.8
+ gtk_accessible_text_update_contents@Base 4.13.8
+ gtk_accessible_text_update_selection_bound@Base 4.13.8
  gtk_accessible_tristate_get_type@Base 4.0.0
+ gtk_accessible_update_next_accessible_sibling@Base 4.10.0
+ gtk_accessible_update_platform_state@Base 4.17.5
  gtk_accessible_update_property@Base 4.0.0
  gtk_accessible_update_property_value@Base 4.0.0
  gtk_accessible_update_relation@Base 4.0.0
@@ -963,6 +1240,23 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_adjustment_set_step_increment@Base 4.0.0
  gtk_adjustment_set_upper@Base 4.0.0
  gtk_adjustment_set_value@Base 4.0.0
+ gtk_alert_dialog_choose@Base 4.9.2
+ gtk_alert_dialog_choose_finish@Base 4.9.2
+ gtk_alert_dialog_get_buttons@Base 4.9.2
+ gtk_alert_dialog_get_cancel_button@Base 4.9.2
+ gtk_alert_dialog_get_default_button@Base 4.9.2
+ gtk_alert_dialog_get_detail@Base 4.9.2
+ gtk_alert_dialog_get_message@Base 4.9.2
+ gtk_alert_dialog_get_modal@Base 4.9.2
+ gtk_alert_dialog_get_type@Base 4.9.2
+ gtk_alert_dialog_new@Base 4.9.2
+ gtk_alert_dialog_set_buttons@Base 4.9.2
+ gtk_alert_dialog_set_cancel_button@Base 4.9.2
+ gtk_alert_dialog_set_default_button@Base 4.9.2
+ gtk_alert_dialog_set_detail@Base 4.9.2
+ gtk_alert_dialog_set_message@Base 4.9.2
+ gtk_alert_dialog_set_modal@Base 4.9.2
+ gtk_alert_dialog_show@Base 4.9.2
  gtk_align_get_type@Base 4.0.0
  gtk_alternative_trigger_get_first@Base 4.0.0
  gtk_alternative_trigger_get_second@Base 4.0.0
@@ -1076,6 +1370,10 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_at_context_get_accessible@Base 4.0.0
  gtk_at_context_get_accessible_role@Base 4.0.0
  gtk_at_context_get_type@Base 4.0.0
+ gtk_at_spi_socket_get_bus_name@Base 4.13.8
+ gtk_at_spi_socket_get_object_path@Base 4.13.8
+ gtk_at_spi_socket_get_type@Base 4.13.8
+ gtk_at_spi_socket_new@Base 4.13.8
  gtk_baseline_position_get_type@Base 4.0.0
  gtk_bin_layout_get_type@Base 4.0.0
  gtk_bin_layout_new@Base 4.0.0
@@ -1137,16 +1435,19 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_border_new@Base 4.0.0
  gtk_border_style_get_type@Base 4.0.0
  gtk_box_append@Base 4.0.0
+ gtk_box_get_baseline_child@Base 4.12.0
  gtk_box_get_baseline_position@Base 4.0.0
  gtk_box_get_homogeneous@Base 4.0.0
  gtk_box_get_spacing@Base 4.0.0
  gtk_box_get_type@Base 4.0.0
  gtk_box_insert_child_after@Base 4.0.0
+ gtk_box_layout_get_baseline_child@Base 4.12.0
  gtk_box_layout_get_baseline_position@Base 4.0.0
  gtk_box_layout_get_homogeneous@Base 4.0.0
  gtk_box_layout_get_spacing@Base 4.0.0
  gtk_box_layout_get_type@Base 4.0.0
  gtk_box_layout_new@Base 4.0.0
+ gtk_box_layout_set_baseline_child@Base 4.12.0
  gtk_box_layout_set_baseline_position@Base 4.0.0
  gtk_box_layout_set_homogeneous@Base 4.0.0
  gtk_box_layout_set_spacing@Base 4.0.0
@@ -1154,6 +1455,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_box_prepend@Base 4.0.0
  gtk_box_remove@Base 4.0.0
  gtk_box_reorder_child_after@Base 4.0.0
+ gtk_box_set_baseline_child@Base 4.12.0
  gtk_box_set_baseline_position@Base 4.0.0
  gtk_box_set_homogeneous@Base 4.0.0
  gtk_box_set_spacing@Base 4.0.0
@@ -1204,6 +1506,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_builder_set_translation_domain@Base 4.0.0
  gtk_builder_value_from_string@Base 4.0.0
  gtk_builder_value_from_string_type@Base 4.0.0
+ gtk_button_get_can_shrink@Base 4.12.0
  gtk_button_get_child@Base 4.0.0
  gtk_button_get_has_frame@Base 4.0.0
  gtk_button_get_icon_name@Base 4.0.0
@@ -1214,6 +1517,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_button_new_from_icon_name@Base 4.0.0
  gtk_button_new_with_label@Base 4.0.0
  gtk_button_new_with_mnemonic@Base 4.0.0
+ gtk_button_set_can_shrink@Base 4.12.0
  gtk_button_set_child@Base 4.0.0
  gtk_button_set_has_frame@Base 4.0.0
  gtk_button_set_icon_name@Base 4.0.0
@@ -1222,17 +1526,23 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_buttons_type_get_type@Base 4.0.0
  gtk_calendar_clear_marks@Base 4.0.0
  gtk_calendar_get_date@Base 4.0.0
+ gtk_calendar_get_day@Base 4.13.8
  gtk_calendar_get_day_is_marked@Base 4.0.0
+ gtk_calendar_get_month@Base 4.13.8
  gtk_calendar_get_show_day_names@Base 4.0.0
  gtk_calendar_get_show_heading@Base 4.0.0
  gtk_calendar_get_show_week_numbers@Base 4.0.0
  gtk_calendar_get_type@Base 4.0.0
+ gtk_calendar_get_year@Base 4.13.8
  gtk_calendar_mark_day@Base 4.0.0
  gtk_calendar_new@Base 4.0.0
  gtk_calendar_select_day@Base 4.0.0
+ gtk_calendar_set_day@Base 4.13.8
+ gtk_calendar_set_month@Base 4.13.8
  gtk_calendar_set_show_day_names@Base 4.0.0
  gtk_calendar_set_show_heading@Base 4.0.0
  gtk_calendar_set_show_week_numbers@Base 4.0.0
+ gtk_calendar_set_year@Base 4.13.8
  gtk_calendar_unmark_day@Base 4.0.0
  gtk_callback_action_get_type@Base 4.0.0
  gtk_callback_action_new@Base 4.0.0
@@ -1340,8 +1650,6 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_cell_renderer_get_state@Base 4.0.0
  gtk_cell_renderer_get_type@Base 4.0.0
  gtk_cell_renderer_get_visible@Base 4.0.0
- gtk_cell_renderer_graph_get_type@Base 4.0.0
- gtk_cell_renderer_graph_new@Base 4.0.0
  gtk_cell_renderer_is_activatable@Base 4.0.0
  gtk_cell_renderer_mode_get_type@Base 4.0.0
  gtk_cell_renderer_pixbuf_get_type@Base 4.0.0
@@ -1391,17 +1699,20 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_center_box_get_baseline_position@Base 4.0.0
  gtk_center_box_get_center_widget@Base 4.0.0
  gtk_center_box_get_end_widget@Base 4.0.0
+ gtk_center_box_get_shrink_center_last@Base 4.12.0
  gtk_center_box_get_start_widget@Base 4.0.0
  gtk_center_box_get_type@Base 4.0.0
  gtk_center_box_new@Base 4.0.0
  gtk_center_box_set_baseline_position@Base 4.0.0
  gtk_center_box_set_center_widget@Base 4.0.0
  gtk_center_box_set_end_widget@Base 4.0.0
+ gtk_center_box_set_shrink_center_last@Base 4.12.0
  gtk_center_box_set_start_widget@Base 4.0.0
  gtk_center_layout_get_baseline_position@Base 4.0.0
  gtk_center_layout_get_center_widget@Base 4.0.0
  gtk_center_layout_get_end_widget@Base 4.0.0
  gtk_center_layout_get_orientation@Base 4.0.0
+ gtk_center_layout_get_shrink_center_last@Base 4.12.0
  gtk_center_layout_get_start_widget@Base 4.0.0
  gtk_center_layout_get_type@Base 4.0.0
  gtk_center_layout_new@Base 4.0.0
@@ -1409,6 +1720,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_center_layout_set_center_widget@Base 4.0.0
  gtk_center_layout_set_end_widget@Base 4.0.0
  gtk_center_layout_set_orientation@Base 4.0.0
+ gtk_center_layout_set_shrink_center_last@Base 4.12.0
  gtk_center_layout_set_start_widget@Base 4.0.0
  gtk_check_button_get_active@Base 4.0.0
  gtk_check_button_get_child@Base 4.7.2
@@ -1428,6 +1740,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_check_version@Base 4.0.0
  gtk_closure_expression_get_type@Base 4.0.0
  gtk_closure_expression_new@Base 4.0.0
+ gtk_collation_get_type@Base 4.9.2
  gtk_color_button_get_modal@Base 4.0.0
  gtk_color_button_get_title@Base 4.0.0
  gtk_color_button_get_type@Base 4.0.0
@@ -1445,15 +1758,40 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_color_chooser_set_use_alpha@Base 4.0.0
  gtk_color_chooser_widget_get_type@Base 4.0.0
  gtk_color_chooser_widget_new@Base 4.0.0
+ gtk_color_dialog_button_get_dialog@Base 4.9.2
+ gtk_color_dialog_button_get_rgba@Base 4.9.2
+ gtk_color_dialog_button_get_type@Base 4.9.2
+ gtk_color_dialog_button_new@Base 4.9.2
+ gtk_color_dialog_button_set_dialog@Base 4.9.2
+ gtk_color_dialog_button_set_rgba@Base 4.9.2
+ gtk_color_dialog_choose_rgba@Base 4.9.2
+ gtk_color_dialog_choose_rgba_finish@Base 4.9.2
+ gtk_color_dialog_get_modal@Base 4.9.2
+ gtk_color_dialog_get_title@Base 4.9.2
+ gtk_color_dialog_get_type@Base 4.9.2
+ gtk_color_dialog_get_with_alpha@Base 4.9.2
+ gtk_color_dialog_new@Base 4.9.2
+ gtk_color_dialog_set_modal@Base 4.9.2
+ gtk_color_dialog_set_title@Base 4.9.2
+ gtk_color_dialog_set_with_alpha@Base 4.9.2
  gtk_color_picker_kwin_new@Base 4.0.0
  gtk_color_picker_portal_new@Base 4.0.0
  gtk_color_picker_shell_new@Base 4.0.0
  gtk_column_view_append_column@Base 4.0.0
+ gtk_column_view_cell_get_child@Base 4.12.0
+ gtk_column_view_cell_get_focusable@Base 4.12.0
+ gtk_column_view_cell_get_item@Base 4.12.0
+ gtk_column_view_cell_get_position@Base 4.12.0
+ gtk_column_view_cell_get_selected@Base 4.12.0
+ gtk_column_view_cell_get_type@Base 4.12.0
+ gtk_column_view_cell_set_child@Base 4.12.0
+ gtk_column_view_cell_set_focusable@Base 4.12.0
  gtk_column_view_column_get_column_view@Base 4.0.0
  gtk_column_view_column_get_expand@Base 4.0.0
  gtk_column_view_column_get_factory@Base 4.0.0
  gtk_column_view_column_get_fixed_width@Base 4.0.0
  gtk_column_view_column_get_header_menu@Base 4.0.0
+ gtk_column_view_column_get_id@Base 4.9.2
  gtk_column_view_column_get_resizable@Base 4.0.0
  gtk_column_view_column_get_sorter@Base 4.0.0
  gtk_column_view_column_get_title@Base 4.0.0
@@ -1464,29 +1802,56 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_column_view_column_set_factory@Base 4.0.0
  gtk_column_view_column_set_fixed_width@Base 4.0.0
  gtk_column_view_column_set_header_menu@Base 4.0.0
+ gtk_column_view_column_set_id@Base 4.9.2
  gtk_column_view_column_set_resizable@Base 4.0.0
  gtk_column_view_column_set_sorter@Base 4.0.0
  gtk_column_view_column_set_title@Base 4.0.0
  gtk_column_view_column_set_visible@Base 4.0.0
  gtk_column_view_get_columns@Base 4.0.0
  gtk_column_view_get_enable_rubberband@Base 4.0.0
+ gtk_column_view_get_header_factory@Base 4.12.0
  gtk_column_view_get_model@Base 4.0.0
  gtk_column_view_get_reorderable@Base 4.0.0
+ gtk_column_view_get_row_factory@Base 4.12.0
  gtk_column_view_get_show_column_separators@Base 4.0.0
  gtk_column_view_get_show_row_separators@Base 4.0.0
  gtk_column_view_get_single_click_activate@Base 4.0.0
  gtk_column_view_get_sorter@Base 4.0.0
+ gtk_column_view_get_tab_behavior@Base 4.12.0
  gtk_column_view_get_type@Base 4.0.0
  gtk_column_view_insert_column@Base 4.0.0
  gtk_column_view_new@Base 4.0.0
  gtk_column_view_remove_column@Base 4.0.0
+ gtk_column_view_row_get_accessible_description@Base 4.12.0
+ gtk_column_view_row_get_accessible_label@Base 4.12.0
+ gtk_column_view_row_get_activatable@Base 4.12.0
+ gtk_column_view_row_get_focusable@Base 4.12.0
+ gtk_column_view_row_get_item@Base 4.12.0
+ gtk_column_view_row_get_position@Base 4.12.0
+ gtk_column_view_row_get_selectable@Base 4.12.0
+ gtk_column_view_row_get_selected@Base 4.12.0
+ gtk_column_view_row_get_type@Base 4.12.0
+ gtk_column_view_row_set_accessible_description@Base 4.12.0
+ gtk_column_view_row_set_accessible_label@Base 4.12.0
+ gtk_column_view_row_set_activatable@Base 4.12.0
+ gtk_column_view_row_set_focusable@Base 4.12.0
+ gtk_column_view_row_set_selectable@Base 4.12.0
+ gtk_column_view_scroll_to@Base 4.12.0
  gtk_column_view_set_enable_rubberband@Base 4.0.0
+ gtk_column_view_set_header_factory@Base 4.12.0
  gtk_column_view_set_model@Base 4.0.0
  gtk_column_view_set_reorderable@Base 4.0.0
+ gtk_column_view_set_row_factory@Base 4.12.0
  gtk_column_view_set_show_column_separators@Base 4.0.0
  gtk_column_view_set_show_row_separators@Base 4.0.0
  gtk_column_view_set_single_click_activate@Base 4.0.0
+ gtk_column_view_set_tab_behavior@Base 4.12.0
  gtk_column_view_sort_by_column@Base 4.0.0
+ gtk_column_view_sorter_get_n_sort_columns@Base 4.9.2
+ gtk_column_view_sorter_get_nth_sort_column@Base 4.9.2
+ gtk_column_view_sorter_get_primary_sort_column@Base 4.9.2
+ gtk_column_view_sorter_get_primary_sort_order@Base 4.9.2
+ gtk_column_view_sorter_get_type@Base 4.9.2
  gtk_combo_box_get_active@Base 4.0.0
  gtk_combo_box_get_active_id@Base 4.0.0
  gtk_combo_box_get_active_iter@Base 4.0.0
@@ -1583,19 +1948,23 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_css_parser_warning_get_type@Base 4.0.0
  gtk_css_parser_warning_quark@Base 4.0.0
  gtk_css_provider_get_type@Base 4.0.0
+ gtk_css_provider_load_from_bytes@Base 4.12.0
  gtk_css_provider_load_from_data@Base 4.0.0
  gtk_css_provider_load_from_file@Base 4.0.0
  gtk_css_provider_load_from_path@Base 4.0.0
  gtk_css_provider_load_from_resource@Base 4.0.0
+ gtk_css_provider_load_from_string@Base 4.12.0
  gtk_css_provider_load_named@Base 4.0.0
  gtk_css_provider_new@Base 4.0.0
  gtk_css_provider_to_string@Base 4.0.0
+ gtk_css_section_get_bytes@Base 4.15.4
  gtk_css_section_get_end_location@Base 4.0.0
  gtk_css_section_get_file@Base 4.0.0
  gtk_css_section_get_parent@Base 4.0.0
  gtk_css_section_get_start_location@Base 4.0.0
  gtk_css_section_get_type@Base 4.0.0
  gtk_css_section_new@Base 4.0.0
+ gtk_css_section_new_with_bytes@Base 4.15.4
  gtk_css_section_print@Base 4.0.0
  gtk_css_section_ref@Base 4.0.0
  gtk_css_section_to_string@Base 4.0.0
@@ -1614,6 +1983,8 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_dialog_add_action_widget@Base 4.0.0
  gtk_dialog_add_button@Base 4.0.0
  gtk_dialog_add_buttons@Base 4.0.0
+ gtk_dialog_error_get_type@Base 4.9.2
+ gtk_dialog_error_quark@Base 4.9.2
  gtk_dialog_flags_get_type@Base 4.0.0
  gtk_dialog_get_content_area@Base 4.0.0
  gtk_dialog_get_header_bar@Base 4.0.0
@@ -1638,6 +2009,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_directory_list_set_file@Base 4.0.0
  gtk_directory_list_set_io_priority@Base 4.0.0
  gtk_directory_list_set_monitored@Base 4.0.0
+ gtk_disable_portals@Base 4.17.1
  gtk_disable_setlocale@Base 4.0.0
  gtk_distribute_natural_allocation@Base 4.0.0
  gtk_drag_check_threshold@Base 4.0.0
@@ -1671,8 +2043,10 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_drop_down_get_enable_search@Base 4.0.0
  gtk_drop_down_get_expression@Base 4.0.0
  gtk_drop_down_get_factory@Base 4.0.0
+ gtk_drop_down_get_header_factory@Base 4.12.0
  gtk_drop_down_get_list_factory@Base 4.0.0
  gtk_drop_down_get_model@Base 4.0.0
+ gtk_drop_down_get_search_match_mode@Base 4.12.0
  gtk_drop_down_get_selected@Base 4.0.0
  gtk_drop_down_get_selected_item@Base 4.0.0
  gtk_drop_down_get_show_arrow@Base 4.6.0
@@ -1682,8 +2056,10 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_drop_down_set_enable_search@Base 4.0.0
  gtk_drop_down_set_expression@Base 4.0.0
  gtk_drop_down_set_factory@Base 4.0.0
+ gtk_drop_down_set_header_factory@Base 4.12.0
  gtk_drop_down_set_list_factory@Base 4.0.0
  gtk_drop_down_set_model@Base 4.0.0
+ gtk_drop_down_set_search_match_mode@Base 4.12.0
  gtk_drop_down_set_selected@Base 4.0.0
  gtk_drop_down_set_show_arrow@Base 4.6.0
  gtk_drop_target_async_get_actions@Base 4.0.0
@@ -1706,6 +2082,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_drop_target_set_actions@Base 4.0.0
  gtk_drop_target_set_gtypes@Base 4.0.0
  gtk_drop_target_set_preload@Base 4.0.0
+ gtk_editable_delegate_get_accessible_platform_state@Base 4.9.3
  gtk_editable_delegate_get_property@Base 4.0.0
  gtk_editable_delegate_set_property@Base 4.0.0
  gtk_editable_delete_selection@Base 4.0.0
@@ -1914,6 +2291,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_file_chooser_add_choice@Base 4.0.0
  gtk_file_chooser_add_filter@Base 4.0.0
  gtk_file_chooser_add_shortcut_folder@Base 4.0.0
+ gtk_file_chooser_cell_get_type@Base 4.9.2
  gtk_file_chooser_dialog_get_type@Base 4.0.0
  gtk_file_chooser_dialog_new@Base 4.0.0
  gtk_file_chooser_error_get_type@Base 4.0.0
@@ -1949,6 +2327,40 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_file_chooser_set_select_multiple@Base 4.0.0
  gtk_file_chooser_widget_get_type@Base 4.0.0
  gtk_file_chooser_widget_new@Base 4.0.0
+ gtk_file_dialog_get_accept_label@Base 4.9.2
+ gtk_file_dialog_get_default_filter@Base 4.9.2
+ gtk_file_dialog_get_filters@Base 4.9.2
+ gtk_file_dialog_get_initial_file@Base 4.9.2
+ gtk_file_dialog_get_initial_folder@Base 4.9.2
+ gtk_file_dialog_get_initial_name@Base 4.9.2
+ gtk_file_dialog_get_modal@Base 4.9.2
+ gtk_file_dialog_get_title@Base 4.9.2
+ gtk_file_dialog_get_type@Base 4.9.2
+ gtk_file_dialog_new@Base 4.9.2
+ gtk_file_dialog_open@Base 4.9.2
+ gtk_file_dialog_open_finish@Base 4.9.2
+ gtk_file_dialog_open_multiple@Base 4.9.2
+ gtk_file_dialog_open_multiple_finish@Base 4.9.2
+ gtk_file_dialog_open_multiple_text_files@Base 4.17.3
+ gtk_file_dialog_open_multiple_text_files_finish@Base 4.17.3
+ gtk_file_dialog_open_text_file@Base 4.17.3
+ gtk_file_dialog_open_text_file_finish@Base 4.17.3
+ gtk_file_dialog_save@Base 4.9.2
+ gtk_file_dialog_save_finish@Base 4.9.2
+ gtk_file_dialog_save_text_file@Base 4.17.3
+ gtk_file_dialog_save_text_file_finish@Base 4.17.3
+ gtk_file_dialog_select_folder@Base 4.9.2
+ gtk_file_dialog_select_folder_finish@Base 4.9.2
+ gtk_file_dialog_select_multiple_folders@Base 4.9.2
+ gtk_file_dialog_select_multiple_folders_finish@Base 4.9.2
+ gtk_file_dialog_set_accept_label@Base 4.9.2
+ gtk_file_dialog_set_default_filter@Base 4.9.2
+ gtk_file_dialog_set_filters@Base 4.9.2
+ gtk_file_dialog_set_initial_file@Base 4.9.2
+ gtk_file_dialog_set_initial_folder@Base 4.9.2
+ gtk_file_dialog_set_initial_name@Base 4.9.2
+ gtk_file_dialog_set_modal@Base 4.9.2
+ gtk_file_dialog_set_title@Base 4.9.2
  gtk_file_filter_add_mime_type@Base 4.0.0
  gtk_file_filter_add_pattern@Base 4.0.0
  gtk_file_filter_add_pixbuf_formats@Base 4.0.0
@@ -1960,6 +2372,18 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_file_filter_new_from_gvariant@Base 4.0.0
  gtk_file_filter_set_name@Base 4.0.0
  gtk_file_filter_to_gvariant@Base 4.0.0
+ gtk_file_launcher_get_always_ask@Base 4.12.0
+ gtk_file_launcher_get_file@Base 4.9.2
+ gtk_file_launcher_get_type@Base 4.9.2
+ gtk_file_launcher_get_writable@Base 4.13.5
+ gtk_file_launcher_launch@Base 4.9.2
+ gtk_file_launcher_launch_finish@Base 4.9.2
+ gtk_file_launcher_new@Base 4.9.2
+ gtk_file_launcher_open_containing_folder@Base 4.9.2
+ gtk_file_launcher_open_containing_folder_finish@Base 4.9.2
+ gtk_file_launcher_set_always_ask@Base 4.12.0
+ gtk_file_launcher_set_file@Base 4.9.2
+ gtk_file_launcher_set_writable@Base 4.13.5
  gtk_filter_change_get_type@Base 4.0.0
  gtk_filter_changed@Base 4.0.0
  gtk_filter_get_strictness@Base 4.0.0
@@ -2019,6 +2443,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_flow_box_new@Base 4.0.0
  gtk_flow_box_prepend@Base 4.6.0
  gtk_flow_box_remove@Base 4.0.0
+ gtk_flow_box_remove_all@Base 4.12.0
  gtk_flow_box_select_all@Base 4.0.0
  gtk_flow_box_select_child@Base 4.0.0
  gtk_flow_box_selected_foreach@Base 4.0.0
@@ -2071,6 +2496,44 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_font_chooser_set_show_preview_entry@Base 4.0.0
  gtk_font_chooser_widget_get_type@Base 4.0.0
  gtk_font_chooser_widget_new@Base 4.0.0
+ gtk_font_dialog_button_get_dialog@Base 4.9.2
+ gtk_font_dialog_button_get_font_desc@Base 4.9.2
+ gtk_font_dialog_button_get_font_features@Base 4.9.2
+ gtk_font_dialog_button_get_language@Base 4.9.2
+ gtk_font_dialog_button_get_level@Base 4.9.2
+ gtk_font_dialog_button_get_type@Base 4.9.2
+ gtk_font_dialog_button_get_use_font@Base 4.9.2
+ gtk_font_dialog_button_get_use_size@Base 4.9.2
+ gtk_font_dialog_button_new@Base 4.9.2
+ gtk_font_dialog_button_set_dialog@Base 4.9.2
+ gtk_font_dialog_button_set_font_desc@Base 4.9.2
+ gtk_font_dialog_button_set_font_features@Base 4.9.2
+ gtk_font_dialog_button_set_language@Base 4.9.2
+ gtk_font_dialog_button_set_level@Base 4.9.2
+ gtk_font_dialog_button_set_use_font@Base 4.9.2
+ gtk_font_dialog_button_set_use_size@Base 4.9.2
+ gtk_font_dialog_choose_face@Base 4.9.2
+ gtk_font_dialog_choose_face_finish@Base 4.9.2
+ gtk_font_dialog_choose_family@Base 4.9.2
+ gtk_font_dialog_choose_family_finish@Base 4.9.2
+ gtk_font_dialog_choose_font@Base 4.9.2
+ gtk_font_dialog_choose_font_and_features@Base 4.9.2
+ gtk_font_dialog_choose_font_and_features_finish@Base 4.9.2
+ gtk_font_dialog_choose_font_finish@Base 4.9.2
+ gtk_font_dialog_get_filter@Base 4.9.2
+ gtk_font_dialog_get_font_map@Base 4.9.2
+ gtk_font_dialog_get_language@Base 4.9.2
+ gtk_font_dialog_get_modal@Base 4.9.2
+ gtk_font_dialog_get_title@Base 4.9.2
+ gtk_font_dialog_get_type@Base 4.9.2
+ gtk_font_dialog_new@Base 4.9.2
+ gtk_font_dialog_set_filter@Base 4.9.2
+ gtk_font_dialog_set_font_map@Base 4.9.2
+ gtk_font_dialog_set_language@Base 4.9.2
+ gtk_font_dialog_set_modal@Base 4.9.2
+ gtk_font_dialog_set_title@Base 4.9.2
+ gtk_font_level_get_type@Base 4.9.2
+ gtk_font_rendering_get_type@Base 4.15.4
  gtk_frame_get_child@Base 4.0.0
  gtk_frame_get_label@Base 4.0.0
  gtk_frame_get_label_align@Base 4.0.0
@@ -2128,8 +2591,10 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_gesture_stylus_get_axis@Base 4.0.0
  gtk_gesture_stylus_get_backlog@Base 4.0.0
  gtk_gesture_stylus_get_device_tool@Base 4.0.0
+ gtk_gesture_stylus_get_stylus_only@Base 4.9.2
  gtk_gesture_stylus_get_type@Base 4.0.0
  gtk_gesture_stylus_new@Base 4.0.0
+ gtk_gesture_stylus_set_stylus_only@Base 4.9.2
  gtk_gesture_swipe_get_type@Base 4.0.0
  gtk_gesture_swipe_get_velocity@Base 4.0.0
  gtk_gesture_swipe_new@Base 4.0.0
@@ -2146,6 +2611,8 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_get_micro_version@Base 4.0.0
  gtk_get_minor_version@Base 4.0.0
  gtk_gl_area_attach_buffers@Base 4.0.0
+ gtk_gl_area_get_allowed_apis@Base 4.12.0
+ gtk_gl_area_get_api@Base 4.12.0
  gtk_gl_area_get_auto_render@Base 4.0.0
  gtk_gl_area_get_context@Base 4.0.0
  gtk_gl_area_get_error@Base 4.0.0
@@ -2157,12 +2624,22 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_gl_area_make_current@Base 4.0.0
  gtk_gl_area_new@Base 4.0.0
  gtk_gl_area_queue_render@Base 4.0.0
+ gtk_gl_area_set_allowed_apis@Base 4.12.0
  gtk_gl_area_set_auto_render@Base 4.0.0
  gtk_gl_area_set_error@Base 4.0.0
  gtk_gl_area_set_has_depth_buffer@Base 4.0.0
  gtk_gl_area_set_has_stencil_buffer@Base 4.0.0
  gtk_gl_area_set_required_version@Base 4.0.0
  gtk_gl_area_set_use_es@Base 4.0.0
+ gtk_graphics_offload_enabled_get_type@Base 4.13.5
+ gtk_graphics_offload_get_black_background@Base 4.15.4
+ gtk_graphics_offload_get_child@Base 4.13.5
+ gtk_graphics_offload_get_enabled@Base 4.13.5
+ gtk_graphics_offload_get_type@Base 4.13.5
+ gtk_graphics_offload_new@Base 4.13.5
+ gtk_graphics_offload_set_black_background@Base 4.15.4
+ gtk_graphics_offload_set_child@Base 4.13.5
+ gtk_graphics_offload_set_enabled@Base 4.13.5
  gtk_grid_attach@Base 4.0.0
  gtk_grid_attach_next_to@Base 4.0.0
  gtk_grid_get_baseline_row@Base 4.0.0
@@ -2216,18 +2693,22 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_grid_view_get_min_columns@Base 4.0.0
  gtk_grid_view_get_model@Base 4.0.0
  gtk_grid_view_get_single_click_activate@Base 4.0.0
+ gtk_grid_view_get_tab_behavior@Base 4.12.0
  gtk_grid_view_get_type@Base 4.0.0
  gtk_grid_view_new@Base 4.0.0
+ gtk_grid_view_scroll_to@Base 4.12.0
  gtk_grid_view_set_enable_rubberband@Base 4.0.0
  gtk_grid_view_set_factory@Base 4.0.0
  gtk_grid_view_set_max_columns@Base 4.0.0
  gtk_grid_view_set_min_columns@Base 4.0.0
  gtk_grid_view_set_model@Base 4.0.0
  gtk_grid_view_set_single_click_activate@Base 4.0.0
+ gtk_grid_view_set_tab_behavior@Base 4.12.0
  gtk_header_bar_get_decoration_layout@Base 4.0.0
  gtk_header_bar_get_show_title_buttons@Base 4.0.0
  gtk_header_bar_get_title_widget@Base 4.0.0
  gtk_header_bar_get_type@Base 4.0.0
+ gtk_header_bar_get_use_native_controls@Base 4.17.5
  gtk_header_bar_new@Base 4.0.0
  gtk_header_bar_pack_end@Base 4.0.0
  gtk_header_bar_pack_start@Base 4.0.0
@@ -2235,6 +2716,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_header_bar_set_decoration_layout@Base 4.0.0
  gtk_header_bar_set_show_title_buttons@Base 4.0.0
  gtk_header_bar_set_title_widget@Base 4.0.0
+ gtk_header_bar_set_use_native_controls@Base 4.17.5
  gtk_hsv_to_rgb@Base 4.0.0
  gtk_icon_lookup_flags_get_type@Base 4.0.0
  gtk_icon_paintable_get_file@Base 4.0.0
@@ -2328,6 +2810,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_icon_view_unselect_path@Base 4.0.0
  gtk_icon_view_unset_model_drag_dest@Base 4.0.0
  gtk_icon_view_unset_model_drag_source@Base 4.0.0
+ gtk_im_context_activate_osk@Base 4.14.1
  gtk_im_context_delete_surrounding@Base 4.0.0
  gtk_im_context_filter_key@Base 4.0.0
  gtk_im_context_filter_keypress@Base 4.0.0
@@ -2527,6 +3010,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_list_box_get_selected_rows@Base 4.0.0
  gtk_list_box_get_selection_mode@Base 4.0.0
  gtk_list_box_get_show_separators@Base 4.0.0
+ gtk_list_box_get_tab_behavior@Base 4.17.1
  gtk_list_box_get_type@Base 4.0.0
  gtk_list_box_insert@Base 4.0.0
  gtk_list_box_invalidate_filter@Base 4.0.0
@@ -2535,6 +3019,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_list_box_new@Base 4.0.0
  gtk_list_box_prepend@Base 4.0.0
  gtk_list_box_remove@Base 4.0.0
+ gtk_list_box_remove_all@Base 4.12.0
  gtk_list_box_row_changed@Base 4.0.0
  gtk_list_box_row_get_activatable@Base 4.0.0
  gtk_list_box_row_get_child@Base 4.0.0
@@ -2559,19 +3044,34 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_list_box_set_selection_mode@Base 4.0.0
  gtk_list_box_set_show_separators@Base 4.0.0
  gtk_list_box_set_sort_func@Base 4.0.0
+ gtk_list_box_set_tab_behavior@Base 4.17.1
  gtk_list_box_unselect_all@Base 4.0.0
  gtk_list_box_unselect_row@Base 4.0.0
+ gtk_list_header_get_child@Base 4.12.0
+ gtk_list_header_get_end@Base 4.12.0
+ gtk_list_header_get_item@Base 4.12.0
+ gtk_list_header_get_n_items@Base 4.12.0
+ gtk_list_header_get_start@Base 4.12.0
+ gtk_list_header_get_type@Base 4.12.0
+ gtk_list_header_set_child@Base 4.12.0
  gtk_list_item_factory_get_type@Base 4.0.0
+ gtk_list_item_get_accessible_description@Base 4.12.0
+ gtk_list_item_get_accessible_label@Base 4.12.0
  gtk_list_item_get_activatable@Base 4.0.0
  gtk_list_item_get_child@Base 4.0.0
+ gtk_list_item_get_focusable@Base 4.12.0
  gtk_list_item_get_item@Base 4.0.0
  gtk_list_item_get_position@Base 4.0.0
  gtk_list_item_get_selectable@Base 4.0.0
  gtk_list_item_get_selected@Base 4.0.0
  gtk_list_item_get_type@Base 4.0.0
+ gtk_list_item_set_accessible_description@Base 4.12.0
+ gtk_list_item_set_accessible_label@Base 4.12.0
  gtk_list_item_set_activatable@Base 4.0.0
  gtk_list_item_set_child@Base 4.0.0
+ gtk_list_item_set_focusable@Base 4.12.0
  gtk_list_item_set_selectable@Base 4.0.0
+ gtk_list_scroll_flags_get_type@Base 4.12.0
  gtk_list_store_append@Base 4.0.0
  gtk_list_store_clear@Base 4.0.0
  gtk_list_store_get_type@Base 4.0.0
@@ -2594,18 +3094,24 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_list_store_set_value@Base 4.0.0
  gtk_list_store_set_valuesv@Base 4.0.0
  gtk_list_store_swap@Base 4.0.0
+ gtk_list_tab_behavior_get_type@Base 4.12.0
  gtk_list_view_get_enable_rubberband@Base 4.0.0
  gtk_list_view_get_factory@Base 4.0.0
+ gtk_list_view_get_header_factory@Base 4.12.0
  gtk_list_view_get_model@Base 4.0.0
  gtk_list_view_get_show_separators@Base 4.0.0
  gtk_list_view_get_single_click_activate@Base 4.0.0
+ gtk_list_view_get_tab_behavior@Base 4.12.0
  gtk_list_view_get_type@Base 4.0.0
  gtk_list_view_new@Base 4.0.0
+ gtk_list_view_scroll_to@Base 4.12.0
  gtk_list_view_set_enable_rubberband@Base 4.0.0
  gtk_list_view_set_factory@Base 4.0.0
+ gtk_list_view_set_header_factory@Base 4.12.0
  gtk_list_view_set_model@Base 4.0.0
  gtk_list_view_set_show_separators@Base 4.0.0
  gtk_list_view_set_single_click_activate@Base 4.0.0
+ gtk_list_view_set_tab_behavior@Base 4.12.0
  gtk_lock_button_get_permission@Base 4.0.0
  gtk_lock_button_get_type@Base 4.0.0
  gtk_lock_button_new@Base 4.0.0
@@ -2668,7 +3174,9 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_media_stream_unprepared@Base 4.0.0
  gtk_media_stream_unrealize@Base 4.0.0
  gtk_media_stream_update@Base 4.0.0
+ gtk_menu_button_get_active@Base 4.10.0
  gtk_menu_button_get_always_show_arrow@Base 4.3.2
+ gtk_menu_button_get_can_shrink@Base 4.12.0
  gtk_menu_button_get_child@Base 4.6.0
  gtk_menu_button_get_direction@Base 4.0.0
  gtk_menu_button_get_has_frame@Base 4.0.0
@@ -2682,7 +3190,9 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_menu_button_new@Base 4.0.0
  gtk_menu_button_popdown@Base 4.0.0
  gtk_menu_button_popup@Base 4.0.0
+ gtk_menu_button_set_active@Base 4.10.0
  gtk_menu_button_set_always_show_arrow@Base 4.3.2
+ gtk_menu_button_set_can_shrink@Base 4.12.0
  gtk_menu_button_set_child@Base 4.6.0
  gtk_menu_button_set_create_popup_func@Base 4.0.0
  gtk_menu_button_set_direction@Base 4.0.0
@@ -2976,11 +3486,13 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_popover_menu_bar_remove_child@Base 4.0.0
  gtk_popover_menu_bar_set_menu_model@Base 4.0.0
  gtk_popover_menu_flags_get_type@Base 4.0.0
+ gtk_popover_menu_get_flags@Base 4.13.5
  gtk_popover_menu_get_menu_model@Base 4.0.0
  gtk_popover_menu_get_type@Base 4.0.0
  gtk_popover_menu_new_from_model@Base 4.0.0
  gtk_popover_menu_new_from_model_full@Base 4.0.0
  gtk_popover_menu_remove_child@Base 4.0.0
+ gtk_popover_menu_set_flags@Base 4.13.5
  gtk_popover_menu_set_menu_model@Base 4.0.0
  gtk_popover_new@Base 4.0.0
  gtk_popover_popdown@Base 4.0.0
@@ -3022,6 +3534,24 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_print_context_get_type@Base 4.0.0
  gtk_print_context_get_width@Base 4.0.0
  gtk_print_context_set_cairo_context@Base 4.0.0
+ gtk_print_dialog_get_accept_label@Base 4.13.5
+ gtk_print_dialog_get_modal@Base 4.13.5
+ gtk_print_dialog_get_page_setup@Base 4.13.5
+ gtk_print_dialog_get_print_settings@Base 4.13.5
+ gtk_print_dialog_get_title@Base 4.13.5
+ gtk_print_dialog_get_type@Base 4.13.5
+ gtk_print_dialog_new@Base 4.13.5
+ gtk_print_dialog_print@Base 4.13.5
+ gtk_print_dialog_print_file@Base 4.13.5
+ gtk_print_dialog_print_file_finish@Base 4.13.5
+ gtk_print_dialog_print_finish@Base 4.13.5
+ gtk_print_dialog_set_accept_label@Base 4.13.5
+ gtk_print_dialog_set_modal@Base 4.13.5
+ gtk_print_dialog_set_page_setup@Base 4.13.5
+ gtk_print_dialog_set_print_settings@Base 4.13.5
+ gtk_print_dialog_set_title@Base 4.13.5
+ gtk_print_dialog_setup@Base 4.13.5
+ gtk_print_dialog_setup_finish@Base 4.13.5
  gtk_print_duplex_get_type@Base 4.0.0
  gtk_print_error_get_type@Base 4.0.0
  gtk_print_error_quark@Base 4.0.0
@@ -3176,6 +3706,11 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_print_settings_to_gvariant@Base 4.0.0
  gtk_print_settings_to_key_file@Base 4.0.0
  gtk_print_settings_unset@Base 4.0.0
+ gtk_print_setup_get_page_setup@Base 4.13.5
+ gtk_print_setup_get_print_settings@Base 4.13.5
+ gtk_print_setup_get_type@Base 4.13.5
+ gtk_print_setup_ref@Base 4.13.5
+ gtk_print_setup_unref@Base 4.13.5
  gtk_print_status_get_type@Base 4.0.0
  gtk_print_unix_dialog_add_custom_tab@Base 4.0.0
  gtk_print_unix_dialog_get_current_page@Base 4.0.0
@@ -3378,7 +3913,9 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_root_get_type@Base 4.0.0
  gtk_root_set_focus@Base 4.0.0
  gtk_scale_add_mark@Base 4.0.0
+ gtk_scale_button_get_active@Base 4.9.4
  gtk_scale_button_get_adjustment@Base 4.0.0
+ gtk_scale_button_get_has_frame@Base 4.13.8
  gtk_scale_button_get_minus_button@Base 4.0.0
  gtk_scale_button_get_plus_button@Base 4.0.0
  gtk_scale_button_get_popup@Base 4.0.0
@@ -3386,6 +3923,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_scale_button_get_value@Base 4.0.0
  gtk_scale_button_new@Base 4.0.0
  gtk_scale_button_set_adjustment@Base 4.0.0
+ gtk_scale_button_set_has_frame@Base 4.13.8
  gtk_scale_button_set_icons@Base 4.0.0
  gtk_scale_button_set_value@Base 4.0.0
  gtk_scale_clear_marks@Base 4.0.0
@@ -3403,6 +3941,14 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_scale_set_format_value_func@Base 4.0.0
  gtk_scale_set_has_origin@Base 4.0.0
  gtk_scale_set_value_pos@Base 4.0.0
+ gtk_scroll_info_get_enable_horizontal@Base 4.12.0
+ gtk_scroll_info_get_enable_vertical@Base 4.12.0
+ gtk_scroll_info_get_type@Base 4.12.0
+ gtk_scroll_info_new@Base 4.12.0
+ gtk_scroll_info_ref@Base 4.12.0
+ gtk_scroll_info_set_enable_horizontal@Base 4.12.0
+ gtk_scroll_info_set_enable_vertical@Base 4.12.0
+ gtk_scroll_info_unref@Base 4.12.0
  gtk_scroll_step_get_type@Base 4.0.0
  gtk_scroll_type_get_type@Base 4.0.0
  gtk_scrollable_get_border@Base 4.0.0
@@ -3464,12 +4010,21 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_search_bar_set_key_capture_widget@Base 4.0.0
  gtk_search_bar_set_search_mode@Base 4.0.0
  gtk_search_bar_set_show_close_button@Base 4.0.0
+ gtk_search_entry_get_input_hints@Base 4.13.8
+ gtk_search_entry_get_input_purpose@Base 4.13.8
  gtk_search_entry_get_key_capture_widget@Base 4.0.0
+ gtk_search_entry_get_placeholder_text@Base 4.9.4
  gtk_search_entry_get_search_delay@Base 4.7.2
  gtk_search_entry_get_type@Base 4.0.0
  gtk_search_entry_new@Base 4.0.0
+ gtk_search_entry_set_input_hints@Base 4.13.8
+ gtk_search_entry_set_input_purpose@Base 4.13.8
  gtk_search_entry_set_key_capture_widget@Base 4.0.0
+ gtk_search_entry_set_placeholder_text@Base 4.9.4
  gtk_search_entry_set_search_delay@Base 4.7.2
+ gtk_section_model_get_section@Base 4.12.0
+ gtk_section_model_get_type@Base 4.12.0
+ gtk_section_model_sections_changed@Base 4.12.0
  gtk_selection_filter_model_get_model@Base 4.0.0
  gtk_selection_filter_model_get_type@Base 4.0.0
  gtk_selection_filter_model_new@Base 4.0.0
@@ -3538,9 +4093,12 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_shortcut_trigger_to_string@Base 4.0.0
  gtk_shortcut_trigger_trigger@Base 4.0.0
  gtk_shortcut_type_get_type@Base 4.0.0
+ gtk_shortcuts_group_add_shortcut@Base 4.13.5
  gtk_shortcuts_group_get_type@Base 4.0.0
+ gtk_shortcuts_section_add_group@Base 4.13.5
  gtk_shortcuts_section_get_type@Base 4.0.0
  gtk_shortcuts_shortcut_get_type@Base 4.0.0
+ gtk_shortcuts_window_add_section@Base 4.13.5
  gtk_shortcuts_window_get_type@Base 4.0.0
  gtk_show_about_dialog@Base 4.0.0
  gtk_show_uri@Base 4.0.0
@@ -3583,6 +4141,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_snapshot_append_cairo@Base 4.0.0
  gtk_snapshot_append_color@Base 4.0.0
  gtk_snapshot_append_conic_gradient@Base 4.0.0
+ gtk_snapshot_append_fill@Base 4.13.5
  gtk_snapshot_append_inset_shadow@Base 4.0.0
  gtk_snapshot_append_layout@Base 4.0.0
  gtk_snapshot_append_linear_gradient@Base 4.0.0
@@ -3591,6 +4150,8 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_snapshot_append_radial_gradient@Base 4.0.0
  gtk_snapshot_append_repeating_linear_gradient@Base 4.0.0
  gtk_snapshot_append_repeating_radial_gradient@Base 4.0.0
+ gtk_snapshot_append_scaled_texture@Base 4.9.4
+ gtk_snapshot_append_stroke@Base 4.13.5
  gtk_snapshot_append_texture@Base 4.0.0
  gtk_snapshot_free_to_node@Base 4.0.0
  gtk_snapshot_free_to_paintable@Base 4.0.0
@@ -3605,11 +4166,14 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_snapshot_push_color_matrix@Base 4.0.0
  gtk_snapshot_push_cross_fade@Base 4.0.0
  gtk_snapshot_push_debug@Base 4.0.0
+ gtk_snapshot_push_fill@Base 4.13.5
  gtk_snapshot_push_gl_shader@Base 4.0.0
+ gtk_snapshot_push_mask@Base 4.9.4
  gtk_snapshot_push_opacity@Base 4.0.0
  gtk_snapshot_push_repeat@Base 4.0.0
  gtk_snapshot_push_rounded_clip@Base 4.0.0
  gtk_snapshot_push_shadow@Base 4.0.0
+ gtk_snapshot_push_stroke@Base 4.13.5
  gtk_snapshot_render_background@Base 4.0.0
  gtk_snapshot_render_focus@Base 4.0.0
  gtk_snapshot_render_frame@Base 4.0.0
@@ -3630,11 +4194,13 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_sort_list_model_get_incremental@Base 4.0.0
  gtk_sort_list_model_get_model@Base 4.0.0
  gtk_sort_list_model_get_pending@Base 4.0.0
+ gtk_sort_list_model_get_section_sorter@Base 4.12.0
  gtk_sort_list_model_get_sorter@Base 4.0.0
  gtk_sort_list_model_get_type@Base 4.0.0
  gtk_sort_list_model_new@Base 4.0.0
  gtk_sort_list_model_set_incremental@Base 4.0.0
  gtk_sort_list_model_set_model@Base 4.0.0
+ gtk_sort_list_model_set_section_sorter@Base 4.12.0
  gtk_sort_list_model_set_sorter@Base 4.0.0
  gtk_sort_type_get_type@Base 4.0.0
  gtk_sorter_change_get_type@Base 4.0.0
@@ -3644,6 +4210,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_sorter_get_type@Base 4.0.0
  gtk_sorter_order_get_type@Base 4.0.0
  gtk_spin_button_configure@Base 4.0.0
+ gtk_spin_button_get_activates_default@Base 4.13.5
  gtk_spin_button_get_adjustment@Base 4.0.0
  gtk_spin_button_get_climb_rate@Base 4.0.0
  gtk_spin_button_get_digits@Base 4.0.0
@@ -3658,6 +4225,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_spin_button_get_wrap@Base 4.0.0
  gtk_spin_button_new@Base 4.0.0
  gtk_spin_button_new_with_range@Base 4.0.0
+ gtk_spin_button_set_activates_default@Base 4.13.5
  gtk_spin_button_set_adjustment@Base 4.0.0
  gtk_spin_button_set_climb_rate@Base 4.0.0
  gtk_spin_button_set_digits@Base 4.0.0
@@ -3746,6 +4314,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_string_filter_set_match_mode@Base 4.0.0
  gtk_string_filter_set_search@Base 4.0.0
  gtk_string_list_append@Base 4.0.0
+ gtk_string_list_find@Base 4.17.1
  gtk_string_list_get_string@Base 4.0.0
  gtk_string_list_get_type@Base 4.0.0
  gtk_string_list_new@Base 4.0.0
@@ -3755,10 +4324,12 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_string_object_get_string@Base 4.0.0
  gtk_string_object_get_type@Base 4.0.0
  gtk_string_object_new@Base 4.0.0
+ gtk_string_sorter_get_collation@Base 4.9.2
  gtk_string_sorter_get_expression@Base 4.0.0
  gtk_string_sorter_get_ignore_case@Base 4.0.0
  gtk_string_sorter_get_type@Base 4.0.0
  gtk_string_sorter_new@Base 4.0.0
+ gtk_string_sorter_set_collation@Base 4.9.2
  gtk_string_sorter_set_expression@Base 4.0.0
  gtk_string_sorter_set_ignore_case@Base 4.0.0
  gtk_style_context_add_class@Base 4.0.0
@@ -3807,6 +4378,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_test_list_all_types@Base 4.0.0
  gtk_test_register_all_types@Base 4.0.0
  gtk_test_widget_wait_for_draw@Base 4.0.0
+ gtk_text_buffer_add_commit_notify@Base 4.15.5
  gtk_text_buffer_add_mark@Base 4.0.0
  gtk_text_buffer_add_selection_clipboard@Base 4.0.0
  gtk_text_buffer_apply_tag@Base 4.0.0
@@ -3866,10 +4438,12 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_text_buffer_move_mark@Base 4.0.0
  gtk_text_buffer_move_mark_by_name@Base 4.0.0
  gtk_text_buffer_new@Base 4.0.0
+ gtk_text_buffer_notify_flags_get_type@Base 4.15.5
  gtk_text_buffer_paste_clipboard@Base 4.0.0
  gtk_text_buffer_place_cursor@Base 4.0.0
  gtk_text_buffer_redo@Base 4.0.0
  gtk_text_buffer_remove_all_tags@Base 4.0.0
+ gtk_text_buffer_remove_commit_notify@Base 4.15.5
  gtk_text_buffer_remove_selection_clipboard@Base 4.0.0
  gtk_text_buffer_remove_tag@Base 4.0.0
  gtk_text_buffer_remove_tag_by_name@Base 4.0.0
@@ -4073,6 +4647,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_text_view_get_tabs@Base 4.0.0
  gtk_text_view_get_top_margin@Base 4.0.0
  gtk_text_view_get_type@Base 4.0.0
+ gtk_text_view_get_visible_offset@Base 4.17.1
  gtk_text_view_get_visible_rect@Base 4.0.0
  gtk_text_view_get_wrap_mode@Base 4.0.0
  gtk_text_view_im_context_filter_keypress@Base 4.0.0
@@ -4138,12 +4713,16 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_tree_drag_source_get_type@Base 4.0.0
  gtk_tree_drag_source_row_draggable@Base 4.0.0
  gtk_tree_expander_get_child@Base 4.0.0
+ gtk_tree_expander_get_hide_expander@Base 4.9.2
+ gtk_tree_expander_get_indent_for_depth@Base 4.9.2
  gtk_tree_expander_get_indent_for_icon@Base 4.6.0
  gtk_tree_expander_get_item@Base 4.0.0
  gtk_tree_expander_get_list_row@Base 4.0.0
  gtk_tree_expander_get_type@Base 4.0.0
  gtk_tree_expander_new@Base 4.0.0
  gtk_tree_expander_set_child@Base 4.0.0
+ gtk_tree_expander_set_hide_expander@Base 4.9.2
+ gtk_tree_expander_set_indent_for_depth@Base 4.9.2
  gtk_tree_expander_set_indent_for_icon@Base 4.6.0
  gtk_tree_expander_set_list_row@Base 4.0.0
  gtk_tree_get_row_drag_data@Base 4.0.0
@@ -4458,12 +5037,19 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_tree_view_unset_rows_drag_dest@Base 4.0.0
  gtk_tree_view_unset_rows_drag_source@Base 4.0.0
  gtk_unit_get_type@Base 4.0.0
+ gtk_uri_launcher_get_type@Base 4.9.3
+ gtk_uri_launcher_get_uri@Base 4.9.3
+ gtk_uri_launcher_launch@Base 4.9.3
+ gtk_uri_launcher_launch_finish@Base 4.9.3
+ gtk_uri_launcher_new@Base 4.9.3
+ gtk_uri_launcher_set_uri@Base 4.9.3
  gtk_value_dup_expression@Base 4.0.0
  gtk_value_get_expression@Base 4.0.0
  gtk_value_set_expression@Base 4.0.0
  gtk_value_take_expression@Base 4.0.0
  gtk_video_get_autoplay@Base 4.0.0
  gtk_video_get_file@Base 4.0.0
+ gtk_video_get_graphics_offload@Base 4.13.5
  gtk_video_get_loop@Base 4.0.0
  gtk_video_get_media_stream@Base 4.0.0
  gtk_video_get_type@Base 4.0.0
@@ -4475,6 +5061,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_video_set_autoplay@Base 4.0.0
  gtk_video_set_file@Base 4.0.0
  gtk_video_set_filename@Base 4.0.0
+ gtk_video_set_graphics_offload@Base 4.13.5
  gtk_video_set_loop@Base 4.0.0
  gtk_video_set_media_stream@Base 4.0.0
  gtk_video_set_resource@Base 4.0.0
@@ -4482,6 +5069,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_viewport_get_scroll_to_focus@Base 4.0.0
  gtk_viewport_get_type@Base 4.0.0
  gtk_viewport_new@Base 4.0.0
+ gtk_viewport_scroll_to@Base 4.12.0
  gtk_viewport_set_child@Base 4.0.0
  gtk_viewport_set_scroll_to_focus@Base 4.0.0
  gtk_volume_button_get_type@Base 4.0.0
@@ -4532,10 +5120,12 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_widget_get_allocated_width@Base 4.0.0
  gtk_widget_get_allocation@Base 4.0.0
  gtk_widget_get_ancestor@Base 4.0.0
+ gtk_widget_get_baseline@Base 4.12.0
  gtk_widget_get_can_focus@Base 4.0.0
  gtk_widget_get_can_target@Base 4.0.0
  gtk_widget_get_child_visible@Base 4.0.0
  gtk_widget_get_clipboard@Base 4.0.0
+ gtk_widget_get_color@Base 4.9.2
  gtk_widget_get_css_classes@Base 4.0.0
  gtk_widget_get_css_name@Base 4.0.0
  gtk_widget_get_cursor@Base 4.0.0
@@ -4556,6 +5146,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_widget_get_hexpand_set@Base 4.0.0
  gtk_widget_get_last_child@Base 4.0.0
  gtk_widget_get_layout_manager@Base 4.0.0
+ gtk_widget_get_limit_events@Base 4.17.5
  gtk_widget_get_mapped@Base 4.0.0
  gtk_widget_get_margin_bottom@Base 4.0.0
  gtk_widget_get_margin_end@Base 4.0.0
@@ -4645,6 +5236,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_widget_set_hexpand@Base 4.0.0
  gtk_widget_set_hexpand_set@Base 4.0.0
  gtk_widget_set_layout_manager@Base 4.0.0
+ gtk_widget_set_limit_events@Base 4.17.5
  gtk_widget_set_margin_bottom@Base 4.0.0
  gtk_widget_set_margin_end@Base 4.0.0
  gtk_widget_set_margin_start@Base 4.0.0
@@ -4678,9 +5270,11 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_window_controls_get_empty@Base 4.0.0
  gtk_window_controls_get_side@Base 4.0.0
  gtk_window_controls_get_type@Base 4.0.0
+ gtk_window_controls_get_use_native_controls@Base 4.17.5
  gtk_window_controls_new@Base 4.0.0
  gtk_window_controls_set_decoration_layout@Base 4.0.0
  gtk_window_controls_set_side@Base 4.0.0
+ gtk_window_controls_set_use_native_controls@Base 4.17.5
  gtk_window_destroy@Base 4.0.0
  gtk_window_fullscreen@Base 4.0.0
  gtk_window_fullscreen_on_monitor@Base 4.0.0
@@ -4719,6 +5313,7 @@ libgtk-@APIVER@.so.@SONAME@ @SHARED_PKG@ #MINVER#
  gtk_window_is_active@Base 4.0.0
  gtk_window_is_fullscreen@Base 4.0.0
  gtk_window_is_maximized@Base 4.0.0
+ gtk_window_is_suspended@Base 4.12.0
  gtk_window_list_toplevels@Base 4.0.0
  gtk_window_maximize@Base 4.0.0
  gtk_window_minimize@Base 4.0.0

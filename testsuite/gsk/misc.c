@@ -1,10 +1,13 @@
 #include <gtk/gtk.h>
 #include "gsk/gskrendernodeprivate.h"
 
+#include <gobject/gvaluecollector.h>
+
 static void
 test_rendernode_gvalue (void)
 {
   GValue value = G_VALUE_INIT;
+  GValue value2 = G_VALUE_INIT;
   GskRenderNode *node, *node2;
 
   g_assert_false (GSK_VALUE_HOLDS_RENDER_NODE (&value));
@@ -23,7 +26,45 @@ test_rendernode_gvalue (void)
   g_value_reset (&value);
   gsk_value_take_render_node (&value, node);
 
+  g_value_init (&value2, GSK_TYPE_RENDER_NODE);
+  g_value_copy (&value, &value2);
+  g_assert_true (gsk_value_get_render_node (&value2) == node);
+
+  gsk_value_set_render_node (&value, NULL);
+  gsk_value_take_render_node (&value2, NULL);
+
   g_value_unset (&value);
+  g_value_unset (&value2);
+}
+
+static void
+test_collect_varargs (GskRenderNode *node, ...)
+{
+  va_list ap;
+  char *err = NULL;
+  GValue value = G_VALUE_INIT;
+
+  g_value_init (&value, GSK_TYPE_RENDER_NODE);
+
+  va_start (ap, node);
+  G_VALUE_COLLECT (&value, ap, 0, &err);
+  va_end (ap);
+
+  g_assert_true (gsk_value_get_render_node (&value) == node);
+
+  g_value_unset (&value);
+}
+
+static void
+test_rendernode_varargs (void)
+{
+  GskRenderNode *node;
+
+  node = gsk_color_node_new (&(GdkRGBA){0,1,1,1}, &GRAPHENE_RECT_INIT (0, 0, 50, 50));
+
+  test_collect_varargs (node, node, NULL);
+
+  gsk_render_node_unref (node);
 }
 
 static void
@@ -82,6 +123,118 @@ test_conic_gradient_angle (void)
   gsk_render_node_unref (node);
 }
 
+static void
+test_container_disjoint (void)
+{
+  GskRenderNode *node, *nodes[2];
+
+  nodes[0] = gsk_color_node_new (&(GdkRGBA){0,1,1,1}, &GRAPHENE_RECT_INIT (0, 0, 50, 50));
+  nodes[1] = gsk_color_node_new (&(GdkRGBA){0,1,1,1}, &GRAPHENE_RECT_INIT (50, 0, 50, 50));
+  node = gsk_container_node_new (nodes, 2);
+
+  g_assert_true (gsk_container_node_is_disjoint (node));
+
+  gsk_render_node_unref (node);
+  gsk_render_node_unref (nodes[0]);
+  gsk_render_node_unref (nodes[1]);
+
+  nodes[0] = gsk_color_node_new (&(GdkRGBA){0,1,1,1}, &GRAPHENE_RECT_INIT (0, 0, 50, 50));
+  nodes[1] = gsk_color_node_new (&(GdkRGBA){0,1,1,1}, &GRAPHENE_RECT_INIT (25, 0, 50, 50));
+  node = gsk_container_node_new (nodes, 2);
+
+  g_assert_false (gsk_container_node_is_disjoint (node));
+
+  gsk_render_node_unref (node);
+  gsk_render_node_unref (nodes[0]);
+  gsk_render_node_unref (nodes[1]);
+}
+
+static void
+test_renderer (GskRenderer *renderer)
+{
+  GdkDisplay *display;
+  gboolean realized;
+  GdkSurface *surface;
+  GError *error = NULL;
+
+  g_assert_true (GSK_IS_RENDERER (renderer));
+
+  display = gdk_display_open (NULL);
+
+  g_object_get (renderer,
+                "realized", &realized,
+                "surface", &surface,
+                NULL);
+
+  g_assert_false (realized);
+  g_assert_null (surface);
+
+  g_assert_null (gsk_renderer_get_surface (renderer));
+
+  surface = gdk_surface_new_toplevel (display ? display : gdk_display_get_default ());
+
+  if (!gsk_renderer_realize (renderer, surface, &error))
+    {
+      g_test_skip_printf ("%s not available: %s", G_OBJECT_TYPE_NAME (renderer), error->message);
+    }
+  else
+    {
+      g_assert_no_error (error);
+
+      g_assert_true (gsk_renderer_is_realized (renderer));
+      g_assert_true (gsk_renderer_get_surface (renderer) == surface);
+
+      gsk_renderer_unrealize (renderer);
+    }
+
+  g_assert_false (gsk_renderer_is_realized (renderer));
+  g_assert_null (gsk_renderer_get_surface (renderer));
+
+  gdk_surface_destroy (surface);
+
+  if (display)
+    gdk_display_close (display);
+
+}
+
+static void
+test_cairo_renderer (void)
+{
+  GskRenderer *renderer;
+
+  renderer = gsk_cairo_renderer_new ();
+  test_renderer (renderer);
+  g_clear_object (&renderer);
+}
+
+static void
+test_gl_renderer (void)
+{
+#ifdef GDK_RENDERING_GL
+  GskRenderer *renderer;
+
+  renderer = gsk_gl_renderer_new ();
+  test_renderer (renderer);
+  g_clear_object (&renderer);
+#else
+  g_test_skip ("no GL support");
+#endif
+}
+
+static void
+test_vulkan_renderer (void)
+{
+#ifdef GDK_RENDERING_VULKAN
+  GskRenderer *renderer;
+
+  renderer = gsk_vulkan_renderer_new ();
+  test_renderer (renderer);
+  g_clear_object (&renderer);
+#else
+  g_test_skip ("no Vulkan support");
+#endif
+}
+
 int
 main (int argc, char *argv[])
 {
@@ -89,8 +242,13 @@ main (int argc, char *argv[])
   gtk_init ();
 
   g_test_add_func ("/rendernode/gvalue", test_rendernode_gvalue);
+  g_test_add_func ("/rendernode/varargs", test_rendernode_varargs);
   g_test_add_func ("/rendernode/border/uniform", test_bordernode_uniform);
   g_test_add_func ("/rendernode/conic-gradient/angle", test_conic_gradient_angle);
+  g_test_add_func ("/rendernode/container/disjoint", test_container_disjoint);
+  g_test_add_func ("/renderer/cairo", test_cairo_renderer);
+  g_test_add_func ("/renderer/gl", test_gl_renderer);
+  g_test_add_func ("/renderer/vulkan", test_vulkan_renderer);
 
   return g_test_run ();
 }

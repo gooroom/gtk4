@@ -15,8 +15,7 @@
  * License along with this library. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef __GDK_DEVICE_PRIVATE_H__
-#define __GDK_DEVICE_PRIVATE_H__
+#pragma once
 
 #include "gdkdevice.h"
 #include "gdkdevicetool.h"
@@ -118,7 +117,7 @@ struct _GdkDeviceClass
 };
 
 void  _gdk_device_set_associated_device (GdkDevice *device,
-                                         GdkDevice *relative);
+                                         GdkDevice *associated);
 
 void  _gdk_device_reset_axes (GdkDevice   *device);
 guint _gdk_device_add_axis   (GdkDevice   *device,
@@ -194,7 +193,10 @@ GdkAxisUse gdk_device_get_axis_use  (GdkDevice         *device,
 void gdk_device_set_timestamp (GdkDevice *device,
                                guint32    timestamp);
 
+gboolean gdk_device_grab_info (GdkDisplay  *display,
+                               GdkDevice   *device,
+                               GdkSurface  **grab_surface,
+                               gboolean    *owner_events);
 
 G_END_DECLS
 
-#endif /* __GDK_DEVICE_PRIVATE_H__ */

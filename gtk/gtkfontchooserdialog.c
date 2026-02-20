@@ -21,22 +21,24 @@
 #include <glib/gprintf.h>
 #include <string.h>
 
-#include "gtkfontchooserdialog.h"
-#include "gtkfontchooser.h"
-#include "gtkfontchooserwidget.h"
+#include "gtkfontchooserdialogprivate.h"
+#include "deprecated/gtkfontchooser.h"
+#include "deprecated/gtkfontchooserwidget.h"
 #include "gtkfontchooserwidgetprivate.h"
 #include "gtkfontchooserutils.h"
-#include "gtkbox.h"
 #include <glib/gi18n-lib.h>
 #include "gtkbuildable.h"
 #include "gtkprivate.h"
 #include "gtkwidget.h"
 #include "gtksettings.h"
-#include "gtkdialogprivate.h"
+#include "deprecated/gtkdialogprivate.h"
 #include "gtktogglebutton.h"
 #include "gtkheaderbar.h"
 #include "gtkactionable.h"
 #include "gtkeventcontrollerkey.h"
+#include "gtkaccessible.h"
+
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
 
 typedef struct _GtkFontChooserDialogClass GtkFontChooserDialogClass;
 
@@ -60,7 +62,10 @@ struct _GtkFontChooserDialogClass
  *
  * The `GtkFontChooserDialog` widget is a dialog for selecting a font.
  *
- * ![An example GtkFontChooserDialog](fontchooser.png)
+ * <picture>
+ *   <source srcset="fontchooser-dark.png" media="(prefers-color-scheme: dark)">
+ *   <img alt="An example GtkFontChooserDialog" src="fontchooser.png">
+ * </picture>
  *
  * `GtkFontChooserDialog` implements the [iface@Gtk.FontChooser] interface
  * and does not provide much API of its own.
@@ -72,6 +77,13 @@ struct _GtkFontChooserDialogClass
  * The `GtkFontChooserDialog` implementation of the `GtkBuildable`
  * interface exposes the buttons with the names “select_button”
  * and “cancel_button”.
+ *
+ * ## CSS nodes
+ *
+ * `GtkFontChooserDialog` has a single CSS node with the name `window` and style
+ * class `.fontchooser`.
+ *
+ * Deprecated: 4.10: Use [class@Gtk.FontDialog] instead
  */
 
 static void     gtk_font_chooser_dialog_buildable_interface_init     (GtkBuildableIface *iface);
@@ -150,10 +162,9 @@ update_tweak_button (GtkFontChooserDialog *dialog)
     return;
 
   g_object_get (dialog->fontchooser, "level", &level, NULL);
-  if ((level & (GTK_FONT_CHOOSER_LEVEL_FEATURES | GTK_FONT_CHOOSER_LEVEL_VARIATIONS)) != 0)
-    gtk_widget_show (dialog->tweak_button);
-  else
-    gtk_widget_hide (dialog->tweak_button);
+  gtk_widget_set_visible (dialog->tweak_button,
+                          (level & (GTK_FONT_CHOOSER_LEVEL_FEATURES |
+                                    GTK_FONT_CHOOSER_LEVEL_VARIATIONS)) != 0);
 }
 
 static void
@@ -182,6 +193,10 @@ setup_tweak_button (GtkFontChooserDialog *dialog)
       gtk_widget_set_valign (button, GTK_ALIGN_CENTER);
       gtk_button_set_icon_name (GTK_BUTTON (button), "emblem-system-symbolic");
       gtk_widget_set_tooltip_text (button, _("Change Font Features"));
+      gtk_accessible_update_property (GTK_ACCESSIBLE (button),
+                                      GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                      _("Change Font Features"),
+                                      -1);
 
       header = gtk_dialog_get_header_bar (GTK_DIALOG (dialog));
       gtk_header_bar_pack_end (GTK_HEADER_BAR (header), button);
@@ -288,6 +303,8 @@ gtk_font_chooser_dialog_init (GtkFontChooserDialog *dialog)
  * Creates a new `GtkFontChooserDialog`.
  *
  * Returns: a new `GtkFontChooserDialog`
+ *
+ * Deprecated: 4.10: Use [class@Gtk.FontDialog] instead
  */
 GtkWidget*
 gtk_font_chooser_dialog_new (const char *title,
@@ -323,4 +340,11 @@ gtk_font_chooser_dialog_buildable_get_internal_child (GtkBuildable *buildable,
     return G_OBJECT (dialog->cancel_button);
 
   return parent_buildable_iface->get_internal_child (buildable, builder, childname);
+}
+
+void
+gtk_font_chooser_dialog_set_filter (GtkFontChooserDialog *dialog,
+                                    GtkFilter            *filter)
+{
+  gtk_font_chooser_widget_set_filter (GTK_FONT_CHOOSER_WIDGET (dialog->fontchooser), filter);
 }

@@ -15,8 +15,7 @@
  * License along with this library. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef __GTK_IM_CONTEXT_SIMPLE_H__
-#define __GTK_IM_CONTEXT_SIMPLE_H__
+#pragma once
 
 #if !defined (__GTK_H_INSIDE__) && !defined (GTK_COMPILATION)
 #error "Only <gtk/gtk.h> can be included directly."
@@ -30,6 +29,13 @@ G_BEGIN_DECLS
 /*
  * No longer used by GTK, just left here on the off chance that some
  * 3rd party code used this define.
+ */
+/**
+ * GTK_MAX_COMPOSE_LEN:
+ *
+ * Evaluates to the maximum length of a compose sequence.
+ *
+ * This macro is longer used by GTK.
  */
 #define GTK_MAX_COMPOSE_LEN 7
 
@@ -77,4 +83,3 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(GtkIMContextSimple, g_object_unref)
 G_END_DECLS
 
 
-#endif /* __GTK_IM_CONTEXT_SIMPLE_H__ */

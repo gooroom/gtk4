@@ -20,8 +20,7 @@
 /**
  * GtkEventControllerLegacy:
  *
- * `GtkEventControllerLegacy` is an event controller that provides raw
- * access to the event stream.
+ * Provides raw access to the event stream.
  *
  * It should only be used as a last resort if none of the other event
  * controllers or gestures do the job.
@@ -32,6 +31,7 @@
 #include "gtkeventcontrollerlegacy.h"
 #include "gtkeventcontrollerprivate.h"
 #include "gtkmarshalers.h"
+#include "gdk/gdkmarshalers.h"
 #include "gtkprivate.h"
 
 struct _GtkEventControllerLegacy
@@ -89,12 +89,12 @@ gtk_event_controller_legacy_class_init (GtkEventControllerLegacyClass *klass)
                   G_TYPE_FROM_CLASS (klass),
                   G_SIGNAL_RUN_LAST,
                   0, _gtk_boolean_handled_accumulator, NULL,
-                  _gtk_marshal_BOOLEAN__POINTER,
+                  _gdk_marshal_BOOLEAN__POINTER,
                   G_TYPE_BOOLEAN, 1,
                   GDK_TYPE_EVENT);
 
   g_signal_set_va_marshaller (signals[EVENT], G_TYPE_FROM_CLASS (klass),
-                              _gtk_marshal_BOOLEAN__POINTERv);
+                              _gdk_marshal_BOOLEAN__POINTERv);
 }
 
 static void

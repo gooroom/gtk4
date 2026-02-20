@@ -1,7 +1,8 @@
-#ifndef __GSK_GLSHADER_PRIVATE_H__
-#define __GSK_GLSHADER_PRIVATE_H__
+#pragma once
 
 #include <gsk/gskglshader.h>
+
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
 
 G_BEGIN_DECLS
 
@@ -16,4 +17,5 @@ const GskGLUniform *gsk_gl_shader_get_uniforms (GskGLShader *shader,
 
 G_END_DECLS
 
-#endif /* __GSK_GLSHADER_PRIVATE_H__ */
+G_GNUC_END_IGNORE_DEPRECATIONS
+

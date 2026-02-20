@@ -15,8 +15,7 @@
  * License along with this library. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef __GTK_LABEL_PRIVATE_H__
-#define __GTK_LABEL_PRIVATE_H__
+#pragma once
 
 
 #include <gtk/gtklabel.h>
@@ -27,6 +26,10 @@ G_BEGIN_DECLS
 int _gtk_label_get_cursor_position (GtkLabel *label);
 int _gtk_label_get_selection_bound (GtkLabel *label);
 
+void
+gtk_label_get_layout_location (GtkLabel  *self,
+                               float     *xp,
+                               float     *yp);
+
 G_END_DECLS
 
-#endif /* __GTK_LABEL_PRIVATE_H__ */

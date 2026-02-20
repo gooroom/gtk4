@@ -23,12 +23,20 @@
 
 #include "gskrendernodeparserprivate.h"
 
+#include "gskpath.h"
+#include "gskpathbuilder.h"
 #include "gskroundedrectprivate.h"
 #include "gskrendernodeprivate.h"
+#include "gskstroke.h"
 #include "gsktransformprivate.h"
+#include "gskenumtypes.h"
+#include "gskprivate.h"
 
+#include "gdk/gdkcolorstateprivate.h"
+#include "gdk/gdkcolorprivate.h"
 #include "gdk/gdkrgbaprivate.h"
 #include "gdk/gdktextureprivate.h"
+#include "gdk/gdkmemoryformatprivate.h"
 #include <gtk/css/gtkcss.h>
 #include "gtk/css/gtkcssdataurlprivate.h"
 #include "gtk/css/gtkcssparserprivate.h"
@@ -41,18 +49,180 @@
 #include <cairo-script-interpreter.h>
 #endif
 
+#include <cairo-gobject.h>
+#include <pango/pangocairo.h>
+
+#ifdef HAVE_PANGOFT
+#include <pango/pangofc-fontmap.h>
+#endif
+
+#ifdef HAVE_PANGOWIN32
+#undef STRICT
+#include <pango/pangowin32.h>
+#endif
+
+#include <hb-subset.h>
+
+#include <glib/gstdio.h>
+
+typedef struct _Context Context;
+
+struct _Context
+{
+  GHashTable *named_nodes;
+  GHashTable *named_textures;
+  GHashTable *named_color_states;
+  PangoFontMap *fontmap;
+};
+
 typedef struct _Declaration Declaration;
 
 struct _Declaration
 {
   const char *name;
-  gboolean (* parse_func) (GtkCssParser *parser, gpointer result);
+  gboolean (* parse_func) (GtkCssParser *parser, Context *context, gpointer result);
   void (* clear_func) (gpointer data);
   gpointer result;
 };
 
+static void
+context_init (Context *context)
+{
+  memset (context, 0, sizeof (Context));
+}
+
+static void
+context_finish (Context *context)
+{
+  g_clear_pointer (&context->named_nodes, g_hash_table_unref);
+  g_clear_pointer (&context->named_textures, g_hash_table_unref);
+  g_clear_pointer (&context->named_color_states, g_hash_table_unref);
+  g_clear_object (&context->fontmap);
+}
+
+static guint
+parse_declarations (GtkCssParser      *parser,
+                    Context           *context,
+                    const Declaration *declarations,
+                    guint              n_declarations)
+{
+  guint parsed = 0;
+  guint i;
+
+  g_assert (n_declarations < 8 * sizeof (guint));
+
+  while (!gtk_css_parser_has_token (parser, GTK_CSS_TOKEN_EOF))
+    {
+      gtk_css_parser_start_semicolon_block (parser, GTK_CSS_TOKEN_OPEN_CURLY);
+
+      for (i = 0; i < n_declarations; i++)
+        {
+          if (gtk_css_parser_try_ident (parser, declarations[i].name))
+            {
+              if (parsed & (1 << i))
+                {
+                  gtk_css_parser_warn_syntax (parser, "Variable \"%s\" defined multiple times", declarations[i].name);
+                  /* Unset, just to be sure */
+                  parsed &= ~(1 << i);
+                  if (declarations[i].clear_func)
+                    declarations[i].clear_func (declarations[i].result);
+                }
+
+              if (!gtk_css_parser_try_token (parser, GTK_CSS_TOKEN_COLON))
+                {
+                  gtk_css_parser_error_syntax (parser, "Expected ':' after variable declaration");
+                }
+              else
+                {
+                  if (!declarations[i].parse_func (parser, context, declarations[i].result))
+                    {
+                      /* nothing to do */
+                    }
+                  else if (!gtk_css_parser_has_token (parser, GTK_CSS_TOKEN_EOF))
+                    {
+                      gtk_css_parser_error_syntax (parser, "Expected ';' at end of statement");
+                      if (declarations[i].clear_func)
+                        declarations[i].clear_func (declarations[i].result);
+                    }
+                  else
+                    {
+                      parsed |= (1 << i);
+                    }
+                }
+              break;
+            }
+        }
+      if (i == n_declarations)
+        {
+          if (gtk_css_parser_has_token (parser, GTK_CSS_TOKEN_IDENT))
+            gtk_css_parser_error_syntax (parser, "No variable named \"%s\"",
+                                         gtk_css_token_get_string (gtk_css_parser_get_token (parser)));
+          else
+            gtk_css_parser_error_syntax (parser, "Expected a variable name");
+        }
+
+      gtk_css_parser_end_block (parser);
+    }
+
+  return parsed;
+}
+
+static gboolean
+parse_unsigned (GtkCssParser *parser,
+                Context      *context,
+                gpointer      out)
+{
+  if (gtk_css_parser_has_token (parser, GTK_CSS_TOKEN_SIGNLESS_INTEGER))
+    {
+      double d;
+
+      if (!gtk_css_parser_consume_number (parser, &d))
+        return FALSE;
+
+      *(unsigned *) out = d;
+      return TRUE;
+    }
+
+  gtk_css_parser_error_value (parser, "Not an allowed value here");
+  return FALSE;
+}
+
+static gboolean
+parse_enum (GtkCssParser *parser,
+            GType         type,
+            gpointer      out_value)
+{
+  GEnumClass *class;
+  GEnumValue *v;
+  char *enum_name;
+
+  enum_name = gtk_css_parser_consume_ident (parser);
+  if (enum_name == NULL)
+    return FALSE;
+
+  class = g_type_class_ref (type);
+
+  v = g_enum_get_value_by_nick (class, enum_name);
+  if (v == NULL)
+    {
+      gtk_css_parser_error_value (parser, "Unknown value \"%s\" for enum \"%s\"",
+                                  enum_name, g_type_name (type));
+      g_free (enum_name);
+      g_type_class_unref (class);
+      return FALSE;
+    }
+
+  *(int*)out_value = v->value;
+
+  g_free (enum_name);
+  g_type_class_unref (class);
+
+  return TRUE;
+}
+
 static gboolean
 parse_rect (GtkCssParser    *parser,
+            Context         *context,
             gpointer         out_rect)
 {
   double numbers[4];
@@ -70,6 +240,7 @@ parse_rect (GtkCssParser    *parser,
 
 static gboolean
 parse_vec4 (GtkCssParser    *parser,
+            Context         *context,
             gpointer         out_vec4)
 {
   double numbers[4];
@@ -85,67 +256,128 @@ parse_vec4 (GtkCssParser    *parser,
   return TRUE;
 }
 
-static gboolean
-parse_texture (GtkCssParser *parser,
-               gpointer      out_data)
+static GBytes *
+consume_bytes (GtkCssParser *parser)
 {
-  GdkTexture *texture;
-  GError *error = NULL;
   GtkCssLocation start_location;
+  GError *error = NULL;
   char *url, *scheme;
+  GBytes *bytes;
 
   start_location = *gtk_css_parser_get_start_location (parser);
   url = gtk_css_parser_consume_url (parser);
   if (url == NULL)
-    return FALSE;
+    return NULL;
 
   scheme = g_uri_parse_scheme (url);
   if (scheme && g_ascii_strcasecmp (scheme, "data") == 0)
     {
-      GBytes *bytes;
-
       bytes = gtk_css_data_url_parse (url, NULL, &error);
-      if (bytes)
-        {
-          texture = gdk_texture_new_from_bytes (bytes, &error);
-          g_bytes_unref (bytes);
-        }
-      else
-        {
-          texture = NULL;
-        }
     }
   else
     {
       GFile *file;
 
       file = gtk_css_parser_resolve_url (parser, url);
-
       if (file)
         {
-          texture = gdk_texture_new_from_file (file, &error);
+          bytes = g_file_load_bytes (file, NULL, NULL, &error);
           g_object_unref (file);
         }
       else
         {
-          texture = NULL;
+          g_set_error (&error,
+                       GTK_CSS_PARSER_ERROR,
+                       GTK_CSS_PARSER_ERROR_UNKNOWN_VALUE,
+                       "Failed to resolve URL");
+          bytes = NULL;
         }
     }
 
   g_free (scheme);
   g_free (url);
 
+  if (bytes == NULL)
+    {
+      gtk_css_parser_emit_error (parser,
+                                 &start_location,
+                                 gtk_css_parser_get_end_location (parser),
+                                 error);
+      g_clear_error (&error);
+    }
+
+  return bytes;
+}
+
+static gboolean
+parse_texture (GtkCssParser *parser,
+               Context      *context,
+               gpointer      out_data)
+{
+  GdkTexture *texture;
+  GError *error = NULL;
+  GtkCssLocation start_location;
+  GBytes *bytes;
+  char *texture_name;
+
+  if (gtk_css_parser_has_token (parser, GTK_CSS_TOKEN_STRING))
+    {
+      texture_name = gtk_css_parser_consume_string (parser);
+
+      if (context->named_textures)
+        texture = g_hash_table_lookup (context->named_textures, texture_name);
+      else
+        texture = NULL;
+
+      if (texture)
+        {
+          *(GdkTexture **) out_data = g_object_ref (texture);
+          g_free (texture_name);
+          return TRUE;
+        }
+      else if (gtk_css_parser_has_token (parser, GTK_CSS_TOKEN_EOF))
+        {
+          gtk_css_parser_error_value (parser, "No texture named \"%s\"", texture_name);
+          g_free (texture_name);
+          return FALSE;
+        }
+
+      if (context->named_textures && g_hash_table_lookup (context->named_textures, texture_name))
+        {
+          gtk_css_parser_error_value (parser, "A texture named \"%s\" already exists.", texture_name);
+          g_clear_pointer (&texture_name, g_free);
+        }
+    }
+  else
+    texture_name = NULL;
+
+  start_location = *gtk_css_parser_get_start_location (parser);
+  bytes = consume_bytes (parser);
+  if (bytes == NULL)
+    {
+      g_free (texture_name);
+      return FALSE;
+    }
+
+  texture = gdk_texture_new_from_bytes (bytes, &error);
+  g_bytes_unref (bytes);
   if (texture == NULL)
     {
-      if (error)
-        {
-          gtk_css_parser_emit_error (parser,
-                                     &start_location,
-                                     gtk_css_parser_get_end_location (parser),
-                                     error);
-          g_clear_error (&error);
-        }
+      gtk_css_parser_emit_error (parser,
+                                 &start_location,
+                                 gtk_css_parser_get_end_location (parser),
+                                 error);
+      g_clear_error (&error);
+      g_free (texture_name);
       return FALSE;
+    }
+
+  if (texture_name)
+    {
+      if (context->named_textures == NULL)
+        context->named_textures = g_hash_table_new_full (g_str_hash, g_str_equal,
+                                                         g_free, g_object_unref);
+      g_hash_table_insert (context->named_textures, texture_name, g_object_ref (texture));
     }
 
   *(GdkTexture **) out_data = texture;
@@ -200,13 +432,11 @@ csi_hooks_context_destroy (void *closure,
 
 static gboolean
 parse_script (GtkCssParser *parser,
+              Context      *context,
               gpointer      out_data)
 {
 #ifdef HAVE_CAIRO_SCRIPT_INTERPRETER
-  GError *error = NULL;
   GBytes *bytes;
-  GtkCssLocation start_location;
-  char *url, *scheme;
   cairo_script_interpreter_t *csi;
   cairo_script_interpreter_hooks_t hooks = {
     .surface_create = csi_hooks_surface_create,
@@ -214,37 +444,9 @@ parse_script (GtkCssParser *parser,
     .context_destroy = csi_hooks_context_destroy,
   };
 
-  start_location = *gtk_css_parser_get_start_location (parser);
-  url = gtk_css_parser_consume_url (parser);
-  if (url == NULL)
-    return FALSE;
-
-  scheme = g_uri_parse_scheme (url);
-  if (scheme && g_ascii_strcasecmp (scheme, "data") == 0)
-    {
-      bytes = gtk_css_data_url_parse (url, NULL, &error);
-    }
-  else
-    {
-      GFile *file;
-
-      file = gtk_css_parser_resolve_url (parser, url);
-      bytes = g_file_load_bytes (file, NULL, NULL, &error);
-      g_object_unref (file);
-    }
-
-  g_free (scheme);
-  g_free (url);
-
+  bytes = consume_bytes (parser);
   if (bytes == NULL)
-    {
-      gtk_css_parser_emit_error (parser,
-                                 &start_location,
-                                 gtk_css_parser_get_end_location (parser),
-                                 error);
-      g_clear_error (&error);
-      return FALSE;
-    }
+    return FALSE;
 
   hooks.closure = cairo_recording_surface_create (CAIRO_CONTENT_COLOR_ALPHA, NULL);
   csi = cairo_script_interpreter_create ();
@@ -285,6 +487,7 @@ clear_surface (gpointer inout_surface)
 
 static gboolean
 parse_rounded_rect (GtkCssParser *parser,
+                    Context      *context,
                     gpointer      out_rect)
 {
   graphene_rect_t r;
@@ -292,7 +495,7 @@ parse_rounded_rect (GtkCssParser *parser,
   double d;
   guint i;
 
-  if (!parse_rect (parser, &r))
+  if (!parse_rect (parser, context, &r))
     return FALSE;
 
   if (!gtk_css_parser_try_delim (parser, '/'))
@@ -356,21 +559,58 @@ parse_rounded_rect (GtkCssParser *parser,
 }
 
 static gboolean
-parse_color (GtkCssParser *parser,
-             gpointer      out_color)
-{
-  return gdk_rgba_parser_parse (parser, out_color);
-}
-
-static gboolean
 parse_double (GtkCssParser *parser,
+              Context      *context,
               gpointer      out_double)
 {
   return gtk_css_parser_consume_number (parser, out_double);
 }
 
 static gboolean
+parse_positive_double (GtkCssParser *parser,
+                       Context      *context,
+                       gpointer      out_double)
+{
+  if (gtk_css_parser_has_token (parser, GTK_CSS_TOKEN_SIGNED_NUMBER)
+      || gtk_css_parser_has_token (parser, GTK_CSS_TOKEN_SIGNED_INTEGER))
+    {
+      gtk_css_parser_error_syntax (parser, "Expected a positive number");
+      return FALSE;
+    }
+
+  return gtk_css_parser_consume_number (parser, out_double);
+}
+
+static gboolean
+parse_strictly_positive_double (GtkCssParser *parser,
+                                Context      *context,
+                                gpointer      out_double)
+{
+  double tmp;
+
+  if (gtk_css_parser_has_token (parser, GTK_CSS_TOKEN_SIGNED_NUMBER)
+      || gtk_css_parser_has_token (parser, GTK_CSS_TOKEN_SIGNED_INTEGER))
+    {
+      gtk_css_parser_error_syntax (parser, "Expected a strictly positive number");
+      return FALSE;
+    }
+
+  if (!gtk_css_parser_consume_number (parser, &tmp))
+    return FALSE;
+
+  if (tmp == 0)
+    {
+      gtk_css_parser_error_syntax (parser, "Expected a strictly positive number");
+      return FALSE;
+    }
+
+  *(double *) out_double = tmp;
+  return TRUE;
+}
+
+static gboolean
 parse_point (GtkCssParser *parser,
+             Context      *context,
              gpointer      out_point)
 {
   double x, y;
@@ -386,6 +626,7 @@ parse_point (GtkCssParser *parser,
 
 static gboolean
 parse_transform (GtkCssParser *parser,
+                 Context      *context,
                  gpointer      out_transform)
 {
   GskTransform *transform;
@@ -409,6 +650,7 @@ clear_transform (gpointer inout_transform)
 
 static gboolean
 parse_string (GtkCssParser *parser,
+              Context      *context,
               gpointer      out_string)
 {
   const GtkCssToken *token;
@@ -416,9 +658,12 @@ parse_string (GtkCssParser *parser,
 
   token = gtk_css_parser_get_token (parser);
   if (!gtk_css_token_is (token, GTK_CSS_TOKEN_STRING))
-    return FALSE;
+    {
+      gtk_css_parser_error_syntax (parser, "Expected a string");
+      return FALSE;
+    }
 
-  s = g_strdup (token->string.string);
+  s = g_strdup (gtk_css_token_get_string (token));
   gtk_css_parser_consume_token (parser);
 
   g_free (*(char **) out_string);
@@ -434,29 +679,170 @@ clear_string (gpointer inout_string)
 }
 
 static gboolean
+parse_color_state (GtkCssParser *parser,
+                   Context      *context,
+                   gpointer      color_state)
+{
+  GdkColorState *cs = NULL;
+
+  if (gtk_css_parser_try_ident (parser, "srgb"))
+    cs = gdk_color_state_get_srgb ();
+  else if (gtk_css_parser_try_ident (parser, "srgb-linear"))
+    cs = gdk_color_state_get_srgb_linear ();
+  else if (gtk_css_parser_try_ident (parser, "rec2100-pq"))
+    cs = gdk_color_state_get_rec2100_pq ();
+  else if (gtk_css_parser_try_ident (parser, "rec2100-linear"))
+    cs = gdk_color_state_get_rec2100_linear ();
+  else if (gtk_css_parser_try_ident (parser, "oklab"))
+    cs = gdk_color_state_get_oklab ();
+  else if (gtk_css_parser_try_ident (parser, "oklch"))
+    cs = gdk_color_state_get_oklch ();
+  else if (gtk_css_token_is (gtk_css_parser_get_token (parser), GTK_CSS_TOKEN_STRING))
+    {
+      char *name = gtk_css_parser_consume_string (parser);
+
+      if (context->named_color_states)
+        cs = g_hash_table_lookup (context->named_color_states, name);
+
+      if (!cs)
+        {
+          gtk_css_parser_error_value (parser, "No color state named \"%s\"", name);
+          g_free (name);
+          return FALSE;
+        }
+
+      g_free (name);
+    }
+  else
+    {
+      gtk_css_parser_error_syntax (parser, "Expected a valid color state");
+      return FALSE;
+    }
+
+  *(GdkColorState **) color_state = gdk_color_state_ref (cs);
+  return TRUE;
+}
+
+static void
+clear_color_state (gpointer inout_color_state)
+{
+  GdkColorState **cs = inout_color_state;
+
+  if (*cs)
+    {
+      gdk_color_state_unref (*cs);
+      *cs = NULL;
+    }
+}
+
+typedef struct {
+  Context *context;
+  GdkColor *color;
+} ColorArgData;
+
+static guint
+parse_color_arg (GtkCssParser *parser,
+                 guint         arg,
+                 gpointer      data)
+{
+  ColorArgData *d = data;
+  GdkColorState *color_state;
+  float values[4], clamped[4];
+
+  if (!parse_color_state (parser, d->context, &color_state))
+    return 0;
+
+  for (int i = 0; i < 3; i++)
+    {
+      double number;
+
+      if (!gtk_css_parser_consume_number_or_percentage (parser, 0, 1, &number))
+        return 0;
+
+      values[i] = number;
+    }
+
+  if (gtk_css_parser_try_delim (parser, '/'))
+    {
+      double number;
+
+      if (!gtk_css_parser_consume_number_or_percentage (parser, 0, 1, &number))
+        return 0;
+
+      values[3] = number;
+    }
+  else
+    {
+      values[3] = 1;
+    }
+
+  gdk_color_state_clamp (color_state, values, clamped);
+  if (values[0] != clamped[0] ||
+      values[1] != clamped[1] ||
+      values[2] != clamped[2] ||
+      values[3] != clamped[3])
+    {
+      gtk_css_parser_error (parser,
+                            GTK_CSS_PARSER_ERROR_UNKNOWN_VALUE,
+                            gtk_css_parser_get_block_location (parser),
+                            gtk_css_parser_get_end_location (parser),
+                            "Color values out of range for color state");
+    }
+
+  gdk_color_init (d->color, color_state, clamped);
+  return 1;
+}
+
+static gboolean
+parse_color (GtkCssParser *parser,
+             Context      *context,
+             gpointer      color)
+{
+  GdkRGBA rgba;
+
+  if (gtk_css_parser_has_function (parser, "color"))
+    {
+      ColorArgData data = { context, color };
+
+      if (!gtk_css_parser_consume_function (parser, 1, 1, parse_color_arg, &data))
+        return FALSE;
+
+      return TRUE;
+    }
+  else if (gdk_rgba_parser_parse (parser, &rgba))
+    {
+      gdk_color_init_from_rgba ((GdkColor *) color, &rgba);
+      return TRUE;
+    }
+
+  return FALSE;
+}
+
+static gboolean
 parse_stops (GtkCssParser *parser,
+             Context      *context,
              gpointer      out_stops)
 {
   GArray *stops;
-  GskColorStop stop;
+  GskColorStop2 stop;
 
-  stops = g_array_new (FALSE, FALSE, sizeof (GskColorStop));
+  stops = g_array_new (FALSE, FALSE, sizeof (GskColorStop2));
 
   for (;;)
     {
-     double dval;
+      double dval;
 
       if (!gtk_css_parser_consume_number (parser, &dval))
         goto error;
 
       stop.offset = dval;
 
-      if (!gdk_rgba_parser_parse (parser, &stop.color))
+      if (!parse_color (parser, context, &stop.color))
         goto error;
 
       if (stops->len == 0 && stop.offset < 0)
         gtk_css_parser_error_value (parser, "Color stop offset must be >= 0");
-      else if (stops->len > 0 && stop.offset < g_array_index (stops, GskColorStop, stops->len - 1).offset)
+      else if (stops->len > 0 && stop.offset < g_array_index (stops, GskColorStop2, stops->len - 1).offset)
         gtk_css_parser_error_value (parser, "Color stop offset must be >= previous value");
       else if (stop.offset > 1)
         gtk_css_parser_error_value (parser, "Color stop offset must be <= 1");
@@ -472,8 +858,7 @@ parse_stops (GtkCssParser *parser,
   if (stops->len < 2)
     {
       gtk_css_parser_error_value (parser, "At least 2 color stops need to be specified");
-      g_array_free (stops, TRUE);
-      return FALSE;
+      goto error;
     }
 
   if (*(GArray **) out_stops)
@@ -494,6 +879,12 @@ clear_stops (gpointer inout_stops)
 
   if (*stops)
     {
+      for (int i = 0; i < (*stops)->len; i++)
+        {
+          GskColorStop2 *stop = &g_array_index (*stops, GskColorStop2, i);
+          gdk_color_finish (&stop->color);
+        }
+
       g_array_free (*stops, TRUE);
       *stops = NULL;
     }
@@ -501,6 +892,7 @@ clear_stops (gpointer inout_stops)
 
 static gboolean
 parse_float4 (GtkCssParser *parser,
+              Context      *context,
               gpointer      out_floats)
 {
   float *floats = (float *) out_floats;
@@ -531,44 +923,19 @@ parse_float4 (GtkCssParser *parser,
 }
 
 static gboolean
-parse_colors4 (GtkCssParser *parser,
-               gpointer      out_colors)
-{
-  GdkRGBA colors[4];
-  int i;
-
-  for (i = 0; i < 4 && !gtk_css_parser_has_token (parser, GTK_CSS_TOKEN_EOF); i ++)
-    {
-      if (!gdk_rgba_parser_parse (parser, &colors[i]))
-        return FALSE;
-    }
-  if (i == 0)
-    {
-      gtk_css_parser_error_syntax (parser, "Expected a color");
-      return FALSE;
-    }
-  for (; i < 4; i++)
-    {
-      colors[i] = colors[(i - 1) >> 1];
-    }
-
-  memcpy (out_colors, colors, sizeof (GdkRGBA) * 4);
-
-  return TRUE;
-}
-
-static gboolean
 parse_shadows (GtkCssParser *parser,
+               Context      *context,
                gpointer      out_shadows)
 {
   GArray *shadows = out_shadows;
 
   do
     {
-      GskShadow shadow = { GDK_RGBA("000000"), 0, 0, 0 };
+      GskShadow2 shadow;
+      GdkColor color = GDK_COLOR_SRGB (0, 0, 0, 1);
       double dx = 0, dy = 0, radius = 0;
 
-      if (!gdk_rgba_parser_parse (parser, &shadow.color))
+      if (!parse_color (parser, context, &color))
         gtk_css_parser_error_value (parser, "Expected shadow color");
 
       if (!gtk_css_parser_consume_number (parser, &dx))
@@ -583,11 +950,13 @@ parse_shadows (GtkCssParser *parser,
             gtk_css_parser_error_value (parser, "Expected shadow blur radius");
         }
 
-      shadow.dx = dx;
-      shadow.dy = dy;
+      gdk_color_init_copy (&shadow.color, &color);
+      graphene_point_init (&shadow.offset, dx, dy);
       shadow.radius = radius;
 
       g_array_append_val (shadows, shadow);
+
+      gdk_color_finish (&color);
     }
   while (gtk_css_parser_try_token (parser, GTK_CSS_TOKEN_COMMA));
 
@@ -597,7 +966,44 @@ parse_shadows (GtkCssParser *parser,
 static void
 clear_shadows (gpointer inout_shadows)
 {
-  g_array_set_size (*(GArray **) inout_shadows, 0);
+  GArray *shadows = inout_shadows;
+
+  for (gsize i = 0; i < shadows->len; i++)
+    {
+      GskShadow2 *shadow = &g_array_index (shadows, GskShadow2, i);
+      gdk_color_finish (&shadow->color);
+    }
+
+  g_array_set_size (shadows, 0);
+}
+
+static const struct
+{
+  GskScalingFilter filter;
+  const char *name;
+} scaling_filters[] = {
+  { GSK_SCALING_FILTER_LINEAR, "linear" },
+  { GSK_SCALING_FILTER_NEAREST, "nearest" },
+  { GSK_SCALING_FILTER_TRILINEAR, "trilinear" },
+};
+
+static gboolean
+parse_scaling_filter (GtkCssParser *parser,
+                      Context      *context,
+                      gpointer      out_filter)
+{
+  for (unsigned int i = 0; i < G_N_ELEMENTS (scaling_filters); i++)
+    {
+      if (gtk_css_parser_try_ident (parser, scaling_filters[i].name))
+        {
+          *(GskScalingFilter *) out_filter = scaling_filters[i].filter;
+          return TRUE;
+        }
+    }
+
+  gtk_css_parser_error_syntax (parser, "Not a valid scaling filter.");
+
+  return FALSE;
 }
 
 static const struct
@@ -623,8 +1029,21 @@ static const struct
   { GSK_BLEND_MODE_LUMINOSITY, "luminosity" }
 };
 
+static const char *
+get_blend_mode_name (GskBlendMode mode)
+{
+  for (unsigned int i = 0; i < G_N_ELEMENTS (blend_modes); i++)
+    {
+      if (blend_modes[i].mode == mode)
+        return blend_modes[i].name;
+    }
+
+  return NULL;
+}
+
 static gboolean
 parse_blend_mode (GtkCssParser *parser,
+                  Context      *context,
                   gpointer      out_mode)
 {
   guint i;
@@ -638,24 +1057,86 @@ parse_blend_mode (GtkCssParser *parser,
         }
     }
 
+  gtk_css_parser_error_syntax (parser, "Not a valid blend mode.");
+
+  return FALSE;
+}
+
+static const struct
+{
+  GskMaskMode mode;
+  const char *name;
+} mask_modes[] = {
+  { GSK_MASK_MODE_ALPHA, "alpha" },
+  { GSK_MASK_MODE_INVERTED_ALPHA, "inverted-alpha" },
+  { GSK_MASK_MODE_LUMINANCE, "luminance" },
+  { GSK_MASK_MODE_INVERTED_LUMINANCE, "inverted-luminance" },
+};
+
+static const char *
+get_mask_mode_name (GskMaskMode mode)
+{
+  for (unsigned int i = 0; i < G_N_ELEMENTS (mask_modes); i++)
+    {
+      if (mask_modes[i].mode == mode)
+        return mask_modes[i].name;
+    }
+
+  return NULL;
+}
+
+static gboolean
+parse_mask_mode (GtkCssParser *parser,
+                 Context      *context,
+                 gpointer      out_mode)
+{
+  guint i;
+
+  for (i = 0; i < G_N_ELEMENTS (mask_modes); i++)
+    {
+      if (gtk_css_parser_try_ident (parser, mask_modes[i].name))
+        {
+          *(GskMaskMode *) out_mode = mask_modes[i].mode;
+          return TRUE;
+        }
+    }
+
+  gtk_css_parser_error_syntax (parser, "Not a valid mask mode.");
+
   return FALSE;
 }
 
 static PangoFont *
-font_from_string (const char *string)
+font_from_string (PangoFontMap *fontmap,
+                  const char   *string,
+                  gboolean      allow_fallback)
 {
   PangoFontDescription *desc;
-  PangoFontMap *font_map;
-  PangoContext *context;
+  PangoContext *ctx;
   PangoFont *font;
 
   desc = pango_font_description_from_string (string);
-  font_map = pango_cairo_font_map_get_default ();
-  context = pango_font_map_create_context (font_map);
-  font = pango_font_map_load_font (font_map, context, desc);
+  ctx = pango_font_map_create_context (fontmap);
+  font = pango_font_map_load_font (fontmap, ctx, desc);
+  g_object_unref (ctx);
+
+  if (font && !allow_fallback)
+    {
+      PangoFontDescription *desc2;
+      const char *family, *family2;
+
+      desc2 = pango_font_describe (font);
+
+      family = pango_font_description_get_family (desc);
+      family2 = pango_font_description_get_family (desc2);
+
+      if (g_strcmp0 (family, family2) != 0)
+        g_clear_object (&font);
+
+      pango_font_description_free (desc2);
+    }
 
   pango_font_description_free (desc);
-  g_object_unref (context);
 
   return font;
 }
@@ -683,70 +1164,201 @@ create_ascii_glyphs (PangoFont *font)
   PangoGlyphString *result, *glyph_string;
   guint i;
 
-  coverage = pango_font_get_coverage (font, language);
-  for (i = MIN_ASCII_GLYPH; i < MAX_ASCII_GLYPH; i++)
-    {
-      if (!pango_coverage_get (coverage, i))
-        break;
-    }
-  pango_coverage_unref (coverage);
-  if (i < MAX_ASCII_GLYPH)
-    return NULL;
-
   result = pango_glyph_string_new ();
+
+  coverage = pango_font_get_coverage (font, language);
+
   pango_glyph_string_set_size (result, N_ASCII_GLYPHS);
   glyph_string = pango_glyph_string_new ();
   for (i = MIN_ASCII_GLYPH; i < MAX_ASCII_GLYPH; i++)
     {
       const char text[2] = { i, 0 };
-      PangoShapeFlags flags = 0;
 
-      if (cairo_version () < CAIRO_VERSION_ENCODE (1, 17, 4))
-        flags = PANGO_SHAPE_ROUND_POSITIONS;
+      if (!pango_coverage_get (coverage, i))
+        {
+          result->glyphs[i - MIN_ASCII_GLYPH].glyph = PANGO_GLYPH_INVALID_INPUT;
+          continue;
+        }
 
       pango_shape_with_flags (text, 1,
                               text, 1,
                               &not_a_hack,
                               glyph_string,
-                              flags);
+                              PANGO_SHAPE_NONE);
 
       if (glyph_string->num_glyphs != 1)
-        {
-          pango_glyph_string_free (glyph_string);
-          pango_glyph_string_free (result);
-          return NULL;
-        }
-      result->glyphs[i - MIN_ASCII_GLYPH] = glyph_string->glyphs[0];
+        result->glyphs[i - MIN_ASCII_GLYPH].glyph = PANGO_GLYPH_INVALID_INPUT;
+      else
+        result->glyphs[i - MIN_ASCII_GLYPH] = glyph_string->glyphs[0];
     }
+
+  g_object_unref (coverage);
 
   pango_glyph_string_free (glyph_string);
 
   return result;
 }
 
-static gboolean
-parse_font (GtkCssParser *parser,
-            gpointer      out_font)
+static void
+delete_file (gpointer data)
 {
-  PangoFont *font;
-  char *s;
+  char *path = data;
 
-  s = gtk_css_parser_consume_string (parser);
-  if (s == NULL)
+  g_remove (path);
+  g_free (path);
+}
+
+static void
+ensure_fontmap (Context *context)
+{
+  GPtrArray *files;
+
+  if (context->fontmap)
+    return;
+
+  context->fontmap = pango_cairo_font_map_new ();
+
+#ifdef HAVE_PANGOFT
+  {
+    FcConfig *config;
+
+    config = FcConfigCreate ();
+    pango_fc_font_map_set_config (PANGO_FC_FONT_MAP (context->fontmap), config);
+    FcConfigDestroy (config);
+  }
+#endif
+
+  files = g_ptr_array_new_with_free_func (delete_file);
+
+  g_object_set_data_full (G_OBJECT (context->fontmap), "font-files",
+                          files, (GDestroyNotify) g_ptr_array_unref);
+}
+
+static gboolean
+add_font_from_file (Context     *context,
+                    const char  *path,
+                    GError     **error)
+{
+  ensure_fontmap (context);
+
+  if (pango_font_map_add_font_file (context->fontmap, path, error))
+    {
+      GPtrArray *files;
+
+      files = (GPtrArray *) g_object_get_data (G_OBJECT (context->fontmap), "font-files");
+      g_ptr_array_add (files, g_strdup (path));
+      return TRUE;
+    }
+  else
+    {
+      g_remove (path);
+      return FALSE;
+    }
+}
+
+static gboolean
+add_font_from_bytes (Context  *context,
+                     GBytes   *bytes,
+                     GError  **error)
+{
+  GFile *file;
+  GIOStream *iostream;
+  GOutputStream *ostream;
+  gboolean result;
+
+  file = g_file_new_tmp ("gtk4-font-XXXXXX.ttf", (GFileIOStream **) &iostream, error);
+  if (!file)
     return FALSE;
 
-  font = font_from_string (s);
-  if (font == NULL)
+  ostream = g_io_stream_get_output_stream (iostream);
+  if (g_output_stream_write_bytes (ostream, bytes, NULL, error) == -1)
     {
-      gtk_css_parser_error_syntax (parser, "This font does not exist.");
+      g_object_unref (file);
+      g_object_unref (iostream);
+
       return FALSE;
     }
 
-  *((PangoFont**)out_font) = font;
+  g_io_stream_close (iostream, NULL, NULL);
+  g_object_unref (iostream);
 
-  g_free (s);
+  result = add_font_from_file (context, g_file_peek_path (file), error);
 
-  return TRUE;
+  g_object_unref (file);
+
+  return result;
+}
+
+static gboolean
+parse_font (GtkCssParser *parser,
+            Context      *context,
+            gpointer      out_font)
+{
+  PangoFont *font = NULL;
+  char *font_name;
+
+  font_name = gtk_css_parser_consume_string (parser);
+  if (font_name == NULL)
+    return FALSE;
+
+  if (gtk_css_parser_has_url (parser))
+    {
+      GBytes *bytes;
+      GError *error = NULL;
+      GtkCssLocation start_location;
+
+      start_location = *gtk_css_parser_get_start_location (parser);
+      bytes = consume_bytes (parser);
+      if (bytes != NULL)
+        {
+          if (add_font_from_bytes (context, bytes, &error))
+            {
+              font = font_from_string (context->fontmap, font_name, FALSE);
+              if (!font)
+                {
+                  gtk_css_parser_error (parser,
+                                        GTK_CSS_PARSER_ERROR_UNKNOWN_VALUE,
+                                        &start_location,
+                                        gtk_css_parser_get_end_location (parser),
+                                        "The given url does not define a font named \"%s\"",
+                                        font_name);
+                }
+            }
+          else
+            {
+              gtk_css_parser_emit_error (parser,
+                                         &start_location,
+                                         gtk_css_parser_get_end_location (parser),
+                                         error);
+              g_clear_error (&error);
+            }
+
+          g_bytes_unref (bytes);
+        }
+    }
+  else
+    {
+      if (context->fontmap)
+        font = font_from_string (context->fontmap, font_name, FALSE);
+
+      if (!font)
+        font = font_from_string (pango_cairo_font_map_get_default (), font_name, TRUE);
+
+      if (!font)
+        gtk_css_parser_error_value (parser, "The font \"%s\" does not exist", font_name);
+    }
+
+  g_free (font_name);
+
+  if (font)
+    {
+      *((PangoFont**)out_font) = font;
+      return TRUE;
+    }
+  else
+    {
+      return FALSE;
+    }
 }
 
 static void
@@ -755,8 +1367,11 @@ clear_font (gpointer inout_font)
   g_clear_object ((PangoFont **) inout_font);
 }
 
+#define GLYPH_NEEDS_WIDTH (1 << 15)
+
 static gboolean
 parse_glyphs (GtkCssParser *parser,
+              Context      *context,
               gpointer      out_glyphs)
 {
   PangoGlyphString *glyph_string;
@@ -780,6 +1395,7 @@ parse_glyphs (GtkCssParser *parser,
                   gtk_css_parser_error_value (parser, "Unsupported character %d in string", i);
                 }
               gi.glyph = PANGO_GLYPH_INVALID_INPUT - MAX_ASCII_GLYPH + s[i];
+              *(unsigned int *) &gi.attr |= GLYPH_NEEDS_WIDTH;
               pango_glyph_string_set_size (glyph_string, glyph_string->num_glyphs + 1);
               glyph_string->glyphs[glyph_string->num_glyphs - 1] = gi;
             }
@@ -788,14 +1404,22 @@ parse_glyphs (GtkCssParser *parser,
         }
       else
         {
-          if (!gtk_css_parser_consume_integer (parser, &i) ||
-              !gtk_css_parser_consume_number (parser, &d))
+          if (!gtk_css_parser_consume_integer (parser, &i))
             {
               pango_glyph_string_free (glyph_string);
               return FALSE;
             }
           gi.glyph = i;
-          gi.geometry.width = (int) (d * PANGO_SCALE);
+
+          if (gtk_css_parser_has_number (parser))
+            {
+              gtk_css_parser_consume_number (parser, &d);
+              gi.geometry.width = (int) (d * PANGO_SCALE);
+            }
+          else
+            {
+              *(unsigned int *) &gi.attr |= GLYPH_NEEDS_WIDTH;
+            }
 
           if (gtk_css_parser_has_number (parser))
             {
@@ -837,7 +1461,7 @@ clear_glyphs (gpointer inout_glyphs)
 }
 
 static gboolean
-parse_node (GtkCssParser *parser, gpointer out_node);
+parse_node (GtkCssParser *parser, Context *context, gpointer out_node);
 
 static void
 clear_node (gpointer inout_node)
@@ -846,7 +1470,8 @@ clear_node (gpointer inout_node)
 }
 
 static GskRenderNode *
-parse_container_node (GtkCssParser *parser)
+parse_container_node (GtkCssParser *parser,
+                      Context      *context)
 {
   GPtrArray *nodes;
   const GtkCssToken *token;
@@ -864,7 +1489,7 @@ parse_container_node (GtkCssParser *parser)
        */
       gtk_css_parser_start_semicolon_block (parser, GTK_CSS_TOKEN_OPEN_CURLY);
 
-      if (parse_node (parser, &node))
+      if (parse_node (parser, context, &node))
         g_ptr_array_add (nodes, node);
 
       gtk_css_parser_end_block (parser);
@@ -875,71 +1500,6 @@ parse_container_node (GtkCssParser *parser)
   g_ptr_array_unref (nodes);
 
   return node;
-}
-
-static guint
-parse_declarations (GtkCssParser      *parser,
-                    const Declaration *declarations,
-                    guint              n_declarations)
-{
-  guint parsed = 0;
-  guint i;
-
-  g_assert (n_declarations < 8 * sizeof (guint));
-
-  while (!gtk_css_parser_has_token (parser, GTK_CSS_TOKEN_EOF))
-    {
-      gtk_css_parser_start_semicolon_block (parser, GTK_CSS_TOKEN_OPEN_CURLY);
-
-      for (i = 0; i < n_declarations; i++)
-        {
-          if (gtk_css_parser_try_ident (parser, declarations[i].name))
-            {
-              if (!gtk_css_parser_try_token (parser, GTK_CSS_TOKEN_COLON))
-                {
-                  gtk_css_parser_error_syntax (parser, "Expected ':' after variable declaration");
-                }
-              else
-                {
-                  if (parsed & (1 << i))
-                    {
-                      gtk_css_parser_warn_syntax (parser, "Variable \"%s\" defined multiple times", declarations[i].name);
-                      /* Unset, just to be sure */
-                      parsed &= ~(1 << i);
-                      if (declarations[i].clear_func)
-                        declarations[i].clear_func (declarations[i].result);
-                    }
-                  if (!declarations[i].parse_func (parser, declarations[i].result))
-                    {
-                      /* nothing to do */
-                    }
-                  else if (!gtk_css_parser_has_token (parser, GTK_CSS_TOKEN_EOF))
-                    {
-                      gtk_css_parser_error_syntax (parser, "Expected ';' at end of statement");
-                      if (declarations[i].clear_func)
-                        declarations[i].clear_func (declarations[i].result);
-                    }
-                  else
-                    {
-                      parsed |= (1 << i);
-                    }
-                }
-              break;
-            }
-        }
-      if (i == n_declarations)
-        {
-          if (gtk_css_parser_has_token (parser, GTK_CSS_TOKEN_IDENT))
-            gtk_css_parser_error_syntax (parser, "No variable named \"%s\"",
-                                         gtk_css_parser_get_token (parser)->string.string);
-          else
-            gtk_css_parser_error_syntax (parser, "Expected a variable name");
-        }
-
-      gtk_css_parser_end_block (parser);
-    }
-
-  return parsed;
 }
 
 static GdkTexture *
@@ -967,77 +1527,259 @@ create_default_texture (void)
 }
 
 static GskRenderNode *
-create_default_render_node (void)
+create_default_render_node_with_bounds (const graphene_rect_t *rect)
 {
-  return gsk_color_node_new (&GDK_RGBA("FF00CC"), &GRAPHENE_RECT_INIT (0, 0, 50, 50));
+  return gsk_color_node_new (&GDK_RGBA("FF00CC"), rect);
 }
 
 static GskRenderNode *
-parse_color_node (GtkCssParser *parser)
+create_default_render_node (void)
+{
+  return create_default_render_node_with_bounds (&GRAPHENE_RECT_INIT (0, 0, 50, 50));
+}
+
+static GskPath *
+create_default_path (void)
+{
+  GskPathBuilder *builder;
+  guint i;
+
+  builder = gsk_path_builder_new ();
+
+  gsk_path_builder_move_to (builder, 25, 0);
+  for (i = 1; i < 5; i++)
+    {
+      gsk_path_builder_line_to (builder,
+                                sin (i * G_PI * 0.8) * 25 + 25,
+                                -cos (i * G_PI * 0.8) * 25 + 25);
+    }
+  gsk_path_builder_close (builder);
+
+  return gsk_path_builder_free_to_path (builder);
+}
+
+static gboolean
+parse_cicp_range (GtkCssParser *parser,
+                  Context      *context,
+                  gpointer      out)
+{
+  if (!parse_enum (parser, GDK_TYPE_CICP_RANGE, out))
+    return FALSE;
+
+  return TRUE;
+}
+
+static gboolean
+parse_color_state_rule (GtkCssParser *parser,
+                        Context      *context)
+{
+  char *name = NULL;
+  GdkColorState *cs = NULL;
+  GdkCicp cicp = { 2, 2, 2, GDK_CICP_RANGE_FULL };
+  const Declaration declarations[] = {
+    { "primaries", parse_unsigned, NULL, &cicp.color_primaries },
+    { "transfer", parse_unsigned, NULL, &cicp.transfer_function },
+    { "matrix", parse_unsigned, NULL, &cicp.matrix_coefficients },
+    { "range", parse_cicp_range, NULL, &cicp.range },
+  };
+  const char *default_names[] = { "srgb", "srgb-linear", "rec2100-pq", "rec2100-linear", NULL};
+  GError *error = NULL;
+  GtkCssLocation start;
+  GtkCssLocation end;
+
+  /* We only return FALSE when we see the wrong @ keyword, since the caller
+   * throws an error in this case.
+   */
+  if (!gtk_css_parser_try_at_keyword (parser, "cicp"))
+    return FALSE;
+
+  name = gtk_css_parser_consume_string (parser);
+  if (name == NULL)
+    return TRUE;
+
+  if (g_strv_contains (default_names, name) ||
+      (context->named_color_states &&
+       g_hash_table_contains (context->named_color_states, name)))
+    {
+      gtk_css_parser_error_value (parser, "A color state named \"%s\" already exists", name);
+      g_free (name);
+      return TRUE;
+    }
+
+  start = *gtk_css_parser_get_block_location (parser);
+  end = *gtk_css_parser_get_end_location (parser);
+
+  gtk_css_parser_end_block_prelude (parser);
+
+  parse_declarations (parser, context, declarations, G_N_ELEMENTS (declarations));
+
+  cs = gdk_color_state_new_for_cicp (&cicp, &error);
+
+  if (!cs)
+    {
+      gtk_css_parser_error (parser,
+                            GTK_CSS_PARSER_ERROR_UNKNOWN_VALUE,
+                            &start, &end,
+                            "Not a valid cicp tuple: %s", error->message);
+      g_error_free (error);
+      return TRUE;
+    }
+
+  if (context->named_color_states == NULL)
+    context->named_color_states = g_hash_table_new_full (g_str_hash, g_str_equal,
+                                                         g_free, (GDestroyNotify) gdk_color_state_unref);
+  g_hash_table_insert (context->named_color_states, name, cs);
+
+  return TRUE;
+}
+
+static gboolean
+parse_hue_interpolation (GtkCssParser *parser,
+                         Context      *context,
+                         gpointer      out_value)
+{
+  GskHueInterpolation interpolation;
+
+  if (gtk_css_parser_try_ident (parser, "shorter"))
+    interpolation = GSK_HUE_INTERPOLATION_SHORTER;
+  else if (gtk_css_parser_try_ident (parser, "longer"))
+    interpolation = GSK_HUE_INTERPOLATION_LONGER;
+  else if (gtk_css_parser_try_ident (parser, "increasing"))
+    interpolation = GSK_HUE_INTERPOLATION_INCREASING;
+  else if (gtk_css_parser_try_ident (parser, "decreasing"))
+    interpolation = GSK_HUE_INTERPOLATION_DECREASING;
+  else
+    {
+      gtk_css_parser_error_value (parser, "Unknown value for hue interpolation");
+      return FALSE;
+    }
+
+  *((GskHueInterpolation *)out_value) = interpolation;
+  return TRUE;
+}
+
+static gboolean
+parse_colors4 (GtkCssParser *parser,
+               Context      *context,
+               gpointer      out_colors)
+{
+  GdkColor colors[4];
+  int i;
+
+  for (i = 0; i < 4 && !gtk_css_parser_has_token (parser, GTK_CSS_TOKEN_EOF); i ++)
+    {
+      if (!parse_color (parser, context, &colors[i]))
+        return FALSE;
+    }
+  if (i == 0)
+    {
+      gtk_css_parser_error_syntax (parser, "Expected a color");
+      return FALSE;
+    }
+  for (; i < 4; i++)
+    {
+      colors[i] = colors[(i - 1) >> 1];
+    }
+
+  memcpy (out_colors, colors, sizeof (GdkColor) * 4);
+
+  return TRUE;
+}
+
+static GskRenderNode *
+parse_color_node (GtkCssParser *parser,
+                  Context      *context)
 {
   graphene_rect_t bounds = GRAPHENE_RECT_INIT (0, 0, 50, 50);
-  GdkRGBA color = GDK_RGBA("FF00CC");
+  GdkColor color = GDK_COLOR_SRGB (1, 0, 0.8, 1);
   const Declaration declarations[] = {
     { "bounds", parse_rect, NULL, &bounds },
     { "color", parse_color, NULL, &color },
   };
+  GskRenderNode *node;
 
-  parse_declarations (parser, declarations, G_N_ELEMENTS (declarations));
+  parse_declarations (parser, context, declarations, G_N_ELEMENTS (declarations));
 
-  return gsk_color_node_new (&color, &bounds);
+  node = gsk_color_node_new2 (&color, &bounds);
+
+  gdk_color_finish (&color);
+
+  return node;
 }
 
 static GskRenderNode *
 parse_linear_gradient_node_internal (GtkCssParser *parser,
+                                     Context      *context,
                                      gboolean      repeating)
 {
   graphene_rect_t bounds = GRAPHENE_RECT_INIT (0, 0, 50, 50);
   graphene_point_t start = GRAPHENE_POINT_INIT (0, 0);
   graphene_point_t end = GRAPHENE_POINT_INIT (0, 50);
   GArray *stops = NULL;
+  GdkColorState *interpolation = NULL;
+  GskHueInterpolation hue_interpolation = GSK_HUE_INTERPOLATION_SHORTER;
   const Declaration declarations[] = {
     { "bounds", parse_rect, NULL, &bounds },
     { "start", parse_point, NULL, &start },
     { "end", parse_point, NULL, &end },
     { "stops", parse_stops, clear_stops, &stops },
+    { "interpolation", parse_color_state, &clear_color_state, &interpolation },
+    { "hue-interpolation", parse_hue_interpolation, NULL, &hue_interpolation },
   };
   GskRenderNode *result;
 
-  parse_declarations (parser, declarations, G_N_ELEMENTS (declarations));
+  parse_declarations (parser, context, declarations, G_N_ELEMENTS (declarations));
   if (stops == NULL)
     {
-      GskColorStop from = { 0.0, GDK_RGBA("AAFF00") };
-      GskColorStop to = { 1.0, GDK_RGBA("FF00CC") };
+      GskColorStop2 from = { 0.0, GDK_COLOR_SRGB (0.667, 1, 0, 1) };
+      GskColorStop2 to = { 1.0, GDK_COLOR_SRGB (1, 0, 0.8, 1) };
 
-      stops = g_array_new (FALSE, FALSE, sizeof (GskColorStop));
+      stops = g_array_new (FALSE, FALSE, sizeof (GskColorStop2));
       g_array_append_val (stops, from);
       g_array_append_val (stops, to);
     }
 
-  if (repeating)
-    result = gsk_repeating_linear_gradient_node_new (&bounds, &start, &end, (GskColorStop *) stops->data, stops->len);
-  else
-    result = gsk_linear_gradient_node_new (&bounds, &start, &end, (GskColorStop *) stops->data, stops->len);
+  if (interpolation == NULL)
+    interpolation = GDK_COLOR_STATE_SRGB;
 
-  g_array_free (stops, TRUE);
+  if (repeating)
+    result = gsk_repeating_linear_gradient_node_new2 (&bounds,
+                                                      &start, &end,
+                                                      interpolation,
+                                                      hue_interpolation,
+                                                      (GskColorStop2 *) stops->data,
+                                                      stops->len);
+  else
+    result = gsk_linear_gradient_node_new2 (&bounds,
+                                            &start, &end,
+                                            interpolation,
+                                            hue_interpolation,
+                                            (GskColorStop2 *) stops->data,
+                                            stops->len);
+
+  clear_stops (&stops);
+  clear_color_state (&interpolation);
 
   return result;
 }
 
 static GskRenderNode *
-parse_linear_gradient_node (GtkCssParser *parser)
+parse_linear_gradient_node (GtkCssParser *parser,
+                            Context      *context)
 {
-  return parse_linear_gradient_node_internal (parser, FALSE);
+  return parse_linear_gradient_node_internal (parser, context, FALSE);
 }
 
 static GskRenderNode *
-parse_repeating_linear_gradient_node (GtkCssParser *parser)
+parse_repeating_linear_gradient_node (GtkCssParser *parser,
+                                      Context      *context)
 {
-  return parse_linear_gradient_node_internal (parser, TRUE);
+  return parse_linear_gradient_node_internal (parser, context, TRUE);
 }
 
 static GskRenderNode *
 parse_radial_gradient_node_internal (GtkCssParser *parser,
+                                     Context      *context,
                                      gboolean      repeating)
 {
   graphene_rect_t bounds = GRAPHENE_RECT_INIT (0, 0, 50, 50);
@@ -1047,91 +1789,134 @@ parse_radial_gradient_node_internal (GtkCssParser *parser,
   double start = 0;
   double end = 1.0;
   GArray *stops = NULL;
+  GdkColorState *interpolation = NULL;
+  GskHueInterpolation hue_interpolation = GSK_HUE_INTERPOLATION_SHORTER;
   const Declaration declarations[] = {
     { "bounds", parse_rect, NULL, &bounds },
     { "center", parse_point, NULL, &center },
-    { "hradius", parse_double, NULL, &hradius },
-    { "vradius", parse_double, NULL, &vradius },
-    { "start", parse_double, NULL, &start },
-    { "end", parse_double, NULL, &end },
+    { "hradius", parse_strictly_positive_double, NULL, &hradius },
+    { "vradius", parse_strictly_positive_double, NULL, &vradius },
+    { "start", parse_positive_double, NULL, &start },
+    { "end", parse_positive_double, NULL, &end },
     { "stops", parse_stops, clear_stops, &stops },
+    { "interpolation", parse_color_state, &clear_color_state, &interpolation },
+    { "hue-interpolation", parse_hue_interpolation, NULL, &hue_interpolation },
   };
   GskRenderNode *result;
 
-  parse_declarations (parser, declarations, G_N_ELEMENTS (declarations));
+  parse_declarations (parser, context, declarations, G_N_ELEMENTS (declarations));
   if (stops == NULL)
     {
-      GskColorStop from = { 0.0, GDK_RGBA("AAFF00") };
-      GskColorStop to = { 1.0, GDK_RGBA("FF00CC") };
+      GskColorStop2 from = { 0.0, GDK_COLOR_SRGB (0.667, 1, 0, 1) };
+      GskColorStop2 to = { 1.0, GDK_COLOR_SRGB (1, 0, 0.8, 1) };
 
-      stops = g_array_new (FALSE, FALSE, sizeof (GskColorStop));
+      stops = g_array_new (FALSE, FALSE, sizeof (GskColorStop2));
       g_array_append_val (stops, from);
       g_array_append_val (stops, to);
     }
 
-  if (repeating)
-    result = gsk_repeating_radial_gradient_node_new (&bounds, &center, hradius, vradius, start, end,
-                                                     (GskColorStop *) stops->data, stops->len);
-  else
-    result = gsk_radial_gradient_node_new (&bounds, &center, hradius, vradius, start, end,
-                                           (GskColorStop *) stops->data, stops->len);
+  if (interpolation == NULL)
+    interpolation = GDK_COLOR_STATE_SRGB;
 
-  g_array_free (stops, TRUE);
+  if (end <= start)
+    {
+      gtk_css_parser_error (parser,
+                            GTK_CSS_PARSER_ERROR_UNKNOWN_VALUE,
+                            gtk_css_parser_get_block_location (parser),
+                            gtk_css_parser_get_end_location (parser),
+                            "\"start\" must be larger than \"end\"");
+      result = NULL;
+    }
+  else if (repeating)
+    result = gsk_repeating_radial_gradient_node_new2 (&bounds, &center,
+                                                      hradius, vradius,
+                                                      start, end,
+                                                      interpolation,
+                                                      hue_interpolation,
+                                                      (GskColorStop2 *) stops->data,
+                                                      stops->len);
+  else
+    result = gsk_radial_gradient_node_new2 (&bounds, &center,
+                                            hradius, vradius,
+                                            start, end,
+                                            interpolation,
+                                            hue_interpolation,
+                                            (GskColorStop2 *) stops->data,
+                                            stops->len);
+
+  clear_stops (&stops);
+  clear_color_state (&interpolation);
 
   return result;
 }
 
 static GskRenderNode *
-parse_radial_gradient_node (GtkCssParser *parser)
+parse_radial_gradient_node (GtkCssParser *parser,
+                            Context      *context)
 {
-  return parse_radial_gradient_node_internal (parser, FALSE);
+  return parse_radial_gradient_node_internal (parser, context, FALSE);
 }
 
 static GskRenderNode *
-parse_repeating_radial_gradient_node (GtkCssParser *parser)
+parse_repeating_radial_gradient_node (GtkCssParser *parser,
+                                      Context      *context)
 {
-  return parse_radial_gradient_node_internal (parser, TRUE);
+  return parse_radial_gradient_node_internal (parser, context, TRUE);
 }
 
 static GskRenderNode *
-parse_conic_gradient_node (GtkCssParser *parser)
+parse_conic_gradient_node (GtkCssParser *parser,
+                           Context      *context)
 {
   graphene_rect_t bounds = GRAPHENE_RECT_INIT (0, 0, 50, 50);
   graphene_point_t center = GRAPHENE_POINT_INIT (25, 25);
   double rotation = 0.0;
   GArray *stops = NULL;
+  GdkColorState *interpolation = NULL;
+  GskHueInterpolation hue_interpolation = GSK_HUE_INTERPOLATION_SHORTER;
   const Declaration declarations[] = {
     { "bounds", parse_rect, NULL, &bounds },
     { "center", parse_point, NULL, &center },
     { "rotation", parse_double, NULL, &rotation },
     { "stops", parse_stops, clear_stops, &stops },
+    { "interpolation", parse_color_state, &clear_color_state, &interpolation },
+    { "hue-interpolation", parse_hue_interpolation, NULL, &hue_interpolation },
   };
   GskRenderNode *result;
 
-  parse_declarations (parser, declarations, G_N_ELEMENTS (declarations));
+  parse_declarations (parser, context, declarations, G_N_ELEMENTS (declarations));
   if (stops == NULL)
     {
-      GskColorStop from = { 0.0, GDK_RGBA("AAFF00") };
-      GskColorStop to = { 1.0, GDK_RGBA("FF00CC") };
+      GskColorStop2 from = { 0.0, GDK_COLOR_SRGB (0.667, 1, 0, 1) };
+      GskColorStop2 to = { 1.0, GDK_COLOR_SRGB (1, 0, 0.8, 1) };
 
-      stops = g_array_new (FALSE, FALSE, sizeof (GskColorStop));
+      stops = g_array_new (FALSE, FALSE, sizeof (GskColorStop2));
       g_array_append_val (stops, from);
       g_array_append_val (stops, to);
     }
 
-  result = gsk_conic_gradient_node_new (&bounds, &center, rotation,
-                                        (GskColorStop *) stops->data, stops->len);
+  if (interpolation == NULL)
+    interpolation = GDK_COLOR_STATE_SRGB;
 
-  g_array_free (stops, TRUE);
+  result = gsk_conic_gradient_node_new2 (&bounds,
+                                         &center, rotation,
+                                         interpolation,
+                                         hue_interpolation,
+                                         (GskColorStop2 *) stops->data,
+                                         stops->len);
+
+  clear_stops (&stops);
+  clear_color_state (&interpolation);
 
   return result;
 }
 
 static GskRenderNode *
-parse_inset_shadow_node (GtkCssParser *parser)
+parse_inset_shadow_node (GtkCssParser *parser,
+                         Context      *context)
 {
   GskRoundedRect outline = GSK_ROUNDED_RECT_INIT (0, 0, 50, 50);
-  GdkRGBA color = GDK_RGBA("000000");
+  GdkColor color = GDK_COLOR_SRGB (0, 0, 0, 1);
   double dx = 1, dy = 1, blur = 0, spread = 0;
   const Declaration declarations[] = {
     { "outline", parse_rounded_rect, NULL, &outline },
@@ -1139,14 +1924,20 @@ parse_inset_shadow_node (GtkCssParser *parser)
     { "dx", parse_double, NULL, &dx },
     { "dy", parse_double, NULL, &dy },
     { "spread", parse_double, NULL, &spread },
-    { "blur", parse_double, NULL, &blur }
+    { "blur", parse_positive_double, NULL, &blur }
   };
+  GskRenderNode *node;
 
-  parse_declarations (parser, declarations, G_N_ELEMENTS (declarations));
+  parse_declarations (parser, context, declarations, G_N_ELEMENTS (declarations));
 
-  return gsk_inset_shadow_node_new (&outline, &color, dx, dy, spread, blur);
+  node = gsk_inset_shadow_node_new2 (&outline, &color, &GRAPHENE_POINT_INIT (dx, dy), spread, blur);
+
+  gdk_color_finish (&color);
+
+  return node;
 }
 
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
 typedef union {
     gint32 i;
     double v[4];
@@ -1167,6 +1958,7 @@ clear_shader_info (gpointer data)
 
 static gboolean
 parse_shader (GtkCssParser *parser,
+              Context      *context,
               gpointer      out_shader_info)
 {
   ShaderInfo *shader_info = out_shader_info;
@@ -1174,8 +1966,11 @@ parse_shader (GtkCssParser *parser,
   GBytes *bytes;
   GskGLShader *shader;
 
-  if (!parse_string (parser, &sourcecode))
-    return FALSE;
+  if (!parse_string (parser, context, &sourcecode))
+    {
+      gtk_css_parser_error_value (parser, "Not a string");
+      return FALSE;
+    }
 
   bytes = g_bytes_new_take (sourcecode, strlen (sourcecode));
   shader = gsk_gl_shader_new_from_bytes (bytes);
@@ -1284,7 +2079,9 @@ parse_uniform_value (GtkCssParser *parser,
 }
 
 static gboolean
-parse_shader_args (GtkCssParser *parser, gpointer data)
+parse_shader_args (GtkCssParser *parser,
+                   Context      *context,
+                   gpointer      data)
 {
   ShaderInfo *shader_info = data;
   int n_uniforms;
@@ -1302,8 +2099,32 @@ parse_shader_args (GtkCssParser *parser, gpointer data)
   return TRUE;
 }
 
+static const char default_glsl[] =
+  "void\n"
+  "mainImage(out vec4 fragColor,\n"
+  "          in vec2 fragCoord,\n"
+  "          in vec2 resolution,\n"
+  "          in vec2 uv)\n"
+  "{\n"
+  "  fragColor = vec4(1.0, 105.0/255.0, 180.0/255.0, 1.0);\n"
+  "}";
+
+static GskGLShader *
+get_default_glshader (void)
+{
+  GBytes *bytes;
+  GskGLShader *shader;
+
+  bytes = g_bytes_new (default_glsl, strlen (default_glsl) + 1);
+  shader = gsk_gl_shader_new_from_bytes (bytes);
+  g_bytes_unref (bytes);
+
+  return shader;
+}
+
 static GskRenderNode *
-parse_glshader_node (GtkCssParser *parser)
+parse_glshader_node (GtkCssParser *parser,
+                     Context      *context)
 {
   graphene_rect_t bounds = GRAPHENE_RECT_INIT (0, 0, 50, 50);
   GskRenderNode *child[4] = { NULL, };
@@ -1321,11 +2142,12 @@ parse_glshader_node (GtkCssParser *parser)
     { "child4", parse_node, clear_node, &child[3] },
   };
   GskGLShader *shader;
+  GskShaderArgsBuilder *builder;
   GskRenderNode *node;
   GBytes *args = NULL;
   int len, i;
 
-  parse_declarations (parser, declarations, G_N_ELEMENTS (declarations));
+  parse_declarations (parser, context, declarations, G_N_ELEMENTS (declarations));
 
   for (len = 0; len < 4; len++)
     {
@@ -1333,8 +2155,17 @@ parse_glshader_node (GtkCssParser *parser)
         break;
     }
 
-  shader = shader_info.shader;
-  args = gsk_shader_args_builder_free_to_args (shader_info.args);
+  if (shader_info.shader)
+    shader = shader_info.shader;
+  else
+    shader = get_default_glshader ();
+
+  if (shader_info.args)
+    builder = shader_info.args;
+  else
+    builder = gsk_shader_args_builder_new (shader, NULL);
+
+  args = gsk_shader_args_builder_free_to_args (builder);
 
   node = gsk_gl_shader_node_new (shader, &bounds, args, child, len);
 
@@ -1349,26 +2180,62 @@ parse_glshader_node (GtkCssParser *parser)
 
   return node;
 }
+G_GNUC_END_IGNORE_DEPRECATIONS
 
 static GskRenderNode *
-parse_border_node (GtkCssParser *parser)
+parse_mask_node (GtkCssParser *parser,
+                 Context      *context)
 {
-  GskRoundedRect outline = GSK_ROUNDED_RECT_INIT (0, 0, 50, 50);
-  float widths[4] = { 1, 1, 1, 1 };
-  GdkRGBA colors[4] = { GDK_RGBA("000"), GDK_RGBA("000"), GDK_RGBA("000"), GDK_RGBA("000") };
+  GskRenderNode *source = NULL;
+  GskRenderNode *mask = NULL;
+  GskMaskMode mode = GSK_MASK_MODE_ALPHA;
   const Declaration declarations[] = {
-    { "outline", parse_rounded_rect, NULL, &outline },
-    { "widths", parse_float4, NULL, &widths },
-    { "colors", parse_colors4, NULL, &colors }
+    { "mode", parse_mask_mode, NULL, &mode },
+    { "source", parse_node, clear_node, &source },
+    { "mask", parse_node, clear_node, &mask },
   };
+  GskRenderNode *result;
 
-  parse_declarations (parser, declarations, G_N_ELEMENTS (declarations));
+  parse_declarations (parser, context, declarations, G_N_ELEMENTS(declarations));
+  if (source == NULL)
+    source = create_default_render_node ();
+  if (mask == NULL)
+    mask = gsk_color_node_new (&GDK_RGBA("AAFF00"), &GRAPHENE_RECT_INIT (0, 0, 50, 50));
 
-  return gsk_border_node_new (&outline, widths, colors);
+  result = gsk_mask_node_new (source, mask, mode);
+
+  gsk_render_node_unref (source);
+  gsk_render_node_unref (mask);
+
+  return result;
 }
 
 static GskRenderNode *
-parse_texture_node (GtkCssParser *parser)
+parse_border_node (GtkCssParser *parser,
+                   Context      *context)
+{
+  GskRoundedRect outline = GSK_ROUNDED_RECT_INIT (0, 0, 50, 50);
+  float widths[4] = { 1, 1, 1, 1 };
+  GdkColor colors[4] = {
+    GDK_COLOR_SRGB (0, 0, 0, 1),
+    GDK_COLOR_SRGB (0, 0, 0, 1),
+    GDK_COLOR_SRGB (0, 0, 0, 1),
+    GDK_COLOR_SRGB (0, 0, 0, 1),
+  };
+  const Declaration declarations[] = {
+    { "outline", parse_rounded_rect, NULL, &outline },
+    { "widths", parse_float4, NULL, &widths },
+    { "colors", parse_colors4, NULL, &colors },
+  };
+
+  parse_declarations (parser, context, declarations, G_N_ELEMENTS (declarations));
+
+  return gsk_border_node_new2 (&outline, widths, colors);
+}
+
+static GskRenderNode *
+parse_texture_node (GtkCssParser *parser,
+                    Context      *context)
 {
   graphene_rect_t bounds = GRAPHENE_RECT_INIT (0, 0, 50, 50);
   GdkTexture *texture = NULL;
@@ -1378,7 +2245,7 @@ parse_texture_node (GtkCssParser *parser)
   };
   GskRenderNode *node;
 
-  parse_declarations (parser, declarations, G_N_ELEMENTS (declarations));
+  parse_declarations (parser, context, declarations, G_N_ELEMENTS (declarations));
 
   if (texture == NULL)
     texture = create_default_texture ();
@@ -1390,7 +2257,33 @@ parse_texture_node (GtkCssParser *parser)
 }
 
 static GskRenderNode *
-parse_cairo_node (GtkCssParser *parser)
+parse_texture_scale_node (GtkCssParser *parser,
+                          Context      *context)
+{
+  graphene_rect_t bounds = GRAPHENE_RECT_INIT (0, 0, 50, 50);
+  GdkTexture *texture = NULL;
+  GskScalingFilter filter = GSK_SCALING_FILTER_LINEAR;
+  const Declaration declarations[] = {
+    { "bounds", parse_rect, NULL, &bounds },
+    { "texture", parse_texture, clear_texture, &texture },
+    { "filter", parse_scaling_filter, NULL, &filter }
+  };
+  GskRenderNode *node;
+
+  parse_declarations (parser, context, declarations, G_N_ELEMENTS (declarations));
+
+  if (texture == NULL)
+    texture = create_default_texture ();
+
+  node = gsk_texture_scale_node_new (texture, &bounds, filter);
+  g_object_unref (texture);
+
+  return node;
+}
+
+static GskRenderNode *
+parse_cairo_node (GtkCssParser *parser,
+                  Context      *context)
 {
   graphene_rect_t bounds = GRAPHENE_RECT_INIT (0, 0, 50, 50);
   GdkTexture *pixels = NULL;
@@ -1402,7 +2295,7 @@ parse_cairo_node (GtkCssParser *parser)
   };
   GskRenderNode *node;
 
-  parse_declarations (parser, declarations, G_N_ELEMENTS (declarations));
+  parse_declarations (parser, context, declarations, G_N_ELEMENTS (declarations));
 
   node = gsk_cairo_node_new (&bounds);
 
@@ -1416,7 +2309,7 @@ parse_cairo_node (GtkCssParser *parser)
   else if (pixels != NULL)
     {
       cairo_t *cr = gsk_cairo_node_get_draw_context (node);
-      surface = gdk_texture_download_surface (pixels);
+      surface = gdk_texture_download_surface (pixels, GDK_COLOR_STATE_SRGB);
       cairo_set_source_surface (cr, surface, 0, 0);
       cairo_paint (cr);
       cairo_destroy (cr);
@@ -1433,10 +2326,11 @@ parse_cairo_node (GtkCssParser *parser)
 }
 
 static GskRenderNode *
-parse_outset_shadow_node (GtkCssParser *parser)
+parse_outset_shadow_node (GtkCssParser *parser,
+                          Context      *context)
 {
   GskRoundedRect outline = GSK_ROUNDED_RECT_INIT (0, 0, 50, 50);
-  GdkRGBA color = GDK_RGBA("000000");
+  GdkColor color = GDK_COLOR_SRGB (0, 0, 0, 1);
   double dx = 1, dy = 1, blur = 0, spread = 0;
   const Declaration declarations[] = {
     { "outline", parse_rounded_rect, NULL, &outline },
@@ -1444,16 +2338,22 @@ parse_outset_shadow_node (GtkCssParser *parser)
     { "dx", parse_double, NULL, &dx },
     { "dy", parse_double, NULL, &dy },
     { "spread", parse_double, NULL, &spread },
-    { "blur", parse_double, NULL, &blur }
+    { "blur", parse_positive_double, NULL, &blur }
   };
+  GskRenderNode *node;
 
-  parse_declarations (parser, declarations, G_N_ELEMENTS (declarations));
+  parse_declarations (parser, context, declarations, G_N_ELEMENTS (declarations));
 
-  return gsk_outset_shadow_node_new (&outline, &color, dx, dy, spread, blur);
+  node = gsk_outset_shadow_node_new2 (&outline, &color, &GRAPHENE_POINT_INIT (dx, dy), spread, blur);
+
+  gdk_color_finish (&color);
+
+  return node;
 }
 
 static GskRenderNode *
-parse_transform_node (GtkCssParser *parser)
+parse_transform_node (GtkCssParser *parser,
+                      Context      *context)
 {
   GskRenderNode *child = NULL;
   GskTransform *transform = NULL;
@@ -1463,7 +2363,7 @@ parse_transform_node (GtkCssParser *parser)
   };
   GskRenderNode *result;
 
-  parse_declarations (parser, declarations, G_N_ELEMENTS (declarations));
+  parse_declarations (parser, context, declarations, G_N_ELEMENTS (declarations));
   if (child == NULL)
     child = create_default_render_node ();
 
@@ -1480,7 +2380,8 @@ parse_transform_node (GtkCssParser *parser)
 }
 
 static GskRenderNode *
-parse_opacity_node (GtkCssParser *parser)
+parse_opacity_node (GtkCssParser *parser,
+                    Context      *context)
 {
   GskRenderNode *child = NULL;
   double opacity = 0.5;
@@ -1490,7 +2391,7 @@ parse_opacity_node (GtkCssParser *parser)
   };
   GskRenderNode *result;
 
-  parse_declarations (parser, declarations, G_N_ELEMENTS (declarations));
+  parse_declarations (parser, context, declarations, G_N_ELEMENTS (declarations));
   if (child == NULL)
     child = create_default_render_node ();
 
@@ -1502,7 +2403,8 @@ parse_opacity_node (GtkCssParser *parser)
 }
 
 static GskRenderNode *
-parse_color_matrix_node (GtkCssParser *parser)
+parse_color_matrix_node (GtkCssParser *parser,
+                         Context      *context)
 {
   GskRenderNode *child = NULL;
   graphene_matrix_t matrix;
@@ -1517,7 +2419,7 @@ parse_color_matrix_node (GtkCssParser *parser)
 
   graphene_vec4_init (&offset, 0, 0, 0, 0);
 
-  parse_declarations (parser, declarations, G_N_ELEMENTS (declarations));
+  parse_declarations (parser, context, declarations, G_N_ELEMENTS (declarations));
   if (child == NULL)
     child = create_default_render_node ();
 
@@ -1532,7 +2434,8 @@ parse_color_matrix_node (GtkCssParser *parser)
 }
 
 static GskRenderNode *
-parse_cross_fade_node (GtkCssParser *parser)
+parse_cross_fade_node (GtkCssParser *parser,
+                       Context      *context)
 {
   GskRenderNode *start = NULL;
   GskRenderNode *end = NULL;
@@ -1544,7 +2447,7 @@ parse_cross_fade_node (GtkCssParser *parser)
   };
   GskRenderNode *result;
 
-  parse_declarations (parser, declarations, G_N_ELEMENTS (declarations));
+  parse_declarations (parser, context, declarations, G_N_ELEMENTS (declarations));
   if (start == NULL)
     start = gsk_color_node_new (&GDK_RGBA("AAFF00"), &GRAPHENE_RECT_INIT (0, 0, 50, 50));
   if (end == NULL)
@@ -1559,7 +2462,8 @@ parse_cross_fade_node (GtkCssParser *parser)
 }
 
 static GskRenderNode *
-parse_blend_node (GtkCssParser *parser)
+parse_blend_node (GtkCssParser *parser,
+                  Context      *context)
 {
   GskRenderNode *bottom = NULL;
   GskRenderNode *top = NULL;
@@ -1571,7 +2475,7 @@ parse_blend_node (GtkCssParser *parser)
   };
   GskRenderNode *result;
 
-  parse_declarations (parser, declarations, G_N_ELEMENTS (declarations));
+  parse_declarations (parser, context, declarations, G_N_ELEMENTS (declarations));
   if (bottom == NULL)
     bottom = gsk_color_node_new (&GDK_RGBA("AAFF00"), &GRAPHENE_RECT_INIT (0, 0, 50, 50));
   if (top == NULL)
@@ -1586,7 +2490,8 @@ parse_blend_node (GtkCssParser *parser)
 }
 
 static GskRenderNode *
-parse_repeat_node (GtkCssParser *parser)
+parse_repeat_node (GtkCssParser *parser,
+                   Context      *context)
 {
   GskRenderNode *child = NULL;
   graphene_rect_t bounds = GRAPHENE_RECT_INIT (0, 0, 0, 0);
@@ -1599,7 +2504,7 @@ parse_repeat_node (GtkCssParser *parser)
   GskRenderNode *result;
   guint parse_result;
 
-  parse_result = parse_declarations (parser, declarations, G_N_ELEMENTS (declarations));
+  parse_result = parse_declarations (parser, context, declarations, G_N_ELEMENTS (declarations));
   if (child == NULL)
     child = create_default_render_node ();
 
@@ -1624,23 +2529,42 @@ unpack_glyphs (PangoFont        *font,
 
   for (i = 0; i < glyphs->num_glyphs; i++)
     {
-      PangoGlyph glyph = glyphs->glyphs[i].glyph;
+      PangoGlyphInfo *gi = &glyphs->glyphs[i];
 
-      if (glyph < PANGO_GLYPH_INVALID_INPUT - MAX_ASCII_GLYPH ||
-          glyph >= PANGO_GLYPH_INVALID_INPUT)
+      if (((*(unsigned int *) &gi->attr) & GLYPH_NEEDS_WIDTH) == 0)
         continue;
 
-      glyph = glyph - (PANGO_GLYPH_INVALID_INPUT - MAX_ASCII_GLYPH) - MIN_ASCII_GLYPH;
+      *(unsigned int *) &gi->attr &= ~GLYPH_NEEDS_WIDTH;
 
-      if (ascii == NULL)
+     if (gi->glyph >= PANGO_GLYPH_INVALID_INPUT - MAX_ASCII_GLYPH &&
+         gi->glyph < PANGO_GLYPH_INVALID_INPUT)
         {
-          ascii = create_ascii_glyphs (font);
-          if (ascii == NULL)
-            return FALSE;
-        }
+          PangoGlyph idx = gi->glyph - (PANGO_GLYPH_INVALID_INPUT - MAX_ASCII_GLYPH) - MIN_ASCII_GLYPH;
 
-      glyphs->glyphs[i].glyph = ascii->glyphs[glyph].glyph;
-      glyphs->glyphs[i].geometry.width = ascii->glyphs[glyph].geometry.width;
+          if (ascii == NULL)
+            {
+              ascii = create_ascii_glyphs (font);
+              if (ascii == NULL)
+                return FALSE;
+            }
+
+          if (ascii->glyphs[idx].glyph == PANGO_GLYPH_INVALID_INPUT)
+            {
+              g_clear_pointer (&ascii, pango_glyph_string_free);
+              return FALSE;
+            }
+
+          gi->glyph = ascii->glyphs[idx].glyph;
+          gi->geometry.width = ascii->glyphs[idx].geometry.width;
+        }
+      else
+        {
+          PangoRectangle rect;
+
+          pango_font_get_glyph_extents (font, gi->glyph, NULL, &rect);
+
+          gi->geometry.width = rect.width;
+        }
     }
 
   g_clear_pointer (&ascii, pango_glyph_string_free);
@@ -1648,28 +2572,98 @@ unpack_glyphs (PangoFont        *font,
   return TRUE;
 }
 
+static gboolean
+parse_hint_style (GtkCssParser *parser,
+                  Context      *context,
+                  gpointer      out)
+{
+  if (!parse_enum (parser, CAIRO_GOBJECT_TYPE_HINT_STYLE, out))
+    return FALSE;
+
+  if (*(cairo_hint_style_t *) out != CAIRO_HINT_STYLE_NONE &&
+      *(cairo_hint_style_t *) out != CAIRO_HINT_STYLE_SLIGHT &&
+      *(cairo_hint_style_t *) out != CAIRO_HINT_STYLE_FULL)
+    {
+      gtk_css_parser_error_value (parser, "Unsupported value for enum \"%s\"",
+                                  g_type_name (CAIRO_GOBJECT_TYPE_HINT_STYLE));
+      return FALSE;
+    }
+
+  return TRUE;
+}
+
+static gboolean
+parse_antialias (GtkCssParser *parser,
+                 Context      *context,
+                 gpointer      out)
+{
+  if (!parse_enum (parser, CAIRO_GOBJECT_TYPE_ANTIALIAS, out))
+    return FALSE;
+
+  if (*(cairo_antialias_t *) out != CAIRO_ANTIALIAS_NONE &&
+      *(cairo_antialias_t *) out != CAIRO_ANTIALIAS_GRAY)
+    {
+      gtk_css_parser_error_value (parser, "Unsupported value for enum \"%s\"",
+                                  g_type_name (CAIRO_GOBJECT_TYPE_ANTIALIAS));
+      return FALSE;
+    }
+
+  return TRUE;
+}
+
+static gboolean
+parse_hint_metrics (GtkCssParser *parser,
+                    Context      *context,
+                    gpointer      out)
+{
+  if (!parse_enum (parser, CAIRO_GOBJECT_TYPE_HINT_METRICS, out))
+    return FALSE;
+
+  if (*(cairo_hint_metrics_t *) out != CAIRO_HINT_METRICS_OFF &&
+      *(cairo_hint_metrics_t *) out != CAIRO_HINT_METRICS_ON)
+    {
+      gtk_css_parser_error_value (parser, "Unsupported value for enum \"%s\"",
+                                  g_type_name (CAIRO_GOBJECT_TYPE_HINT_METRICS));
+      return FALSE;
+    }
+
+  return TRUE;
+}
+
 static GskRenderNode *
-parse_text_node (GtkCssParser *parser)
+parse_text_node (GtkCssParser *parser,
+                 Context      *context)
 {
   PangoFont *font = NULL;
   graphene_point_t offset = GRAPHENE_POINT_INIT (0, 0);
-  GdkRGBA color = GDK_RGBA("000000");
+  GdkColor color = GDK_COLOR_SRGB (0, 0, 0, 1);
   PangoGlyphString *glyphs = NULL;
+  cairo_hint_style_t hint_style = CAIRO_HINT_STYLE_SLIGHT;
+  cairo_antialias_t antialias = CAIRO_ANTIALIAS_GRAY;
+  cairo_hint_metrics_t hint_metrics = CAIRO_HINT_METRICS_OFF;
+  PangoFont *hinted;
   const Declaration declarations[] = {
     { "font", parse_font, clear_font, &font },
     { "offset", parse_point, NULL, &offset },
     { "color", parse_color, NULL, &color },
-    { "glyphs", parse_glyphs, clear_glyphs, &glyphs }
+    { "glyphs", parse_glyphs, clear_glyphs, &glyphs },
+    { "hint-style", parse_hint_style, NULL, &hint_style },
+    { "antialias", parse_antialias, NULL, &antialias },
+    { "hint-metrics", parse_hint_metrics, NULL, &hint_metrics },
   };
   GskRenderNode *result;
 
-  parse_declarations (parser, declarations, G_N_ELEMENTS (declarations));
+  parse_declarations (parser, context, declarations, G_N_ELEMENTS (declarations));
 
   if (font == NULL)
     {
-      font = font_from_string ("Cantarell 11");
+      font = font_from_string (pango_cairo_font_map_get_default (), "Cantarell 15px", TRUE);
       g_assert (font);
     }
+
+  hinted = gsk_reload_font (font, 1.0, hint_metrics, hint_style, antialias);
+  g_object_unref (font);
+  font = hinted;
 
   if (!glyphs)
     {
@@ -1682,6 +2676,7 @@ parse_text_node (GtkCssParser *parser)
       for (i = 0; i < strlen (text); i++)
         {
           gi.glyph = PANGO_GLYPH_INVALID_INPUT - MAX_ASCII_GLYPH + text[i];
+          *(unsigned int *) &gi.attr |= GLYPH_NEEDS_WIDTH;
           glyphs->glyphs[i] = gi;
         }
     }
@@ -1693,7 +2688,7 @@ parse_text_node (GtkCssParser *parser)
     }
   else
     {
-      result = gsk_text_node_new (font, glyphs, &color, &offset);
+      result = gsk_text_node_new2 (font, glyphs, &color, &offset);
       if (result == NULL)
         {
           gtk_css_parser_error_value (parser, "Glyphs result in empty text");
@@ -1707,21 +2702,24 @@ parse_text_node (GtkCssParser *parser)
   if (result == NULL)
     result = create_default_render_node ();
 
+  gdk_color_finish (&color);
+
   return result;
 }
 
 static GskRenderNode *
-parse_blur_node (GtkCssParser *parser)
+parse_blur_node (GtkCssParser *parser,
+                 Context      *context)
 {
   GskRenderNode *child = NULL;
   double blur_radius = 1.0;
   const Declaration declarations[] = {
-    { "blur", parse_double, NULL, &blur_radius },
+    { "blur", parse_positive_double, NULL, &blur_radius },
     { "child", parse_node, clear_node, &child },
   };
   GskRenderNode *result;
 
-  parse_declarations (parser, declarations, G_N_ELEMENTS (declarations));
+  parse_declarations (parser, context, declarations, G_N_ELEMENTS (declarations));
   if (child == NULL)
     child = create_default_render_node ();
 
@@ -1733,7 +2731,8 @@ parse_blur_node (GtkCssParser *parser)
 }
 
 static GskRenderNode *
-parse_clip_node (GtkCssParser *parser)
+parse_clip_node (GtkCssParser *parser,
+                 Context      *context)
 {
   GskRoundedRect clip = GSK_ROUNDED_RECT_INIT (0, 0, 50, 50);
   GskRenderNode *child = NULL;
@@ -1743,7 +2742,7 @@ parse_clip_node (GtkCssParser *parser)
   };
   GskRenderNode *result;
 
-  parse_declarations (parser, declarations, G_N_ELEMENTS (declarations));
+  parse_declarations (parser, context, declarations, G_N_ELEMENTS (declarations));
   if (child == NULL)
     child = create_default_render_node ();
 
@@ -1758,7 +2757,8 @@ parse_clip_node (GtkCssParser *parser)
 }
 
 static GskRenderNode *
-parse_rounded_clip_node (GtkCssParser *parser)
+parse_rounded_clip_node (GtkCssParser *parser,
+                         Context      *context)
 {
   GskRoundedRect clip = GSK_ROUNDED_RECT_INIT (0, 0, 50, 50);
   GskRenderNode *child = NULL;
@@ -1768,7 +2768,7 @@ parse_rounded_clip_node (GtkCssParser *parser)
   };
   GskRenderNode *result;
 
-  parse_declarations (parser, declarations, G_N_ELEMENTS (declarations));
+  parse_declarations (parser, context, declarations, G_N_ELEMENTS (declarations));
   if (child == NULL)
     child = create_default_render_node ();
 
@@ -1779,29 +2779,222 @@ parse_rounded_clip_node (GtkCssParser *parser)
   return result;
 }
 
+static gboolean
+parse_path (GtkCssParser *parser,
+            Context      *context,
+            gpointer      out_path)
+{
+  GskPath *path;
+  char *str = NULL;
+
+  if (!parse_string (parser, context, &str))
+    return FALSE;
+
+  path = gsk_path_parse (str);
+  g_free (str);
+
+  if (path == NULL)
+    {
+      gtk_css_parser_error_value (parser, "Invalid path");
+      return FALSE;
+    }
+
+  *((GskPath **) out_path) = path;
+
+  return TRUE;
+}
+
+static void
+clear_path (gpointer inout_path)
+{
+  g_clear_pointer ((GskPath **) inout_path, gsk_path_unref);
+}
+
+static gboolean
+parse_dash (GtkCssParser *parser,
+            Context      *context,
+            gpointer      out_dash)
+{
+  GArray *dash;
+  double d;
+
+  /* because CSS does this, too */
+  if (gtk_css_parser_try_ident (parser, "none"))
+    {
+      *((GArray **) out_dash) = NULL;
+      return TRUE;
+    }
+
+  dash = g_array_new (FALSE, FALSE, sizeof (float));
+  while (gtk_css_parser_has_token (parser, GTK_CSS_TOKEN_SIGNLESS_NUMBER) ||
+         gtk_css_parser_has_token (parser, GTK_CSS_TOKEN_SIGNLESS_INTEGER))
+    {
+      if (!gtk_css_parser_consume_number (parser, &d))
+        {
+          g_array_free (dash, TRUE);
+          return FALSE;
+        }
+
+      g_array_append_vals (dash, (float[1]) { d }, 1);
+    }
+
+  if (dash->len == 0)
+    {
+      gtk_css_parser_error_syntax (parser, "Empty dash array");
+      g_array_free (dash, TRUE);
+      return FALSE;
+    }
+
+  *((GArray **) out_dash) = dash;
+
+  return TRUE;
+}
+
+static void
+clear_dash (gpointer inout_array)
+{
+  g_clear_pointer ((GArray **) inout_array, g_array_unref);
+}
+
+static gboolean
+parse_fill_rule (GtkCssParser *parser,
+                 Context      *context,
+                 gpointer      out_rule)
+{
+  return parse_enum (parser, GSK_TYPE_FILL_RULE, out_rule);
+}
+
 static GskRenderNode *
-parse_shadow_node (GtkCssParser *parser)
+parse_fill_node (GtkCssParser *parser,
+                 Context      *context)
 {
   GskRenderNode *child = NULL;
-  GArray *shadows = g_array_new (FALSE, TRUE, sizeof (GskShadow));
+  GskPath *path = NULL;
+  int rule = GSK_FILL_RULE_WINDING;
   const Declaration declarations[] = {
     { "child", parse_node, clear_node, &child },
-    { "shadows", parse_shadows, clear_shadows, shadows }
+    { "path", parse_path, clear_path, &path },
+    { "fill-rule", parse_fill_rule, NULL, &rule },
   };
   GskRenderNode *result;
 
-  parse_declarations (parser, declarations, G_N_ELEMENTS (declarations));
+  parse_declarations (parser, context, declarations, G_N_ELEMENTS (declarations));
+  if (path == NULL)
+    path = create_default_path ();
+  if (child == NULL)
+    {
+      graphene_rect_t bounds;
+      gsk_path_get_bounds (path, &bounds);
+      child = create_default_render_node_with_bounds (&bounds);
+    }
+
+  result = gsk_fill_node_new (child, path, rule);
+
+  gsk_path_unref (path);
+
+  gsk_render_node_unref (child);
+
+  return result;
+}
+
+static gboolean
+parse_line_cap (GtkCssParser *parser,
+                Context      *context,
+                gpointer      out)
+{
+  return parse_enum (parser, GSK_TYPE_LINE_CAP, out);
+}
+
+static gboolean
+parse_line_join (GtkCssParser *parser,
+                 Context      *context,
+                 gpointer      out)
+{
+  return parse_enum (parser, GSK_TYPE_LINE_JOIN, out);
+}
+
+static GskRenderNode *
+parse_stroke_node (GtkCssParser *parser,
+                   Context      *context)
+{
+  GskRenderNode *child = NULL;
+  GskPath *path = NULL;
+  double line_width = 1.0;
+  int line_cap = GSK_LINE_CAP_BUTT;
+  int line_join = GSK_LINE_JOIN_MITER;
+  double miter_limit = 4.0;
+  GArray *dash = NULL;
+  double dash_offset = 0.0;
+  GskStroke *stroke;
+
+  const Declaration declarations[] = {
+    { "child", parse_node, clear_node, &child },
+    { "path", parse_path, clear_path, &path },
+    { "line-width", parse_positive_double, NULL, &line_width },
+    { "line-cap", parse_line_cap, NULL, &line_cap },
+    { "line-join", parse_line_join, NULL, &line_join },
+    { "miter-limit", parse_positive_double, NULL, &miter_limit },
+    { "dash", parse_dash, clear_dash, &dash },
+    { "dash-offset", parse_double, NULL, &dash_offset}
+  };
+  GskRenderNode *result;
+
+  parse_declarations (parser, context, declarations, G_N_ELEMENTS (declarations));
+  if (path == NULL)
+    path = create_default_path ();
+
+  stroke = gsk_stroke_new (line_width);
+  gsk_stroke_set_line_cap (stroke, line_cap);
+  gsk_stroke_set_line_join (stroke, line_join);
+  gsk_stroke_set_miter_limit (stroke, miter_limit);
+  if (dash)
+    {
+      gsk_stroke_set_dash (stroke, (float *) dash->data, dash->len);
+      g_array_free (dash, TRUE);
+    }
+  gsk_stroke_set_dash_offset (stroke, dash_offset);
+
+  if (child == NULL)
+    {
+      graphene_rect_t bounds;
+      gsk_path_get_stroke_bounds (path, stroke, &bounds);
+      child = create_default_render_node_with_bounds (&bounds);
+    }
+
+  result = gsk_stroke_node_new (child, path, stroke);
+
+  gsk_path_unref (path);
+  gsk_stroke_free (stroke);
+  gsk_render_node_unref (child);
+
+  return result;
+}
+
+static GskRenderNode *
+parse_shadow_node (GtkCssParser *parser,
+                   Context      *context)
+{
+  GskRenderNode *child = NULL;
+  GArray *shadows = g_array_new (FALSE, TRUE, sizeof (GskShadow2));
+  const Declaration declarations[] = {
+    { "child", parse_node, clear_node, &child },
+    { "shadows", parse_shadows, clear_shadows, shadows },
+  };
+  GskRenderNode *result;
+
+  parse_declarations (parser, context, declarations, G_N_ELEMENTS (declarations));
   if (child == NULL)
     child = create_default_render_node ();
 
   if (shadows->len == 0)
     {
-      GskShadow default_shadow = { GDK_RGBA("000000"), 1, 1, 0 };
+      GskShadow2 default_shadow = { GDK_COLOR_SRGB (0, 0, 0, 1), GRAPHENE_POINT_INIT (1, 1), 0 };
       g_array_append_val (shadows, default_shadow);
     }
 
-  result = gsk_shadow_node_new (child, (GskShadow *)shadows->data, shadows->len);
+  result = gsk_shadow_node_new2 (child, (GskShadow2 *)shadows->data, shadows->len);
 
+  clear_shadows (shadows);
   g_array_free (shadows, TRUE);
   gsk_render_node_unref (child);
 
@@ -1809,7 +3002,8 @@ parse_shadow_node (GtkCssParser *parser)
 }
 
 static GskRenderNode *
-parse_debug_node (GtkCssParser *parser)
+parse_debug_node (GtkCssParser *parser,
+                  Context      *context)
 {
   char *message = NULL;
   GskRenderNode *child = NULL;
@@ -1819,7 +3013,7 @@ parse_debug_node (GtkCssParser *parser)
   };
   GskRenderNode *result;
 
-  parse_declarations (parser, declarations, G_N_ELEMENTS (declarations));
+  parse_declarations (parser, context, declarations, G_N_ELEMENTS (declarations));
   if (child == NULL)
     child = create_default_render_node ();
 
@@ -1830,13 +3024,35 @@ parse_debug_node (GtkCssParser *parser)
   return result;
 }
 
+static GskRenderNode *
+parse_subsurface_node (GtkCssParser *parser,
+                       Context      *context)
+{
+  GskRenderNode *child = NULL;
+  const Declaration declarations[] = {
+    { "child", parse_node, clear_node, &child },
+  };
+  GskRenderNode *result;
+
+  parse_declarations (parser, context, declarations, G_N_ELEMENTS (declarations));
+  if (child == NULL)
+    child = create_default_render_node ();
+
+  result = gsk_subsurface_node_new (child, NULL);
+
+  gsk_render_node_unref (child);
+
+  return result;
+}
+
 static gboolean
 parse_node (GtkCssParser *parser,
+            Context      *context,
             gpointer      out_node)
 {
   static struct {
     const char *name;
-    GskRenderNode * (* func) (GtkCssParser *);
+    GskRenderNode * (* func) (GtkCssParser *, Context *);
   } node_parsers[] = {
     { "blend", parse_blend_node },
     { "blur", parse_blur_node },
@@ -1858,35 +3074,100 @@ parse_node (GtkCssParser *parser,
     { "repeating-linear-gradient", parse_repeating_linear_gradient_node },
     { "repeating-radial-gradient", parse_repeating_radial_gradient_node },
     { "rounded-clip", parse_rounded_clip_node },
+    { "fill", parse_fill_node },
+    { "stroke", parse_stroke_node },
     { "shadow", parse_shadow_node },
     { "text", parse_text_node },
     { "texture", parse_texture_node },
+    { "texture-scale", parse_texture_scale_node },
     { "transform", parse_transform_node },
     { "glshader", parse_glshader_node },
+    { "mask", parse_mask_node },
+    { "subsurface", parse_subsurface_node },
   };
   GskRenderNode **node_p = out_node;
   guint i;
+
+  if (gtk_css_parser_has_token (parser, GTK_CSS_TOKEN_STRING))
+    {
+      GskRenderNode *node;
+      char *node_name;
+
+      node_name = gtk_css_parser_consume_string (parser);
+
+      if (context->named_nodes)
+        node = g_hash_table_lookup (context->named_nodes, node_name);
+      else
+        node = NULL;
+
+      if (node)
+        {
+          *node_p = gsk_render_node_ref (node);
+          g_free (node_name);
+          return TRUE;
+        }
+      else
+        {
+          gtk_css_parser_error_value (parser, "No node named \"%s\"", node_name);
+          g_free (node_name);
+          return FALSE;
+        }
+    }
 
   for (i = 0; i < G_N_ELEMENTS (node_parsers); i++)
     {
       if (gtk_css_parser_try_ident (parser, node_parsers[i].name))
         {
           GskRenderNode *node;
+          GtkCssLocation node_name_start_location, node_name_end_location;
+          char *node_name;
+
+          if (gtk_css_parser_has_token (parser, GTK_CSS_TOKEN_STRING))
+            {
+              node_name_start_location = *gtk_css_parser_get_start_location (parser);
+              node_name_end_location = *gtk_css_parser_get_end_location (parser);
+              node_name = gtk_css_parser_consume_string (parser);
+            }
+          else
+            node_name = NULL;
 
           if (!gtk_css_parser_has_token (parser, GTK_CSS_TOKEN_EOF))
             {
               gtk_css_parser_error_syntax (parser, "Expected '{' after node name");
               return FALSE;
             }
+
           gtk_css_parser_end_block_prelude (parser);
-          node = node_parsers[i].func (parser);
+          node = node_parsers[i].func (parser, context);
           if (node)
             {
               if (!gtk_css_parser_has_token (parser, GTK_CSS_TOKEN_EOF))
                 gtk_css_parser_error_syntax (parser, "Expected '}' at end of node definition");
               g_clear_pointer (node_p, gsk_render_node_unref);
+
+              if (node_name)
+                {
+                  if (context->named_nodes == NULL)
+                    context->named_nodes = g_hash_table_new_full (g_str_hash, g_str_equal,
+                                                                  g_free, (GDestroyNotify) gsk_render_node_unref);
+                  if (g_hash_table_lookup (context->named_nodes, node_name))
+                    {
+                      gtk_css_parser_error (parser,
+                                            GTK_CSS_PARSER_ERROR_FAILED,
+                                            &node_name_start_location,
+                                            &node_name_end_location,
+                                            "A node named \"%s\" already exists.", node_name);
+                    }
+                  else
+                    {
+                      g_hash_table_insert (context->named_nodes, g_strdup (node_name), gsk_render_node_ref (node));
+                    }
+                }
+
               *node_p = node;
             }
+
+          g_free (node_name);
 
           return node != NULL;
         }
@@ -1894,7 +3175,7 @@ parse_node (GtkCssParser *parser,
 
   if (gtk_css_parser_has_token (parser, GTK_CSS_TOKEN_IDENT))
     gtk_css_parser_error_value (parser, "\"%s\" is not a valid node name",
-                                gtk_css_parser_get_token (parser)->string.string);
+                                gtk_css_token_get_string (gtk_css_parser_get_token (parser)));
   else
     gtk_css_parser_error_syntax (parser, "Expected a node name");
 
@@ -1927,6 +3208,7 @@ gsk_render_node_deserialize_from_bytes (GBytes            *bytes,
 {
   GskRenderNode *root = NULL;
   GtkCssParser *parser;
+  Context context;
   struct {
     GskParseErrorFunc error_func;
     gpointer user_data;
@@ -1934,7 +3216,19 @@ gsk_render_node_deserialize_from_bytes (GBytes            *bytes,
 
   parser = gtk_css_parser_new_for_bytes (bytes, NULL, gsk_render_node_parser_error,
                                          &error_func_pair, NULL);
-  root = parse_container_node (parser);
+  context_init (&context);
+
+  while (gtk_css_parser_has_token (parser, GTK_CSS_TOKEN_AT_KEYWORD))
+    {
+      gtk_css_parser_start_semicolon_block (parser, GTK_CSS_TOKEN_OPEN_CURLY);
+      if (!parse_color_state_rule (parser, &context))
+        {
+          gtk_css_parser_error_syntax (parser, "Unknown @ rule");
+        }
+      gtk_css_parser_end_block (parser);
+    }
+
+  root = parse_container_node (parser, &context);
 
   if (root && gsk_container_node_get_n_children (root) == 1)
     {
@@ -1945,23 +3239,319 @@ gsk_render_node_deserialize_from_bytes (GBytes            *bytes,
       root = child;
     }
 
+  context_finish (&context);
   gtk_css_parser_unref (parser);
 
   return root;
 }
 
 
+
 typedef struct
 {
   int indentation_level;
   GString *str;
+  GHashTable *named_nodes;
+  gsize named_node_counter;
+  GHashTable *named_textures;
+  gsize named_texture_counter;
+  GHashTable *named_color_states;
+  gsize named_color_state_counter;
+  GHashTable *fonts;
 } Printer;
 
 static void
-printer_init (Printer *self)
+printer_init_check_texture (Printer    *printer,
+                            GdkTexture *texture)
+{
+  gpointer name;
+
+  if (!g_hash_table_lookup_extended (printer->named_textures, texture, NULL, &name))
+    g_hash_table_insert (printer->named_textures, texture, NULL);
+  else if (name == NULL)
+    g_hash_table_insert (printer->named_textures, texture, g_strdup (""));
+}
+
+static void
+printer_init_check_color_state (Printer       *printer,
+                                GdkColorState *cs)
+{
+  gpointer name;
+
+  if (GDK_IS_DEFAULT_COLOR_STATE (cs) ||
+      GDK_IS_BUILTIN_COLOR_STATE (cs))
+    return;
+
+  if (!g_hash_table_lookup_extended (printer->named_color_states, cs, NULL, &name))
+    {
+      name = g_strdup_printf ("cicp%zu", ++printer->named_color_state_counter);
+      g_hash_table_insert (printer->named_color_states, cs, name);
+    }
+}
+
+typedef struct {
+  hb_face_t *face;
+  hb_subset_input_t *input;
+  gboolean serialized;
+} FontInfo;
+
+static void
+font_info_free (gpointer data)
+{
+  FontInfo *info = (FontInfo *) data;
+
+  hb_face_destroy (info->face);
+  if (info->input)
+    hb_subset_input_destroy (info->input);
+  g_free (info);
+}
+
+static void
+printer_init_collect_font_info (Printer       *printer,
+                                GskRenderNode *node)
+{
+  PangoFont *font;
+  FontInfo *info;
+
+  font = gsk_text_node_get_font (node);
+
+  info = (FontInfo *) g_hash_table_lookup (printer->fonts, hb_font_get_face (pango_font_get_hb_font (font)));
+  if (!info)
+    {
+      info = g_new0 (FontInfo, 1);
+
+      info->face = hb_face_reference (hb_font_get_face (pango_font_get_hb_font (font)));
+      if (!g_object_get_data (G_OBJECT (pango_font_get_font_map (font)), "font-files"))
+        {
+          if (g_strcmp0 (g_getenv ("GSK_SUBSET_FONTS"), "1") == 0)
+            {
+              info->input = hb_subset_input_create_or_fail ();
+              hb_subset_input_set_flags (info->input, HB_SUBSET_FLAGS_RETAIN_GIDS);
+            }
+          else
+            info->serialized = TRUE; /* Don't subset (or serialize) system fonts */
+        }
+
+      g_hash_table_insert (printer->fonts, info->face, info);
+    }
+
+  if (info->input)
+    {
+      const PangoGlyphInfo *glyphs;
+      guint n_glyphs;
+
+      glyphs = gsk_text_node_get_glyphs (node, &n_glyphs);
+
+      for (guint i = 0; i < n_glyphs; i++)
+        hb_set_add (hb_subset_input_glyph_set (info->input), glyphs[i].glyph);
+    }
+}
+
+static void
+printer_init_duplicates_for_node (Printer       *printer,
+                                  GskRenderNode *node)
+{
+  gpointer name;
+
+  if (!g_hash_table_lookup_extended (printer->named_nodes, node, NULL, &name))
+    g_hash_table_insert (printer->named_nodes, node, NULL);
+  else if (name == NULL)
+    g_hash_table_insert (printer->named_nodes, node, g_strdup (""));
+
+  switch (gsk_render_node_get_node_type (node))
+    {
+    case GSK_TEXT_NODE:
+      printer_init_collect_font_info (printer, node);
+      printer_init_check_color_state (printer, gsk_text_node_get_color2 (node)->color_state);
+      break;
+
+    case GSK_COLOR_NODE:
+      printer_init_check_color_state (printer, gsk_color_node_get_color2 (node)->color_state);
+      break;
+
+    case GSK_BORDER_NODE:
+      {
+        const GdkColor *colors = gsk_border_node_get_colors2 (node);
+        for (int i = 0; i < 4; i++)
+          printer_init_check_color_state (printer, colors[i].color_state);
+      }
+      break;
+
+    case GSK_INSET_SHADOW_NODE:
+      printer_init_check_color_state (printer, gsk_inset_shadow_node_get_color2 (node)->color_state);
+      break;
+
+    case GSK_OUTSET_SHADOW_NODE:
+      printer_init_check_color_state (printer, gsk_outset_shadow_node_get_color2 (node)->color_state);
+      break;
+
+    case GSK_LINEAR_GRADIENT_NODE:
+    case GSK_REPEATING_LINEAR_GRADIENT_NODE:
+      {
+        const GskColorStop2 *stops = gsk_linear_gradient_node_get_color_stops2 (node);
+        for (int i = 0; i < gsk_linear_gradient_node_get_n_color_stops (node); i++)
+          printer_init_check_color_state (printer, stops[i].color.color_state);
+        printer_init_check_color_state (printer, gsk_linear_gradient_node_get_interpolation_color_state (node));
+      }
+      break;
+
+    case GSK_RADIAL_GRADIENT_NODE:
+    case GSK_REPEATING_RADIAL_GRADIENT_NODE:
+      {
+        const GskColorStop2 *stops = gsk_radial_gradient_node_get_color_stops2 (node);
+        for (int i = 0; i < gsk_radial_gradient_node_get_n_color_stops (node); i++)
+          printer_init_check_color_state (printer, stops[i].color.color_state);
+        printer_init_check_color_state (printer, gsk_radial_gradient_node_get_interpolation_color_state (node));
+      }
+      break;
+
+    case GSK_CONIC_GRADIENT_NODE:
+      {
+        const GskColorStop2 *stops = gsk_conic_gradient_node_get_color_stops2 (node);
+        for (int i = 0; i < gsk_conic_gradient_node_get_n_color_stops (node); i++)
+          printer_init_check_color_state (printer, stops[i].color.color_state);
+        printer_init_check_color_state (printer, gsk_conic_gradient_node_get_interpolation_color_state (node));
+      }
+      break;
+
+    case GSK_CAIRO_NODE:
+      /* no children */
+      break;
+
+    case GSK_TEXTURE_NODE:
+      printer_init_check_texture (printer, gsk_texture_node_get_texture (node));
+      break;
+
+    case GSK_TEXTURE_SCALE_NODE:
+      printer_init_check_texture (printer, gsk_texture_scale_node_get_texture (node));
+      break;
+
+    case GSK_TRANSFORM_NODE:
+      printer_init_duplicates_for_node (printer, gsk_transform_node_get_child (node));
+      break;
+
+    case GSK_OPACITY_NODE:
+      printer_init_duplicates_for_node (printer, gsk_opacity_node_get_child (node));
+      break;
+
+    case GSK_COLOR_MATRIX_NODE:
+      printer_init_duplicates_for_node (printer, gsk_color_matrix_node_get_child (node));
+      break;
+
+    case GSK_BLUR_NODE:
+      printer_init_duplicates_for_node (printer, gsk_blur_node_get_child (node));
+      break;
+
+    case GSK_REPEAT_NODE:
+      printer_init_duplicates_for_node (printer, gsk_repeat_node_get_child (node));
+      break;
+
+    case GSK_CLIP_NODE:
+      printer_init_duplicates_for_node (printer, gsk_clip_node_get_child (node));
+      break;
+
+    case GSK_ROUNDED_CLIP_NODE:
+      printer_init_duplicates_for_node (printer, gsk_rounded_clip_node_get_child (node));
+      break;
+
+    case GSK_SHADOW_NODE:
+      printer_init_duplicates_for_node (printer, gsk_shadow_node_get_child (node));
+      for (int i = 0; i < gsk_shadow_node_get_n_shadows (node); i++)
+        {
+          const GskShadow2 * shadow = gsk_shadow_node_get_shadow2 (node, i);
+          printer_init_check_color_state (printer, shadow->color.color_state);
+        }
+      break;
+
+    case GSK_DEBUG_NODE:
+      printer_init_duplicates_for_node (printer, gsk_debug_node_get_child (node));
+      break;
+
+    case GSK_FILL_NODE:
+      printer_init_duplicates_for_node (printer, gsk_fill_node_get_child (node));
+      break;
+
+    case GSK_STROKE_NODE:
+      printer_init_duplicates_for_node (printer, gsk_stroke_node_get_child (node));
+      break;
+
+    case GSK_BLEND_NODE:
+      printer_init_duplicates_for_node (printer, gsk_blend_node_get_bottom_child (node));
+      printer_init_duplicates_for_node (printer, gsk_blend_node_get_top_child (node));
+      break;
+
+    case GSK_MASK_NODE:
+      printer_init_duplicates_for_node (printer, gsk_mask_node_get_source (node));
+      printer_init_duplicates_for_node (printer, gsk_mask_node_get_mask (node));
+      break;
+
+    case GSK_CROSS_FADE_NODE:
+      printer_init_duplicates_for_node (printer, gsk_cross_fade_node_get_start_child (node));
+      printer_init_duplicates_for_node (printer, gsk_cross_fade_node_get_end_child (node));
+      break;
+
+    case GSK_GL_SHADER_NODE:
+      {
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+        guint i;
+
+        for (i = 0; i < gsk_gl_shader_node_get_n_children (node); i++)
+          {
+            printer_init_duplicates_for_node (printer, gsk_gl_shader_node_get_child (node, i));
+          }
+G_GNUC_END_IGNORE_DEPRECATIONS
+      }
+      break;
+
+    case GSK_CONTAINER_NODE:
+      {
+        guint i;
+
+        for (i = 0; i < gsk_container_node_get_n_children (node); i++)
+          {
+            printer_init_duplicates_for_node (printer, gsk_container_node_get_child (node, i));
+          }
+      }
+      break;
+
+    case GSK_SUBSURFACE_NODE:
+      printer_init_duplicates_for_node (printer, gsk_subsurface_node_get_child (node));
+      break;
+
+    default:
+    case GSK_NOT_A_RENDER_NODE:
+      g_assert_not_reached ();
+      break;
+
+    }
+}
+
+static void
+printer_init (Printer       *self,
+              GskRenderNode *node)
 {
   self->indentation_level = 0;
   self->str = g_string_new (NULL);
+  self->named_nodes = g_hash_table_new_full (NULL, NULL, NULL, g_free);
+  self->named_node_counter = 0;
+  self->named_textures = g_hash_table_new_full (NULL, NULL, NULL, g_free);
+  self->named_texture_counter = 0;
+  self->named_color_states = g_hash_table_new_full (NULL, NULL, NULL, g_free);
+  self->named_color_state_counter = 0;
+  self->fonts = g_hash_table_new_full (g_direct_hash, g_direct_equal, NULL, font_info_free);
+
+  printer_init_duplicates_for_node (self, node);
+}
+
+static void
+printer_clear (Printer *self)
+{
+  if (self->str)
+    g_string_free (self->str, TRUE);
+  g_hash_table_unref (self->named_nodes);
+  g_hash_table_unref (self->named_textures);
+  g_hash_table_unref (self->named_color_states);
+  g_hash_table_unref (self->fonts);
 }
 
 #define IDENT_LEVEL 2 /* Spaces per level */
@@ -1975,9 +3565,16 @@ _indent (Printer *self)
 
 static void
 start_node (Printer    *self,
+            const char *node_type,
             const char *node_name)
 {
-  g_string_append_printf (self->str, "%s {\n", node_name);
+  g_string_append_printf (self->str, "%s ", node_type);
+  if (node_name)
+    {
+      gtk_css_print_string (self->str, node_name, FALSE);
+      g_string_append_c (self->str, ' ');
+    }
+  g_string_append_printf (self->str, "{\n");
   self->indentation_level ++;
 }
 
@@ -2076,17 +3673,6 @@ append_rounded_rect (GString              *str,
 }
 
 static void
-append_rgba (GString       *str,
-             const GdkRGBA *rgba)
-{
-  char *rgba_str = gdk_rgba_to_string (rgba);
-
-  g_string_append (str, rgba_str);
-
-  g_free (rgba_str);
-}
-
-static void
 append_point (GString                *str,
               const graphene_point_t *p)
 {
@@ -2114,7 +3700,7 @@ append_float_param (Printer    *p,
                     float       value,
                     float       default_value)
 {
-  /* Don't approximate-compare here, better be topo verbose */
+  /* Don't approximate-compare here, better be too verbose */
   if (value == default_value)
     return;
 
@@ -2125,13 +3711,73 @@ append_float_param (Printer    *p,
 }
 
 static void
-append_rgba_param (Printer       *p,
-                   const char    *param_name,
-                   const GdkRGBA *value)
+append_unsigned_param (Printer    *p,
+                       const char *param_name,
+                       guint       value)
+{
+  _indent (p);
+  g_string_append_printf (p->str, "%s: %u;\n", param_name, value);
+}
+
+static void
+print_color_state (Printer       *p,
+                   GdkColorState *color_state)
+{
+  if (GDK_IS_DEFAULT_COLOR_STATE (color_state) ||
+      GDK_IS_BUILTIN_COLOR_STATE (color_state))
+    {
+      g_string_append (p->str, gdk_color_state_get_name (color_state));
+    }
+  else
+    {
+      const char *name;
+
+      name = g_hash_table_lookup (p->named_color_states, color_state);
+      g_assert (name != NULL);
+      g_string_append_c (p->str, '"');
+      g_string_append (p->str, name);
+      g_string_append_c (p->str, '"');
+    }
+}
+
+static void
+print_color (Printer        *p,
+             const GdkColor *color)
+{
+  if (gdk_color_state_equal (color->color_state, GDK_COLOR_STATE_SRGB) &&
+      round (CLAMP (color->red, 0, 1) * 255) == color->red * 255 &&
+      round (CLAMP (color->green, 0, 1) * 255) == color->green * 255 &&
+      round (CLAMP (color->blue, 0, 1) * 255) == color->blue * 255)
+    {
+      gdk_rgba_print ((const GdkRGBA *) color->values, p->str);
+    }
+  else
+    {
+      g_string_append (p->str, "color(");
+      print_color_state (p, color->color_state);
+      g_string_append_c (p->str, ' ');
+      string_append_double (p->str, color->r);
+      g_string_append_c (p->str, ' ');
+      string_append_double (p->str, color->g);
+      g_string_append_c (p->str, ' ');
+      string_append_double (p->str, color->b);
+      if (color->a < 1)
+        {
+          g_string_append (p->str, " / ");
+          string_append_double (p->str, color->a);
+        }
+      g_string_append_c (p->str, ')');
+    }
+}
+
+static void
+append_color_param (Printer        *p,
+                    const char     *param_name,
+                    const GdkColor *color)
 {
   _indent (p);
   g_string_append_printf (p->str, "%s: ", param_name);
-  append_rgba (p->str, value);
+  print_color (p, color);
   g_string_append_c (p->str, ';');
   g_string_append_c (p->str, '\n');
 }
@@ -2180,6 +3826,33 @@ append_string_param (Printer    *p,
   _indent (p);
   g_string_append_printf (p->str, "%s: ", param_name);
   gtk_css_print_string (p->str, value, TRUE);
+  g_string_append_c (p->str, ';');
+  g_string_append_c (p->str, '\n');
+}
+
+static const char *
+enum_to_nick (GType type,
+              int   value)
+{
+  GEnumClass *class;
+  GEnumValue *v;
+
+  class = g_type_class_ref (type);
+  v = g_enum_get_value (class, value);
+  g_type_class_unref (class);
+
+  return v->value_nick;
+}
+
+static void
+append_enum_param (Printer    *p,
+                   const char *param_name,
+                   GType       type,
+                   int         value)
+{
+  _indent (p);
+  g_string_append_printf (p->str, "%s: ", param_name);
+  g_string_append (p->str, enum_to_nick (type, value));
   g_string_append_c (p->str, ';');
   g_string_append_c (p->str, '\n');
 }
@@ -2240,10 +3913,10 @@ append_node_param (Printer       *p,
 }
 
 static void
-append_stops_param (Printer            *p,
-                    const char         *param_name,
-                    const GskColorStop *stops,
-                    gsize               n_stops)
+append_stops_param (Printer             *p,
+                    const char          *param_name,
+                    const GskColorStop2 *stops,
+                    gsize                n_stops)
 {
   gsize i;
 
@@ -2258,9 +3931,25 @@ append_stops_param (Printer            *p,
 
       string_append_double (p->str, stops[i].offset);
       g_string_append_c (p->str, ' ');
-      append_rgba (p->str, &stops[i].color);
+      print_color (p, &stops[i].color);
     }
   g_string_append (p->str, ";\n");
+}
+
+static void
+append_color_state_param (Printer       *p,
+                          const char    *param_name,
+                          GdkColorState *color_state,
+                          GdkColorState *default_value)
+{
+  if (gdk_color_state_equal (color_state, default_value))
+    return;
+
+  _indent (p);
+  g_string_append_printf (p->str, "%s: ", param_name);
+  print_color_state (p, color_state);
+  g_string_append_c (p->str, ';');
+  g_string_append_c (p->str, '\n');
 }
 
 static cairo_status_t
@@ -2289,8 +3978,11 @@ append_escaping_newlines (GString    *str,
     len = strcspn (string, "\n");
     g_string_append_len (str, string, len);
     string += len;
-    g_string_append (str, "\\\n");
-    string++;
+    if (*string)
+      {
+        g_string_append (str, "\\\n");
+        string++;
+      }
   } while (*string);
 }
 
@@ -2312,8 +4004,18 @@ base64_encode_with_linebreaks (const guchar *data,
      +1 is needed for trailing \0, also check for unlikely integer overflow */
   g_return_val_if_fail (len < ((G_MAXSIZE - 1) / 4 - 1) * 3, NULL);
 
-  max = (len / 3 + 1) * 4 + 1;
-  max += 2 * (max / 76);
+  /* The glib docs say:
+   *
+   * The output buffer must be large enough to fit all the data that will
+   * be written to it. Due to the way base64 encodes you will need
+   * at least: (@len / 3 + 1) * 4 + 4 bytes (+ 4 may be needed in case of
+   * non-zero state). If you enable line-breaking you will need at least:
+   * ((@len / 3 + 1) * 4 + 4) / 76 + 1 bytes of extra space.
+   */
+  max = (len / 3 + 1) * 4;
+  max += ((len / 3 + 1) * 4 + 4) / 76 + 1;
+  /* and the null byte */
+  max += 1;
 
   out = g_malloc (max);
 
@@ -2322,6 +4024,174 @@ base64_encode_with_linebreaks (const guchar *data,
   out[outlen] = '\0';
 
   return out;
+}
+
+static void
+append_bytes_url (Printer    *p,
+                  GBytes     *bytes,
+                  const char *mime_type)
+{
+  char *b64;
+
+  g_string_append_printf (p->str, "url(\"data:%s;base64,\\\n", mime_type ? mime_type : "");
+  b64 = base64_encode_with_linebreaks (g_bytes_get_data (bytes, NULL),
+                                       g_bytes_get_size (bytes));
+  append_escaping_newlines (p->str, b64);
+  g_free (b64);
+  g_string_append (p->str, "\")");
+}
+
+static void
+append_bytes_param (Printer    *p,
+                    const char *param_name,
+                    GBytes     *bytes,
+                    const char *mime_type)
+{
+  _indent (p);
+  g_string_append_printf (p->str, "%s: ", param_name);
+  append_bytes_url (p, bytes, mime_type);
+  g_string_append (p->str, ";\n");
+}
+
+static void
+append_texture_param (Printer    *p,
+                      const char *param_name,
+                      GdkTexture *texture)
+{
+  GBytes *bytes;
+  const char *texture_name;
+
+  _indent (p);
+
+  g_string_append_printf (p->str, "%s: ", param_name);
+
+  texture_name = g_hash_table_lookup (p->named_textures, texture);
+  if (texture_name == NULL)
+    {
+      /* nothing to do here, texture is unique */
+    }
+  else if (texture_name[0])
+    {
+      /* texture has been named already */
+      gtk_css_print_string (p->str, texture_name, TRUE);
+      g_string_append (p->str, ";\n");
+      return;
+    }
+  else
+    {
+      /* texture needs a name */
+      char *new_name = g_strdup_printf ("texture%zu", ++p->named_texture_counter);
+      gtk_css_print_string (p->str, new_name, TRUE);
+      g_string_append_c (p->str, ' ');
+      g_hash_table_insert (p->named_textures, texture, new_name);
+    }
+
+  switch (gdk_texture_get_depth (texture))
+    {
+    case GDK_MEMORY_U8:
+    case GDK_MEMORY_U8_SRGB:
+    case GDK_MEMORY_U16:
+      bytes = gdk_texture_save_to_png_bytes (texture);
+      append_bytes_url (p, bytes, "image/png");
+      g_bytes_unref (bytes);
+      g_string_append (p->str, ";\n");
+      break;
+
+    case GDK_MEMORY_FLOAT16:
+    case GDK_MEMORY_FLOAT32:
+      bytes = gdk_texture_save_to_tiff_bytes (texture);
+      append_bytes_url (p, bytes, "image/tiff");
+      g_bytes_unref (bytes);
+      g_string_append (p->str, ";\n");
+      break;
+
+    case GDK_MEMORY_NONE:
+    case GDK_N_DEPTHS:
+    default:
+      g_assert_not_reached ();
+    }
+}
+
+static void
+gsk_text_node_serialize_font (GskRenderNode *node,
+                              Printer       *p)
+{
+  PangoFont *font = gsk_text_node_get_font (node);
+  PangoFontDescription *desc;
+  char *s;
+  FontInfo *info;
+  hb_face_t *face;
+  hb_blob_t *blob;
+  const char *data;
+  guint length;
+  GBytes *bytes;
+
+  desc = pango_font_describe_with_absolute_size (font);
+  s = pango_font_description_to_string (desc);
+  g_string_append_printf (p->str, "\"%s\"", s);
+  g_free (s);
+  pango_font_description_free (desc);
+
+  info = g_hash_table_lookup (p->fonts, hb_font_get_face (pango_font_get_hb_font (font)));
+  if (info->serialized)
+    return;
+
+  if (info->input)
+    face = hb_subset_or_fail (info->face, info->input);
+  else
+    face = hb_face_reference (info->face);
+
+  blob = hb_face_reference_blob (face);
+  data = hb_blob_get_data (blob, &length);
+  bytes = g_bytes_new_static (data, length);
+
+  g_string_append (p->str, " ");
+  append_bytes_url (p, bytes, "font/ttf");
+
+  g_bytes_unref (bytes);
+  hb_blob_destroy (blob);
+  hb_face_destroy (face);
+
+  info->serialized = TRUE;
+}
+
+static void
+gsk_text_node_serialize_font_options (GskRenderNode *node,
+                                      Printer       *p)
+{
+  PangoFont *font = gsk_text_node_get_font (node);
+  cairo_scaled_font_t *sf = pango_cairo_font_get_scaled_font (PANGO_CAIRO_FONT (font));
+  cairo_font_options_t *options;
+  cairo_hint_style_t hint_style;
+  cairo_antialias_t antialias;
+  cairo_hint_metrics_t hint_metrics;
+
+  options = cairo_font_options_create ();
+  cairo_scaled_font_get_font_options (sf, options);
+  hint_style = cairo_font_options_get_hint_style (options);
+  antialias = cairo_font_options_get_antialias (options);
+  hint_metrics = cairo_font_options_get_hint_metrics (options);
+  cairo_font_options_destroy (options);
+
+  /* medium and full are identical in the absence of subpixel modes */
+  if (hint_style == CAIRO_HINT_STYLE_MEDIUM)
+    hint_style = CAIRO_HINT_STYLE_FULL;
+
+  if (hint_style == CAIRO_HINT_STYLE_NONE ||
+      hint_style == CAIRO_HINT_STYLE_FULL)
+    append_enum_param (p, "hint-style", CAIRO_GOBJECT_TYPE_HINT_STYLE, hint_style);
+
+  /* CAIRO_ANTIALIAS_NONE is the only value we ever emit here, since gray is the default,
+   * and we don't accept any other values.
+   */
+  if (antialias == CAIRO_ANTIALIAS_NONE)
+    append_enum_param (p, "antialias", CAIRO_GOBJECT_TYPE_ANTIALIAS, antialias);
+
+  /* CAIRO_HINT_METRICS_ON is the only value we ever emit here, since off is the default,
+   * and we don't accept any other values.
+   */
+  if (hint_metrics == CAIRO_HINT_METRICS_ON)
+    append_enum_param (p, "hint-metrics", CAIRO_GOBJECT_TYPE_HINT_METRICS, CAIRO_HINT_METRICS_ON);
 }
 
 void
@@ -2389,7 +4259,7 @@ gsk_text_node_serialize_glyphs (GskRenderNode *node,
           string_append_double (p, (double) glyphs[i].geometry.y_offset / PANGO_SCALE);
           if (!glyphs[i].attr.is_cluster_start)
             g_string_append (p, " same-cluster");
-          if (!glyphs[i].attr.is_color)
+          if (glyphs[i].attr.is_color)
             g_string_append (p, " color");
         }
 
@@ -2406,10 +4276,104 @@ gsk_text_node_serialize_glyphs (GskRenderNode *node,
 }
 
 static void
+append_path_param (Printer    *p,
+                   const char *param_name,
+                   GskPath    *path)
+{
+  char *str, *s;
+
+  _indent (p);
+  g_string_append (p->str, "path: \"\\\n");
+  str = gsk_path_to_string (path);
+  /* Put each command on a new line */
+  for (s = str; *s; s++)
+    {
+      if (*s == ' ' &&
+          (s[1] == 'M' || s[1] == 'C' || s[1] == 'Z' || s[1] == 'L'))
+        *s = '\n';
+    }
+  append_escaping_newlines (p->str, str);
+  g_string_append (p->str, "\";\n");
+  g_free (str);
+}
+
+static void
+append_dash_param (Printer     *p,
+                   const char  *param_name,
+                   const float *dash,
+                   gsize        n_dash)
+{
+  _indent (p);
+  g_string_append (p->str, "dash: ");
+
+  if (n_dash == 0)
+    {
+      g_string_append (p->str, "none");
+    }
+  else
+    {
+      gsize i;
+
+      string_append_double (p->str, dash[0]);
+      for (i = 1; i < n_dash; i++)
+        {
+          g_string_append_c (p->str, ' ');
+          string_append_double (p->str, dash[i]);
+        }
+    }
+
+  g_string_append (p->str, ";\n");
+}
+
+static const char *
+hue_interpolation_to_string (GskHueInterpolation value)
+{
+  const char *name[] = { "shorter", "longer", "increasing", "decreasing" };
+
+  return name[value];
+}
+
+static void
+append_hue_interpolation_param (Printer             *p,
+                                const char          *param_name,
+                                GskHueInterpolation  value,
+                                GskHueInterpolation  default_value)
+{
+  if (value == default_value)
+    return;
+
+  _indent (p);
+  g_string_append_printf (p->str, "%s: ", param_name);
+  g_string_append (p->str, hue_interpolation_to_string (value));
+  g_string_append_c (p->str, ';');
+  g_string_append_c (p->str, '\n');
+}
+
+static void
 render_node_print (Printer       *p,
                    GskRenderNode *node)
 {
-  char *b64;
+  const char *node_name;
+
+  node_name = g_hash_table_lookup (p->named_nodes, node);
+  if (node_name == NULL)
+    {
+      /* nothing to do here, node is unique */
+    }
+  else if (node_name[0])
+    {
+      /* node has been named already */
+      gtk_css_print_string (p->str, node_name, TRUE);
+      g_string_append (p->str, ";\n");
+      return;
+    }
+  else
+    {
+      /* node needs a name */
+      char *new_name = g_strdup_printf ("node%zu", ++p->named_node_counter);
+      g_hash_table_insert (p->named_nodes, node, new_name);
+      node_name = new_name;
+    }
 
   switch (gsk_render_node_get_node_type (node))
     {
@@ -2417,7 +4381,7 @@ render_node_print (Printer       *p,
       {
         guint i;
 
-        start_node (p, "container");
+        start_node (p, "container", node_name);
         for (i = 0; i < gsk_container_node_get_n_children (node); i ++)
           {
             GskRenderNode *child = gsk_container_node_get_child (node, i);
@@ -2432,16 +4396,16 @@ render_node_print (Printer       *p,
 
     case GSK_COLOR_NODE:
       {
-        start_node (p, "color");
+        start_node (p, "color", node_name);
         append_rect_param (p, "bounds", &node->bounds);
-        append_rgba_param (p, "color", gsk_color_node_get_color (node));
+        append_color_param (p, "color", gsk_color_node_get_color2 (node));
         end_node (p);
       }
       break;
 
     case GSK_CROSS_FADE_NODE:
       {
-        start_node (p, "cross-fade");
+        start_node (p, "cross-fade", node_name);
 
         append_float_param (p, "progress", gsk_cross_fade_node_get_progress (node), 0.5f);
         append_node_param (p, "start", gsk_cross_fade_node_get_start_child (node));
@@ -2454,16 +4418,24 @@ render_node_print (Printer       *p,
     case GSK_REPEATING_LINEAR_GRADIENT_NODE:
     case GSK_LINEAR_GRADIENT_NODE:
       {
+        GdkColorState *interpolation;
+
         if (gsk_render_node_get_node_type (node) == GSK_REPEATING_LINEAR_GRADIENT_NODE)
-          start_node (p, "repeating-linear-gradient");
+          start_node (p, "repeating-linear-gradient", node_name);
         else
-          start_node (p, "linear-gradient");
+          start_node (p, "linear-gradient", node_name);
 
         append_rect_param (p, "bounds", &node->bounds);
         append_point_param (p, "start", gsk_linear_gradient_node_get_start (node));
         append_point_param (p, "end", gsk_linear_gradient_node_get_end (node));
-        append_stops_param (p, "stops", gsk_linear_gradient_node_get_color_stops (node, NULL),
+        append_stops_param (p, "stops", gsk_linear_gradient_node_get_color_stops2 (node),
                                         gsk_linear_gradient_node_get_n_color_stops (node));
+
+        interpolation = gsk_linear_gradient_node_get_interpolation_color_state (node);
+        append_color_state_param (p, "interpolation", interpolation, GDK_COLOR_STATE_SRGB);
+        append_hue_interpolation_param (p, "hue-interpolation",
+                                        gsk_linear_gradient_node_get_hue_interpolation (node),
+                                        GSK_HUE_INTERPOLATION_SHORTER);
 
         end_node (p);
       }
@@ -2472,10 +4444,12 @@ render_node_print (Printer       *p,
     case GSK_REPEATING_RADIAL_GRADIENT_NODE:
     case GSK_RADIAL_GRADIENT_NODE:
       {
+        GdkColorState *interpolation;
+
         if (gsk_render_node_get_node_type (node) == GSK_REPEATING_RADIAL_GRADIENT_NODE)
-          start_node (p, "repeating-radial-gradient");
+          start_node (p, "repeating-radial-gradient", node_name);
         else
-          start_node (p, "radial-gradient");
+          start_node (p, "radial-gradient", node_name);
 
         append_rect_param (p, "bounds", &node->bounds);
         append_point_param (p, "center", gsk_radial_gradient_node_get_center (node));
@@ -2484,8 +4458,14 @@ render_node_print (Printer       *p,
         append_float_param (p, "start", gsk_radial_gradient_node_get_start (node), 0.0f);
         append_float_param (p, "end", gsk_radial_gradient_node_get_end (node), 1.0f);
 
-        append_stops_param (p, "stops", gsk_radial_gradient_node_get_color_stops (node, NULL),
+        append_stops_param (p, "stops", gsk_radial_gradient_node_get_color_stops2 (node),
                                         gsk_radial_gradient_node_get_n_color_stops (node));
+
+        interpolation = gsk_radial_gradient_node_get_interpolation_color_state (node);
+        append_color_state_param (p, "interpolation", interpolation, GDK_COLOR_STATE_SRGB);
+        append_hue_interpolation_param (p, "hue-interpolation",
+                                        gsk_radial_gradient_node_get_hue_interpolation (node),
+                                        GSK_HUE_INTERPOLATION_SHORTER);
 
         end_node (p);
       }
@@ -2493,14 +4473,22 @@ render_node_print (Printer       *p,
 
     case GSK_CONIC_GRADIENT_NODE:
       {
-        start_node (p, "conic-gradient");
+        GdkColorState *interpolation;
+
+        start_node (p, "conic-gradient", node_name);
 
         append_rect_param (p, "bounds", &node->bounds);
         append_point_param (p, "center", gsk_conic_gradient_node_get_center (node));
         append_float_param (p, "rotation", gsk_conic_gradient_node_get_rotation (node), 0.0f);
 
-        append_stops_param (p, "stops", gsk_conic_gradient_node_get_color_stops (node, NULL),
+        append_stops_param (p, "stops", gsk_conic_gradient_node_get_color_stops2 (node),
                                         gsk_conic_gradient_node_get_n_color_stops (node));
+
+        interpolation = gsk_conic_gradient_node_get_interpolation_color_state (node);
+        append_color_state_param (p, "interpolation", interpolation, GDK_COLOR_STATE_SRGB);
+        append_hue_interpolation_param (p, "hue-interpolation",
+                                        gsk_conic_gradient_node_get_hue_interpolation (node),
+                                        GSK_HUE_INTERPOLATION_SHORTER);
 
         end_node (p);
       }
@@ -2508,7 +4496,7 @@ render_node_print (Printer       *p,
 
     case GSK_OPACITY_NODE:
       {
-        start_node (p, "opacity");
+        start_node (p, "opacity", node_name);
 
         append_float_param (p, "opacity", gsk_opacity_node_get_opacity (node), 0.5f);
         append_node_param (p, "child", gsk_opacity_node_get_child (node));
@@ -2519,13 +4507,11 @@ render_node_print (Printer       *p,
 
     case GSK_OUTSET_SHADOW_NODE:
       {
-        const GdkRGBA *color = gsk_outset_shadow_node_get_color (node);
-
-        start_node (p, "outset-shadow");
+        start_node (p, "outset-shadow", node_name);
 
         append_float_param (p, "blur", gsk_outset_shadow_node_get_blur_radius (node), 0.0f);
-        if (!gdk_rgba_equal (color, &GDK_RGBA("000")))
-          append_rgba_param (p, "color", color);
+        if (!gdk_color_equal (gsk_outset_shadow_node_get_color2 (node), &GDK_COLOR_SRGB (0, 0, 0, 1)))
+          append_color_param (p, "color", gsk_outset_shadow_node_get_color2 (node));
         append_float_param (p, "dx", gsk_outset_shadow_node_get_dx (node), 1.0f);
         append_float_param (p, "dy", gsk_outset_shadow_node_get_dy (node), 1.0f);
         append_rounded_rect_param (p, "outline", gsk_outset_shadow_node_get_outline (node));
@@ -2537,7 +4523,7 @@ render_node_print (Printer       *p,
 
     case GSK_CLIP_NODE:
       {
-        start_node (p, "clip");
+        start_node (p, "clip", node_name);
 
         append_rect_param (p, "clip", gsk_clip_node_get_clip (node));
         append_node_param (p, "child", gsk_clip_node_get_child (node));
@@ -2548,11 +4534,47 @@ render_node_print (Printer       *p,
 
     case GSK_ROUNDED_CLIP_NODE:
       {
-        start_node (p, "rounded-clip");
+        start_node (p, "rounded-clip", node_name);
 
         append_rounded_rect_param (p, "clip", gsk_rounded_clip_node_get_clip (node));
         append_node_param (p, "child", gsk_rounded_clip_node_get_child (node));
 
+        end_node (p);
+      }
+      break;
+
+    case GSK_FILL_NODE:
+      {
+        start_node (p, "fill", node_name);
+
+        append_node_param (p, "child", gsk_fill_node_get_child (node));
+        append_path_param (p, "path", gsk_fill_node_get_path (node));
+        append_enum_param (p, "fill-rule", GSK_TYPE_FILL_RULE, gsk_fill_node_get_fill_rule (node));
+
+        end_node (p);
+      }
+      break;
+
+    case GSK_STROKE_NODE:
+      {
+        const GskStroke *stroke;
+        const float *dash;
+        gsize n_dash;
+
+        start_node (p, "stroke", node_name);
+
+        append_node_param (p, "child", gsk_stroke_node_get_child (node));
+        append_path_param (p, "path", gsk_stroke_node_get_path (node));
+
+        stroke = gsk_stroke_node_get_stroke (node);
+        append_float_param (p, "line-width", gsk_stroke_get_line_width (stroke), 0.0f);
+        append_enum_param (p, "line-cap", GSK_TYPE_LINE_CAP, gsk_stroke_get_line_cap (stroke));
+        append_enum_param (p, "line-join", GSK_TYPE_LINE_JOIN, gsk_stroke_get_line_join (stroke));
+        append_float_param (p, "miter-limit", gsk_stroke_get_miter_limit (stroke), 4.0f);
+        dash = gsk_stroke_get_dash (stroke, &n_dash);
+        if (dash)
+          append_dash_param (p, "dash", dash, n_dash);
+        append_float_param (p, "dash-offset", gsk_stroke_get_dash_offset (stroke), 0.0f);
 
         end_node (p);
       }
@@ -2561,7 +4583,7 @@ render_node_print (Printer       *p,
     case GSK_TRANSFORM_NODE:
       {
         GskTransform *transform = gsk_transform_node_get_transform (node);
-        start_node (p, "transform");
+        start_node (p, "transform", node_name);
 
         if (gsk_transform_get_category (transform) != GSK_TRANSFORM_CATEGORY_IDENTITY)
           append_transform_param (p, "transform", transform);
@@ -2573,7 +4595,7 @@ render_node_print (Printer       *p,
 
     case GSK_COLOR_MATRIX_NODE:
       {
-        start_node (p, "color-matrix");
+        start_node (p, "color-matrix", node_name);
 
         if (!graphene_matrix_is_identity (gsk_color_matrix_node_get_color_matrix (node)))
           append_matrix_param (p, "matrix", gsk_color_matrix_node_get_color_matrix (node));
@@ -2587,18 +4609,18 @@ render_node_print (Printer       *p,
 
     case GSK_BORDER_NODE:
       {
-        const GdkRGBA *colors = gsk_border_node_get_colors (node);
+        const GdkColor *colors = gsk_border_node_get_colors2 (node);
         const float *widths = gsk_border_node_get_widths (node);
         guint i, n;
-        start_node (p, "border");
+        start_node (p, "border", node_name);
 
-        if (!gdk_rgba_equal (&colors[3], &colors[1]))
+        if (!gdk_color_equal (&colors[3], &colors[1]))
           n = 4;
-        else if (!gdk_rgba_equal (&colors[2], &colors[0]))
+        else if (!gdk_color_equal (&colors[2], &colors[0]))
           n = 3;
-        else if (!gdk_rgba_equal (&colors[1], &colors[0]))
+        else if (!gdk_color_equal (&colors[1], &colors[0]))
           n = 2;
-        else if (!gdk_rgba_equal (&colors[0], &GDK_RGBA("000000")))
+        else if (!gdk_color_equal (&colors[0], (&(GdkColor) { .color_state = GDK_COLOR_STATE_SRGB, .values = { 0, 0, 0, 1 } })))
           n = 1;
         else
           n = 0;
@@ -2611,7 +4633,7 @@ render_node_print (Printer       *p,
               {
                 if (i > 0)
                   g_string_append_c (p->str, ' ');
-                append_rgba (p->str, &colors[i]);
+                print_color (p, &colors[i]);
               }
             g_string_append (p->str, ";\n");
           }
@@ -2651,31 +4673,27 @@ render_node_print (Printer       *p,
         const guint n_shadows = gsk_shadow_node_get_n_shadows (node);
         int i;
 
-        start_node (p, "shadow");
+        start_node (p, "shadow", node_name);
 
         _indent (p);
         g_string_append (p->str, "shadows: ");
         for (i = 0; i < n_shadows; i ++)
           {
-            const GskShadow *s = gsk_shadow_node_get_shadow (node, i);
-            char *color;
+            const GskShadow2 *s = gsk_shadow_node_get_shadow2 (node, i);
 
             if (i > 0)
               g_string_append (p->str, ", ");
 
-            color = gdk_rgba_to_string (&s->color);
-            g_string_append (p->str, color);
+            print_color (p, &s->color);
             g_string_append_c (p->str, ' ');
-            string_append_double (p->str, s->dx);
+            string_append_double (p->str, s->offset.x);
             g_string_append_c (p->str, ' ');
-            string_append_double (p->str, s->dy);
+            string_append_double (p->str, s->offset.y);
             if (s->radius > 0)
               {
                 g_string_append_c (p->str, ' ');
                 string_append_double (p->str, s->radius);
               }
-
-            g_free (color);
           }
 
         g_string_append_c (p->str, ';');
@@ -2688,12 +4706,11 @@ render_node_print (Printer       *p,
 
     case GSK_INSET_SHADOW_NODE:
       {
-        const GdkRGBA *color = gsk_inset_shadow_node_get_color (node);
-        start_node (p, "inset-shadow");
+        start_node (p, "inset-shadow", node_name);
 
         append_float_param (p, "blur", gsk_inset_shadow_node_get_blur_radius (node), 0.0f);
-        if (!gdk_rgba_equal (color, &GDK_RGBA("000")))
-          append_rgba_param (p, "color", color);
+        if (!gdk_color_equal (gsk_inset_shadow_node_get_color2 (node), &GDK_COLOR_SRGB (0, 0, 0, 1)))
+          append_color_param (p, "color", gsk_inset_shadow_node_get_color2 (node));
         append_float_param (p, "dx", gsk_inset_shadow_node_get_dx (node), 1.0f);
         append_float_param (p, "dy", gsk_inset_shadow_node_get_dy (node), 1.0f);
         append_rounded_rect_param (p, "outline", gsk_inset_shadow_node_get_outline (node));
@@ -2705,88 +4722,64 @@ render_node_print (Printer       *p,
 
     case GSK_TEXTURE_NODE:
       {
-        GdkTexture *texture = gsk_texture_node_get_texture (node);
-        GBytes *bytes;
+        start_node (p, "texture", node_name);
 
-        start_node (p, "texture");
+        append_rect_param (p, "bounds", &node->bounds);
+        append_texture_param (p, "texture", gsk_texture_node_get_texture (node));
+
+        end_node (p);
+      }
+      break;
+
+    case GSK_TEXTURE_SCALE_NODE:
+      {
+        GskScalingFilter filter = gsk_texture_scale_node_get_filter (node);
+
+        start_node (p, "texture-scale", node_name);
         append_rect_param (p, "bounds", &node->bounds);
 
-        _indent (p);
-
-        switch (gdk_texture_get_format (texture))
+        if (filter != GSK_SCALING_FILTER_LINEAR)
           {
-          case GDK_MEMORY_B8G8R8A8_PREMULTIPLIED:
-          case GDK_MEMORY_A8R8G8B8_PREMULTIPLIED:
-          case GDK_MEMORY_R8G8B8A8_PREMULTIPLIED:
-          case GDK_MEMORY_B8G8R8A8:
-          case GDK_MEMORY_A8R8G8B8:
-          case GDK_MEMORY_R8G8B8A8:
-          case GDK_MEMORY_A8B8G8R8:
-          case GDK_MEMORY_R8G8B8:
-          case GDK_MEMORY_B8G8R8:
-          case GDK_MEMORY_R16G16B16:
-          case GDK_MEMORY_R16G16B16A16_PREMULTIPLIED:
-          case GDK_MEMORY_R16G16B16A16:
-            bytes = gdk_texture_save_to_png_bytes (texture);
-            g_string_append (p->str, "texture: url(\"data:image/png;base64,");
-            break;
-
-          case GDK_MEMORY_R16G16B16_FLOAT:
-          case GDK_MEMORY_R16G16B16A16_FLOAT_PREMULTIPLIED:
-          case GDK_MEMORY_R16G16B16A16_FLOAT:
-          case GDK_MEMORY_R32G32B32_FLOAT:
-          case GDK_MEMORY_R32G32B32A32_FLOAT_PREMULTIPLIED:
-          case GDK_MEMORY_R32G32B32A32_FLOAT:
-            bytes = gdk_texture_save_to_tiff_bytes (texture);
-            g_string_append (p->str, "texture: url(\"data:image/tiff;base64,");
-            break;
-
-          case GDK_MEMORY_N_FORMATS:
-          default:
-            g_assert_not_reached ();
+            _indent (p);
+            for (unsigned int i = 0; i < G_N_ELEMENTS (scaling_filters); i++)
+              {
+                if (scaling_filters[i].filter == filter)
+                  {
+                    g_string_append_printf (p->str, "filter: %s;\n", scaling_filters[i].name);
+                    break;
+                  }
+              }
           }
 
-        b64 = base64_encode_with_linebreaks (g_bytes_get_data (bytes, NULL),
-                                             g_bytes_get_size (bytes));
-        append_escaping_newlines (p->str, b64);
-        g_free (b64);
-        g_string_append (p->str, "\");\n");
+        append_texture_param (p, "texture", gsk_texture_scale_node_get_texture (node));
         end_node (p);
-
-        g_bytes_unref (bytes);
       }
       break;
 
     case GSK_TEXT_NODE:
       {
         const graphene_point_t *offset = gsk_text_node_get_offset (node);
-        const GdkRGBA *color = gsk_text_node_get_color (node);
-        PangoFont *font = gsk_text_node_get_font (node);
-        PangoFontDescription *desc;
-        char *font_name;
+        const GdkColor *color = gsk_text_node_get_color2 (node);
 
-        start_node (p, "text");
+        start_node (p, "text", node_name);
 
-        if (!gdk_rgba_equal (color, &GDK_RGBA("000000")))
-          append_rgba_param (p, "color", color);
+        if (!gdk_color_equal (color, &GDK_COLOR_SRGB (0, 0, 0, 1)))
+          append_color_param (p, "color", color);
 
         _indent (p);
-        desc = pango_font_describe (font);
-        font_name = pango_font_description_to_string (desc);
-        g_string_append_printf (p->str, "font: \"%s\";\n", font_name);
-        g_free (font_name);
-        pango_font_description_free (desc);
+        g_string_append (p->str, "font: ");
+        gsk_text_node_serialize_font (node, p);
+        g_string_append (p->str, ";\n");
 
         _indent (p);
         g_string_append (p->str, "glyphs: ");
-
         gsk_text_node_serialize_glyphs (node, p->str);
-
-        g_string_append_c (p->str, ';');
-        g_string_append_c (p->str, '\n');
+        g_string_append (p->str, ";\n");
 
         if (!graphene_point_equal (offset, graphene_point_zero ()))
           append_point_param (p, "offset", offset);
+
+        gsk_text_node_serialize_font_options (node, p);
 
         end_node (p);
       }
@@ -2796,7 +4789,7 @@ render_node_print (Printer       *p,
       {
         const char *message = gsk_debug_node_get_message (node);
 
-        start_node (p, "debug");
+        start_node (p, "debug", node_name);
 
         /* TODO: We potentially need to escape certain characters in the message */
         if (message)
@@ -2812,7 +4805,7 @@ render_node_print (Printer       *p,
 
     case GSK_BLUR_NODE:
       {
-        start_node (p, "blur");
+        start_node (p, "blur", node_name);
 
         append_float_param (p, "blur", gsk_blur_node_get_radius (node), 1.0f);
         append_node_param (p, "child", gsk_blur_node_get_child (node));
@@ -2823,10 +4816,11 @@ render_node_print (Printer       *p,
 
     case GSK_GL_SHADER_NODE:
       {
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
         GskGLShader *shader = gsk_gl_shader_node_get_shader (node);
         GBytes *args = gsk_gl_shader_node_get_args (node);
 
-        start_node (p, "glshader");
+        start_node (p, "glshader", node_name);
 
         append_rect_param (p, "bounds", &node->bounds);
 
@@ -2936,6 +4930,7 @@ render_node_print (Printer       *p,
           }
 
         end_node (p);
+G_GNUC_END_IGNORE_DEPRECATIONS
       }
       break;
 
@@ -2944,7 +4939,7 @@ render_node_print (Printer       *p,
         GskRenderNode *child = gsk_repeat_node_get_child (node);
         const graphene_rect_t *child_bounds = gsk_repeat_node_get_child_bounds (node);
 
-        start_node (p, "repeat");
+        start_node (p, "repeat", node_name);
 
         if (!graphene_rect_equal (&node->bounds, &child->bounds))
           append_rect_param (p, "bounds", &node->bounds);
@@ -2959,24 +4954,34 @@ render_node_print (Printer       *p,
     case GSK_BLEND_NODE:
       {
         GskBlendMode mode = gsk_blend_node_get_blend_mode (node);
-        guint i;
 
-        start_node (p, "blend");
+        start_node (p, "blend", node_name);
 
         if (mode != GSK_BLEND_MODE_DEFAULT)
           {
             _indent (p);
-            for (i = 0; i < G_N_ELEMENTS (blend_modes); i++)
-              {
-                if (blend_modes[i].mode == mode)
-                  {
-                    g_string_append_printf (p->str, "mode: %s;\n", blend_modes[i].name);
-                    break;
-                  }
-              }
+            g_string_append_printf (p->str, "mode: %s;\n", get_blend_mode_name (mode));
           }
         append_node_param (p, "bottom", gsk_blend_node_get_bottom_child (node));
         append_node_param (p, "top", gsk_blend_node_get_top_child (node));
+
+        end_node (p);
+      }
+      break;
+
+    case GSK_MASK_NODE:
+      {
+        GskMaskMode mode = gsk_mask_node_get_mask_mode (node);
+
+        start_node (p, "mask", node_name);
+
+        if (mode != GSK_MASK_MODE_ALPHA)
+          {
+            _indent (p);
+            g_string_append_printf (p->str, "mode: %s;\n", get_mask_mode_name (mode));
+          }
+        append_node_param (p, "source", gsk_mask_node_get_source (node));
+        append_node_param (p, "mask", gsk_mask_node_get_mask (node));
 
         end_node (p);
       }
@@ -2990,23 +4995,22 @@ render_node_print (Printer       *p,
       {
         cairo_surface_t *surface = gsk_cairo_node_get_surface (node);
         GByteArray *array;
+        GBytes *bytes;
 
-        start_node (p, "cairo");
+        start_node (p, "cairo", node_name);
         append_rect_param (p, "bounds", &node->bounds);
 
         if (surface != NULL)
           {
             array = g_byte_array_new ();
+#if CAIRO_HAS_PNG_FUNCTIONS
             cairo_surface_write_to_png_stream (surface, cairo_write_array, array);
+#endif
+            bytes = g_byte_array_free_to_bytes (array);
 
-            _indent (p);
-            g_string_append (p->str, "pixels: url(\"data:image/png;base64,");
-            b64 = base64_encode_with_linebreaks (array->data, array->len);
-            append_escaping_newlines (p->str, b64);
-            g_free (b64);
-            g_string_append (p->str, "\");\n");
+            append_bytes_param (p, "pixels", bytes, "image/png");
 
-            g_byte_array_free (array, TRUE);
+            g_bytes_unref (bytes);
 
 #ifdef CAIRO_HAS_SCRIPT_SURFACE
             if (cairo_surface_get_type (surface) == CAIRO_SURFACE_TYPE_RECORDING)
@@ -3019,12 +5023,11 @@ render_node_print (Printer       *p,
 
                 if (cairo_script_from_recording_surface (script, surface) == CAIRO_STATUS_SUCCESS)
                   {
-                    _indent (p);
-                    g_string_append (p->str, "script: url(\"data:;base64,");
-                    b64 = base64_encode_with_linebreaks (array->data, array->len);
-                    append_escaping_newlines (p->str, b64);
-                    g_free (b64);
+                    g_byte_array_ref (array); /* Cairo... see below */
+                    bytes = g_byte_array_free_to_bytes (array);
+                    append_bytes_param (p, "script", bytes, NULL);
                     g_string_append (p->str, "\");\n");
+                    g_bytes_unref (bytes);
                   }
 
                 /* because Cairo is stupid and writes to the device after we finished it,
@@ -3043,10 +5046,38 @@ render_node_print (Printer       *p,
       }
       break;
 
+    case GSK_SUBSURFACE_NODE:
+      {
+        start_node (p, "subsurface", node_name);
+
+        append_node_param (p, "child", gsk_subsurface_node_get_child (node));
+
+        end_node (p);
+      }
+      break;
+
     default:
       g_error ("Unhandled node: %s", g_type_name_from_instance ((GTypeInstance *) node));
       break;
     }
+}
+
+static void
+serialize_color_state (Printer       *p,
+                       GdkColorState *color_state,
+                       const char    *name)
+{
+  const GdkCicp *cicp = gdk_color_state_get_cicp (color_state);
+
+  g_string_append_printf (p->str, "@cicp \"%s\" {\n", name);
+  p->indentation_level ++;
+  append_unsigned_param (p, "primaries", cicp->color_primaries);
+  append_unsigned_param (p, "transfer", cicp->transfer_function);
+  append_unsigned_param (p, "matrix", cicp->matrix_coefficients);
+  if (cicp->range != GDK_CICP_RANGE_FULL)
+    append_enum_param (p, "range", GDK_TYPE_CICP_RANGE, cicp->range);
+  p->indentation_level --;
+  g_string_append (p->str, "}\n");
 }
 
 /**
@@ -3069,8 +5100,16 @@ GBytes *
 gsk_render_node_serialize (GskRenderNode *node)
 {
   Printer p;
+  GBytes *res;
+  GHashTableIter iter;
+  GdkColorState *cs;
+  const char *name;
 
-  printer_init (&p);
+  printer_init (&p, node);
+
+  g_hash_table_iter_init (&iter, p.named_color_states);
+  while (g_hash_table_iter_next (&iter, (gpointer *)&cs, (gpointer *)&name))
+    serialize_color_state (&p, cs, name);
 
   if (gsk_render_node_get_node_type (node) == GSK_CONTAINER_NODE)
     {
@@ -3088,5 +5127,9 @@ gsk_render_node_serialize (GskRenderNode *node)
       render_node_print (&p, node);
     }
 
-  return g_string_free_to_bytes (p.str);
+  res = g_string_free_to_bytes (g_steal_pointer (&p.str));
+
+  printer_clear (&p);
+
+  return res;
 }

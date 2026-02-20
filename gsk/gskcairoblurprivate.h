@@ -21,11 +21,11 @@
  *
  */
 
-#ifndef _GSK_CAIRO_BLUR_H
-#define _GSK_CAIRO_BLUR_H
+#pragma once
 
 #include <gdk/gdk.h>
 #include <cairo.h>
+#include "gdkcolorprivate.h"
 
 G_BEGIN_DECLS
 
@@ -38,17 +38,17 @@ typedef enum {
 
 void            gsk_cairo_blur_surface          (cairo_surface_t *surface,
                                                  double           radius,
-						 GskBlurFlags     flags);
+                                                 GskBlurFlags     flags);
 int             gsk_cairo_blur_compute_pixels   (double           radius) G_GNUC_CONST;
 
 cairo_t *       gsk_cairo_blur_start_drawing    (cairo_t         *cr,
                                                  float            radius,
                                                  GskBlurFlags     blur_flags);
 cairo_t *       gsk_cairo_blur_finish_drawing   (cairo_t         *cr,
+                                                 GdkColorState   *ccs,
                                                  float            radius,
-                                                 const GdkRGBA   *color,
+                                                 const GdkColor  *color,
                                                  GskBlurFlags     blur_flags);
 
 G_END_DECLS
 
-#endif /* _GSK_CAIRO_BLUR_H */

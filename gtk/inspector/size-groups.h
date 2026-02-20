@@ -15,10 +15,9 @@
  * License along with this library. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef _GTK_INSPECTOR_SIZE_GROUPS_H_
-#define _GTK_INSPECTOR_SIZE_GROUPS_H_
+#pragma once
 
-#include <gtk/gtkbox.h>
+#include <gtk/gtkwidget.h>
 
 #define GTK_TYPE_INSPECTOR_SIZE_GROUPS            (gtk_inspector_size_groups_get_type())
 #define GTK_INSPECTOR_SIZE_GROUPS(obj)            (G_TYPE_CHECK_INSTANCE_CAST((obj), GTK_TYPE_INSPECTOR_SIZE_GROUPS, GtkInspectorSizeGroups))
@@ -30,12 +29,15 @@
 
 typedef struct _GtkInspectorSizeGroups
 {
-  GtkBox parent;
+  GtkWidget parent;
+
+  GtkWidget *sw;
+  GtkWidget *groups;
 } GtkInspectorSizeGroups;
 
 typedef struct _GtkInspectorSizeGroupsClass
 {
-  GtkBoxClass parent;
+  GtkWidgetClass parent;
 } GtkInspectorSizeGroupsClass;
 
 G_BEGIN_DECLS
@@ -46,6 +48,5 @@ void  gtk_inspector_size_groups_set_object (GtkInspectorSizeGroups *sl,
 
 G_END_DECLS
 
-#endif // _GTK_INSPECTOR_SIZE_GROUPS_H_
 
 // vim: set et sw=2 ts=2:

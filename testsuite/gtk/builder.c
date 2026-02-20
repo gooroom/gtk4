@@ -25,10 +25,12 @@
 #include <gtk/gtk.h>
 #include <gdk/gdkkeysyms.h>
 
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+
 #ifdef G_OS_WIN32
 # define _BUILDER_TEST_EXPORT __declspec(dllexport)
 #else
-# define _BUILDER_TEST_EXPORT
+# define _BUILDER_TEST_EXPORT __attribute__((visibility("default")))
 #endif
 
 /* exported for GtkBuilder */
@@ -129,6 +131,7 @@ static int after = 0;
 static int object = 0;
 static int object_after = 0;
 
+_BUILDER_TEST_EXPORT
 void /* exported for GtkBuilder */
 signal_normal (GtkWindow *window, GParamSpec *spec)
 {
@@ -139,6 +142,7 @@ signal_normal (GtkWindow *window, GParamSpec *spec)
   normal++;
 }
 
+_BUILDER_TEST_EXPORT
 void /* exported for GtkBuilder */
 signal_after (GtkWindow *window, GParamSpec *spec)
 {
@@ -149,6 +153,7 @@ signal_after (GtkWindow *window, GParamSpec *spec)
   after++;
 }
 
+_BUILDER_TEST_EXPORT
 void /* exported for GtkBuilder */
 signal_object (GtkButton *button, GParamSpec *spec)
 {
@@ -159,6 +164,7 @@ signal_object (GtkButton *button, GParamSpec *spec)
   object++;
 }
 
+_BUILDER_TEST_EXPORT
 void /* exported for GtkBuilder */
 signal_object_after (GtkButton *button, GParamSpec *spec)
 {
@@ -169,6 +175,7 @@ signal_object_after (GtkButton *button, GParamSpec *spec)
   object_after++;
 }
 
+_BUILDER_TEST_EXPORT
 void /* exported for GtkBuilder */
 signal_first (GtkButton *button, GParamSpec *spec)
 {
@@ -176,6 +183,7 @@ signal_first (GtkButton *button, GParamSpec *spec)
   normal = 10;
 }
 
+_BUILDER_TEST_EXPORT
 void /* exported for GtkBuilder */
 signal_second (GtkButton *button, GParamSpec *spec)
 {
@@ -183,6 +191,7 @@ signal_second (GtkButton *button, GParamSpec *spec)
   normal = 20;
 }
 
+_BUILDER_TEST_EXPORT
 void /* exported for GtkBuilder */
 signal_extra (GtkButton *button, GParamSpec *spec)
 {
@@ -190,6 +199,7 @@ signal_extra (GtkButton *button, GParamSpec *spec)
   normal = 30;
 }
 
+_BUILDER_TEST_EXPORT
 void /* exported for GtkBuilder */
 signal_extra2 (GtkButton *button, GParamSpec *spec)
 {
@@ -1495,9 +1505,11 @@ test_cell_view (void)
   g_object_unref (model);
   path = gtk_tree_path_new_first ();
   gtk_cell_view_set_displayed_row (GTK_CELL_VIEW (cellview), path);
+  gtk_tree_path_free (path);
 
   renderers = gtk_cell_layout_get_cells (GTK_CELL_LAYOUT (cellview));
   g_assert_cmpint (g_list_length (renderers), ==, 1);
+  g_list_free (renderers);
 
   window = gtk_builder_get_object (builder, "window1");
   g_assert_nonnull (window);
@@ -1639,7 +1651,7 @@ test_widget (void)
   builder = builder_new_from_string (buffer, -1, NULL);
   button1 = gtk_builder_get_object (builder, "button1");
 
-  g_assert_true (gtk_widget_has_focus (GTK_WIDGET (button1)));
+  g_assert_true (gtk_widget_is_focus (GTK_WIDGET (button1)));
   window1 = gtk_builder_get_object (builder, "window1");
   gtk_window_destroy (GTK_WINDOW (window1));
 
@@ -1988,7 +2000,6 @@ test_pango_attributes (void)
   /* Test errors are set */
   builder = gtk_builder_new ();
   gtk_builder_add_from_string (builder, err_buffer1, -1, &error);
-  label = gtk_builder_get_object (builder, "label1");
   g_assert_error (error, G_MARKUP_ERROR, G_MARKUP_ERROR_MISSING_ATTRIBUTE);
   g_object_unref (builder);
   g_error_free (error);
@@ -1996,8 +2007,6 @@ test_pango_attributes (void)
 
   builder = gtk_builder_new ();
   gtk_builder_add_from_string (builder, err_buffer2, -1, &error);
-  label = gtk_builder_get_object (builder, "label1");
-
   g_assert_error (error, G_MARKUP_ERROR, G_MARKUP_ERROR_UNKNOWN_ATTRIBUTE);
   g_object_unref (builder);
   g_error_free (error);
@@ -2287,7 +2296,6 @@ test_expose_object (void)
 
   menu = gtk_popover_new ();
   builder = gtk_builder_new ();
-  gtk_builder_expose_object (builder, "builder", G_OBJECT (builder));
   gtk_builder_expose_object (builder, "external_menu", G_OBJECT (menu));
   gtk_builder_add_from_string (builder, buffer, -1, &error);
   g_assert_no_error (error);
@@ -2297,7 +2305,6 @@ test_expose_object (void)
 
   g_assert_true (gtk_menu_button_get_popover (GTK_MENU_BUTTON (obj)) == GTK_POPOVER (menu));
 
-  g_object_unref (menu);
   g_object_unref (builder);
 }
 
@@ -2457,6 +2464,8 @@ my_gtk_grid_class_init (MyGtkGridClass *klass)
   gtk_widget_class_set_template (widget_class, template);
   gtk_widget_class_bind_template_child (widget_class, MyGtkGrid, label);
   gtk_widget_class_bind_template_child_private (widget_class, MyGtkGrid, label);
+
+  g_bytes_unref (template);
 }
 
 static void
@@ -2476,6 +2485,9 @@ test_template (void)
   g_assert_true (my_gtk_grid->label == my_gtk_grid->priv->label);
   g_assert_true (GTK_IS_LABEL (my_gtk_grid->label));
   g_assert_true (GTK_IS_LABEL (my_gtk_grid->priv->label));
+
+  g_object_ref_sink (my_gtk_grid);
+  g_object_unref (my_gtk_grid);
 }
 
 _BUILDER_TEST_EXPORT void
@@ -2687,6 +2699,288 @@ test_expressions (void)
     }
 }
 
+#define MY_GTK_BOX_TEMPLATE "\
+<interface>\n\
+ <template class=\"MyGtkBox\" parent=\"GtkWidget\">\n\
+  <child>\n\
+   <object class=\"GtkLabel\" id=\"label\">\n\
+    <property name=\"label\">First</property>\n\
+   </object>\n\
+  </child>\n\
+  <child>\n\
+   <object class=\"GtkLabel\" id=\"label2\">\n\
+    <property name=\"label\">Second</property>\n\
+   </object>\n\
+  </child>\n\
+ </template>\n\
+</interface>\n"
+
+#define MY_TYPE_GTK_BOX (my_gtk_box_get_type ())
+G_DECLARE_FINAL_TYPE    (MyGtkBox, my_gtk_box, MY, GTK_BOX, GtkWidget)
+
+struct _MyGtkBox
+{
+  GtkWidget  parent_instance;
+  GtkLabel  *label;
+  GtkLabel  *label2;
+};
+
+G_DEFINE_TYPE (MyGtkBox, my_gtk_box, GTK_TYPE_WIDGET);
+
+static void
+my_gtk_box_init (MyGtkBox *grid)
+{
+  gtk_widget_init_template (GTK_WIDGET (grid));
+}
+
+static void
+my_gtk_box_dispose (GObject *obj)
+{
+  MyGtkBox  *my_gtk_box = MY_GTK_BOX (obj);
+  GtkWidget *child;
+
+  while ((child = gtk_widget_get_first_child (GTK_WIDGET (my_gtk_box))))
+    gtk_widget_unparent (child);
+
+  G_OBJECT_CLASS (my_gtk_box_parent_class)->dispose (obj);
+}
+
+static void
+my_gtk_box_class_init (MyGtkBoxClass *klass)
+{
+  GBytes *template = g_bytes_new_static (MY_GTK_BOX_TEMPLATE, strlen (MY_GTK_BOX_TEMPLATE));
+  GtkWidgetClass *widget_class = GTK_WIDGET_CLASS (klass);
+
+  gtk_widget_class_set_template (widget_class, template);
+  gtk_widget_class_bind_template_child (widget_class, MyGtkBox, label);
+  gtk_widget_class_bind_template_child (widget_class, MyGtkBox, label2);
+
+  G_OBJECT_CLASS (klass)->dispose = my_gtk_box_dispose;
+
+  g_bytes_unref (template);
+}
+
+typedef struct
+{
+  MyGtkBox *my_gtk_box;
+  guint     destroy_count;
+} BoxDestroyData;
+
+static void
+my_label_destroy (GtkLabel *label, BoxDestroyData *data)
+{
+  g_assert_true (MY_IS_GTK_BOX (data->my_gtk_box));
+  /* Make sure the other label is null if it was disposed first */
+  g_assert_true (!data->my_gtk_box->label2 || GTK_IS_LABEL (data->my_gtk_box->label2));
+  data->destroy_count++;
+}
+
+static void
+my_label2_destroy (GtkLabel *label2, BoxDestroyData *data)
+{
+  g_assert_true (MY_IS_GTK_BOX (data->my_gtk_box));
+  /* Make sure the other label is null if it was disposed first */
+  g_assert_true (!data->my_gtk_box->label || GTK_IS_LABEL (data->my_gtk_box->label));
+  data->destroy_count++;
+}
+
+static void
+test_child_dispose_order (void)
+{
+  BoxDestroyData data = { 0, };
+
+  /* make sure the type we are trying to register does not exist */
+  g_assert_false (g_type_from_name ("MyGtkBox"));
+
+  /* create the template object */
+  data.my_gtk_box = g_object_ref_sink (g_object_new (MY_TYPE_GTK_BOX, NULL));
+
+  /* Check everything is fine */
+  g_assert_true (g_type_from_name ("MyGtkBox"));
+  g_assert_true (MY_IS_GTK_BOX (data.my_gtk_box));
+  g_assert_true (GTK_IS_LABEL (data.my_gtk_box->label));
+  g_assert_true (GTK_IS_LABEL (data.my_gtk_box->label2));
+
+  /* Check if both labels are destroyed */
+  g_signal_connect (data.my_gtk_box->label, "destroy", G_CALLBACK (my_label_destroy), &data);
+  g_signal_connect (data.my_gtk_box->label2, "destroy", G_CALLBACK (my_label2_destroy), &data);
+  g_object_unref (data.my_gtk_box);
+  g_assert_cmpuint (data.destroy_count, ==, 2);
+}
+
+#define MY_GTK_BUILDABLE_TEMPLATE "\
+<interface>\n\
+ <template class=\"MyGtkBuildable\" parent=\"GtkWidget\">\n\
+  <custom/>\n\
+  <custom>\n\
+    <custom/>\n\
+  </custom>\n\
+ </template>\n\
+</interface>\n"
+
+#define MY_TYPE_GTK_BUILDABLE (my_gtk_buildable_get_type ())
+G_DECLARE_FINAL_TYPE          (MyGtkBuildable, my_gtk_buildable, MY, GTK_BUILDABLE, GtkWidget)
+
+struct _MyGtkBuildable
+{
+  GtkWidget parent_instance;
+};
+
+static void my_gtk_buildable_buildable_init (GtkBuildableIface *iface);
+static GtkBuildableIface *parent_buildable_iface;
+
+G_DEFINE_TYPE_WITH_CODE (MyGtkBuildable, my_gtk_buildable, GTK_TYPE_WIDGET,
+                         G_IMPLEMENT_INTERFACE (GTK_TYPE_BUILDABLE,
+                                                my_gtk_buildable_buildable_init));
+
+static void
+my_gtk_buildable_init (MyGtkBuildable *buildable)
+{
+  gtk_widget_init_template (GTK_WIDGET (buildable));
+}
+
+static void
+my_gtk_buildable_class_init (MyGtkBuildableClass *klass)
+{
+  GBytes *template = g_bytes_new_static (MY_GTK_BUILDABLE_TEMPLATE, strlen (MY_GTK_BUILDABLE_TEMPLATE));
+  GtkWidgetClass *widget_class = GTK_WIDGET_CLASS (klass);
+
+  gtk_widget_class_set_template (widget_class, template);
+
+  g_bytes_unref (template);
+}
+
+static const GtkBuildableParser custom_parser = {
+  NULL,
+  NULL,
+  NULL,
+  NULL
+};
+
+static gboolean
+my_gtk_buildable_custom_tag_start (GtkBuildable       *buildable,
+                                   GtkBuilder         *builder,
+                                   GObject            *child,
+                                   const char         *tagname,
+                                   GtkBuildableParser *parser,
+                                   gpointer           *parser_data)
+{
+  if (strcmp (tagname, "custom") == 0) {
+    *parser = custom_parser;
+    *parser_data = NULL;
+
+    return TRUE;
+  }
+
+  return FALSE;
+}
+
+static void
+my_gtk_buildable_custom_finished (GtkBuildable *buildable,
+                                  GtkBuilder   *builder,
+                                  GObject      *child,
+                                  const char   *tagname,
+                                  gpointer      user_data)
+{
+  if (strcmp (tagname, "custom") == 0)
+    return;
+
+  parent_buildable_iface->custom_finished (buildable, builder, child,
+                                           tagname, user_data);
+}
+
+static void
+my_gtk_buildable_buildable_init (GtkBuildableIface *iface)
+{
+  parent_buildable_iface = g_type_interface_peek_parent (iface);
+
+  iface->custom_tag_start = my_gtk_buildable_custom_tag_start;
+  iface->custom_finished = my_gtk_buildable_custom_finished;
+}
+
+static void
+test_buildable (void)
+{
+  MyGtkBuildable *my_gtk_buildable;
+
+  /* make sure the type we are trying to register does not exist */
+  g_assert_false (g_type_from_name ("MyGtkBuildable"));
+
+  /* create the template object */
+  my_gtk_buildable = g_object_new (MY_TYPE_GTK_BUILDABLE, NULL);
+
+  /* Check everything is fine */
+  g_assert_true (g_type_from_name ("MyGtkBuildable"));
+  g_assert_true (MY_IS_GTK_BUILDABLE (my_gtk_buildable));
+
+  g_object_ref_sink (my_gtk_buildable);
+  g_object_unref (my_gtk_buildable);
+}
+
+
+static GFile *
+builder_object_get_file_property (GtkBuilder  *builder, const gchar *object_id)
+{
+  GObject *obj = gtk_builder_get_object (builder, object_id);
+  GFile *value = NULL;
+
+  g_assert_nonnull (obj);
+
+  g_object_get (obj, "file", &value, NULL);
+  g_assert_nonnull (value);
+
+  g_assert_true (g_type_is_a (G_OBJECT_TYPE (value), G_TYPE_FILE));
+
+  return value;
+}
+
+static void
+test_picture (void)
+{
+  GtkBuilder *builder;
+  GError *error = NULL;
+  GFile *file_path, *file_uri;
+  gchar *contents = NULL;
+  gchar *path, *uri;
+
+  /* Load from file so builder knows where to read the files from */
+  path = g_test_build_filename (G_TEST_DIST, "ui", "picture.ui", NULL);
+  builder = gtk_builder_new ();
+  gtk_builder_add_from_file (builder, path, &error);
+  if (error)
+    {
+      g_print ("ERROR: %s", error->message);
+      g_error_free (error);
+    }
+  g_assert_null (error);
+
+  file_path = builder_object_get_file_property (builder, "relative_path");
+  path = g_file_get_path (file_path);
+  g_assert_nonnull (path);
+
+  /* Check path is absolute */
+  g_assert_true (g_path_is_absolute (path));
+
+  /* Check contents can be loaded */
+  g_assert_true (g_file_load_contents (file_path, NULL, &contents, NULL, NULL, NULL));
+  g_free (contents);
+
+  file_uri = builder_object_get_file_property (builder, "relative_uri");
+  uri = g_file_get_uri (file_uri);
+  g_assert_nonnull (uri);
+
+  /* Check uri is absolute */
+  g_assert_true (g_str_has_prefix (uri, "file://"));
+  g_assert_true (g_path_is_absolute (uri + strlen("file://")));
+
+  g_assert_true (g_file_load_contents (file_uri, NULL, &contents, NULL, NULL, NULL));
+  g_free (contents);
+
+  g_object_unref (builder);
+  g_free (path);
+  g_free (uri);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -2734,6 +3028,9 @@ main (int argc, char **argv)
   g_test_add_func ("/Builder/Shortcuts", test_shortcuts);
   g_test_add_func ("/Builder/Transforms", test_transforms);
   g_test_add_func ("/Builder/Expressions", test_expressions);
+  g_test_add_func ("/Builder/Child Dispose Order", test_child_dispose_order);
+  g_test_add_func ("/Builder/Buildable", test_buildable);
+  g_test_add_func ("/Builder/Picture", test_picture);
 
   return g_test_run();
 }

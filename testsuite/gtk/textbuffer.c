@@ -21,7 +21,7 @@
 #include <string.h>
 
 #include <gtk/gtk.h>
-#include "gtk/gtktexttypes.h" /* Private header, for UNKNOWN_CHAR */
+#include "gtk/gtktexttypesprivate.h" /* Private header, for UNKNOWN_CHAR */
 #include "gtk/gtktextbufferprivate.h" /* Private header */
 
 static void
@@ -604,32 +604,6 @@ run_tests (GtkTextBuffer *buffer)
   check_specific_tag (buffer, "end_tag");
 }
 
-
-static const char  *book_closed_xpm[] = {
-"16 16 6 1",
-"       c None s None",
-".      c black",
-"X      c red",
-"o      c yellow",
-"O      c #808080",
-"#      c white",
-"                ",
-"       ..       ",
-"     ..XX.      ",
-"   ..XXXXX.     ",
-" ..XXXXXXXX.    ",
-".ooXXXXXXXXX.   ",
-"..ooXXXXXXXXX.  ",
-".X.ooXXXXXXXXX. ",
-".XX.ooXXXXXX..  ",
-" .XX.ooXXX..#O  ",
-"  .XX.oo..##OO. ",
-"   .XX..##OO..  ",
-"    .X.#OO..    ",
-"     ..O..      ",
-"      ..        ",
-"                "};
-
 static void
 fill_buffer (GtkTextBuffer *buffer)
 {
@@ -638,7 +612,6 @@ fill_buffer (GtkTextBuffer *buffer)
   GdkRGBA color2;
   GtkTextIter iter;
   GtkTextIter iter2;
-  GdkPixbuf *pixbuf;
   GdkTexture *texture;
   int i;
 
@@ -676,8 +649,7 @@ fill_buffer (GtkTextBuffer *buffer)
                               "font", "-*-courier-bold-r-*-*-10-*-*-*-*-*-*-*",
                               NULL);
 
-  pixbuf = gdk_pixbuf_new_from_xpm_data (book_closed_xpm);
-  texture = gdk_texture_new_for_pixbuf (pixbuf);
+  texture = gdk_texture_new_from_resource ("/org/gtk/libgtk/icons/16x16/actions/audio-volume-high.png");
 
   g_assert_nonnull (texture);
 
@@ -789,7 +761,6 @@ fill_buffer (GtkTextBuffer *buffer)
 
   gtk_text_buffer_apply_tag (buffer, tag, &iter, &iter2);
 
-  g_object_unref (pixbuf);
   g_object_unref (texture);
 }
 
@@ -1770,7 +1741,7 @@ test_undo2 (void)
   g_object_unref (buffer);
 }
 
-/* Simulate typing, check that words get batched togethe */
+/* Simulate typing, check that words get batched together */
 static void
 test_undo3 (void)
 {
@@ -1820,6 +1791,86 @@ test_undo3 (void)
 }
 
 static void
+test_undo4 (void)
+{
+  GtkTextBuffer *buffer;
+  int count;
+
+  buffer = gtk_text_buffer_new (NULL);
+
+  gtk_text_buffer_insert_interactive_at_cursor (buffer, "0\n", -1, TRUE);
+  gtk_text_buffer_insert_interactive_at_cursor (buffer, "1\n", -1, TRUE);
+  gtk_text_buffer_insert_interactive_at_cursor (buffer, "2\n", -1, TRUE);
+  gtk_text_buffer_insert_interactive_at_cursor (buffer, "3\n", -1, TRUE);
+  gtk_text_buffer_insert_interactive_at_cursor (buffer, "4\n", -1, TRUE);
+
+  check_buffer_contents (buffer, "0\n1\n2\n3\n4\n");
+
+  count = 0;
+  while (gtk_text_buffer_get_can_undo (buffer))
+    {
+      count++;
+      gtk_text_buffer_undo (buffer);
+    }
+
+  g_assert_cmpint (count, ==, 5);
+
+  check_buffer_contents (buffer, "");
+
+  count = 0;
+  while (gtk_text_buffer_get_can_redo (buffer))
+    {
+      count++;
+      gtk_text_buffer_redo (buffer);
+    }
+
+  g_assert_cmpint (count, ==, 5);
+
+  check_buffer_contents (buffer, "0\n1\n2\n3\n4\n");
+
+  g_object_unref (buffer);
+}
+
+static void
+test_undo5 (void)
+{
+  GtkTextBuffer *buffer;
+  int count;
+  GtkTextIter start, end;
+
+  buffer = gtk_text_buffer_new (NULL);
+
+  gtk_text_buffer_set_text (buffer, "0\n1\n2\n3\n4\n", -1);
+
+  check_buffer_contents (buffer, "0\n1\n2\n3\n4\n");
+
+  count = 0;
+  while (TRUE)
+    {
+      gtk_text_buffer_get_end_iter (buffer, &end);
+      start = end;
+      if (!gtk_text_iter_backward_line (&start))
+        break;
+      count++;
+      gtk_text_buffer_begin_user_action (buffer);
+      gtk_text_buffer_delete_interactive (buffer, &start, &end, TRUE);
+      gtk_text_buffer_end_user_action (buffer);
+    }
+
+  g_assert_cmpint (count, ==, 5);
+
+  check_buffer_contents (buffer, "");
+
+  g_assert_true (gtk_text_buffer_get_can_undo (buffer));
+
+  gtk_text_buffer_undo (buffer);
+
+  check_buffer_contents (buffer, "0\n1\n2\n3\n4\n");
+
+  g_object_unref (buffer);
+}
+
+static void
 test_serialize_wrap_mode (void)
 {
   GtkTextBuffer *buffer = gtk_text_buffer_new (NULL);
@@ -1853,24 +1904,18 @@ test_serialize_wrap_mode (void)
   for (i = 0; i < G_N_ELEMENTS (values); i++)
     {
       /* Each line has a { wrap-mode: name } run */
-      GVariantBuilder expected_builder = G_VARIANT_BUILDER_INIT (G_VARIANT_TYPE ("a{ss}"));
-      g_variant_builder_add (&expected_builder, "{ss}", "wrap-mode", values[i].name);
-
-      GVariant *expected = g_variant_builder_end (&expected_builder);
-
-      GVariantBuilder result_builder = G_VARIANT_BUILDER_INIT (G_VARIANT_TYPE ("a{ss}"));
       int run_start, run_end;
 
-      gtk_text_buffer_get_run_attributes (buffer, &result_builder, 2 * i, &run_start, &run_end);
+      GHashTable *attrs = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
 
-      GVariant *result = g_variant_builder_end (&result_builder);
+      gtk_text_buffer_add_run_attributes (buffer, 2 * i, attrs, &run_start, &run_end);
 
       g_assert_cmpint (run_start, ==, 2 * i);
       g_assert_cmpint (run_end, ==, 2 * (i + 1));
-      g_assert_cmpvariant (result, expected);
 
-      g_variant_unref (result);
-      g_variant_unref (expected);
+      const char *result = g_hash_table_lookup (attrs, "wrap-mode");
+      g_assert_cmpstr (result, ==, values[i].name);
+      g_hash_table_unref (attrs);
     }
 
   g_assert_finalize_object (buffer);
@@ -1879,10 +1924,10 @@ test_serialize_wrap_mode (void)
 int
 main (int argc, char** argv)
 {
-  /* First, we turn on btree debugging. */
-  gtk_set_debug_flags (gtk_get_debug_flags () | GTK_DEBUG_TEXT);
-
   gtk_test_init (&argc, &argv);
+
+  /* Turn on btree debugging */
+  gtk_set_debug_flags (gtk_get_debug_flags () | GTK_DEBUG_TEXT);
 
   g_test_add_func ("/TextBuffer/UTF8 unknown char", test_utf8);
   g_test_add_func ("/TextBuffer/Line separator", test_line_separator);
@@ -1901,6 +1946,8 @@ main (int argc, char** argv)
   g_test_add_func ("/TextBuffer/Undo 1", test_undo1);
   g_test_add_func ("/TextBuffer/Undo 2", test_undo2);
   g_test_add_func ("/TextBuffer/Undo 3", test_undo3);
+  g_test_add_func ("/TextBuffer/Undo 4", test_undo4);
+  g_test_add_func ("/TextBuffer/Undo 5", test_undo5);
   g_test_add_func ("/TextBuffer/Serialize wrap-mode", test_serialize_wrap_mode);
 
   return g_test_run();

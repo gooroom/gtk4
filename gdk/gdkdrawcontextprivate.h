@@ -18,10 +18,14 @@
  * License along with this library. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef __GDK_DRAW_CONTEXT_PRIVATE__
-#define __GDK_DRAW_CONTEXT_PRIVATE__
+#pragma once
 
 #include "gdkdrawcontext.h"
+
+#include "gdkcolorstateprivate.h"
+#include "gdkmemoryformatprivate.h"
+
+#include <graphene.h>
 
 G_BEGIN_DECLS
 
@@ -41,18 +45,33 @@ struct _GdkDrawContextClass
   GObjectClass parent_class;
 
   void                  (* begin_frame)                         (GdkDrawContext         *context,
-                                                                 gboolean                prefers_high_depth,
-                                                                 cairo_region_t         *update_area);
+                                                                 GdkMemoryDepth          depth,
+                                                                 cairo_region_t         *update_area,
+                                                                 GdkColorState         **out_color_state,
+                                                                 GdkMemoryDepth         *out_depth);
   void                  (* end_frame)                           (GdkDrawContext         *context,
                                                                  cairo_region_t         *painted);
+  void                  (* empty_frame)                         (GdkDrawContext         *context);
   void                  (* surface_resized)                     (GdkDrawContext         *context);
 };
 
 void                    gdk_draw_context_surface_resized        (GdkDrawContext         *context);
 
 void                    gdk_draw_context_begin_frame_full       (GdkDrawContext         *context,
-                                                                 gboolean                prefers_high_depth,
-                                                                 const cairo_region_t   *region);
+                                                                 GdkMemoryDepth          depth,
+                                                                 const cairo_region_t   *region,
+                                                                 const graphene_rect_t  *opaque);
+void                    gdk_draw_context_end_frame_full         (GdkDrawContext         *context);
+
+void                    gdk_draw_context_empty_frame            (GdkDrawContext         *context);
+
+const cairo_region_t *  gdk_draw_context_get_render_region      (GdkDrawContext         *self);
+GdkColorState *         gdk_draw_context_get_color_state        (GdkDrawContext         *self);
+GdkMemoryDepth          gdk_draw_context_get_depth              (GdkDrawContext         *self);
+void                    gdk_draw_context_get_buffer_size        (GdkDrawContext         *self,
+                                                                 guint                  *out_width,
+                                                                 guint                  *out_height);
+
+
 G_END_DECLS
 
-#endif /* __GDK__DRAW_CONTEXT_PRIVATE__ */

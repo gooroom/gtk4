@@ -16,8 +16,7 @@
  * License along with this library. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef __GTK_KINETIC_SCROLLING_H__
-#define __GTK_KINETIC_SCROLLING_H__
+#pragma once
 
 #include <glib.h>
 
@@ -32,7 +31,8 @@ typedef enum {
 
 typedef struct _GtkKineticScrolling GtkKineticScrolling;
 
-GtkKineticScrolling *    gtk_kinetic_scrolling_new  (double                lower,
+GtkKineticScrolling *    gtk_kinetic_scrolling_new  (gint64                frame_time,
+                                                     double                lower,
                                                      double                upper,
                                                      double                overshoot_width,
                                                      double                decel_friction,
@@ -46,7 +46,7 @@ GtkKineticScrollingChange gtk_kinetic_scrolling_update_size (GtkKineticScrolling
                                                              double               upper);
 
 gboolean                 gtk_kinetic_scrolling_tick (GtkKineticScrolling  *data,
-                                                     double                time_delta,
+                                                     gint64                frame_time,
                                                      double               *position,
                                                      double               *velocity);
 
@@ -54,4 +54,3 @@ void                     gtk_kinetic_scrolling_stop (GtkKineticScrolling  *data)
 
 G_END_DECLS
 
-#endif /* __GTK_KINETIC_SCROLLING_H__ */

@@ -21,22 +21,22 @@
 /**
  * GtkShortcutController:
  *
- * `GtkShortcutController` is an event controller that manages shortcuts.
+ * Manages keyboard shortcuts and their activation.
  *
  * Most common shortcuts are using this controller implicitly, e.g. by
- * adding a mnemonic underline to a `GtkLabel`, or by installing a key
+ * adding a mnemonic underline to a [class@Gtk.Label], or by installing a key
  * binding using [method@Gtk.WidgetClass.add_binding], or by adding accelerators
  * to global actions using [method@Gtk.Application.set_accels_for_action].
  *
  * But it is possible to create your own shortcut controller, and add
  * shortcuts to it.
  *
- * `GtkShortcutController` implements `GListModel` for querying the
+ * `GtkShortcutController` implements [iface@Gio.ListModel] for querying the
  * shortcuts that have been added to it.
  *
- * # GtkShortcutController as a GtkBuildable
+ * # GtkShortcutController as GtkBuildable
  *
- * `GtkShortcutControllers` can be creates in ui files to set up
+ * `GtkShortcutController`s can be created in [class@Gtk.Builder] ui files, to set up
  * shortcuts in the same place as the widgets.
  *
  * An example of a UI definition fragment with `GtkShortcutController`:
@@ -57,8 +57,8 @@
  * ```
  *
  * This example creates a [class@Gtk.ActivateAction] for triggering the
- * `activate` signal of the `GtkButton`. See [ctor@Gtk.ShortcutAction.parse_string]
- * for the syntax for other kinds of `GtkShortcutAction`. See
+ * `activate` signal of the [class@Gtk.Button]. See [ctor@Gtk.ShortcutAction.parse_string]
+ * for the syntax for other kinds of [class@Gtk.ShortcutAction]. See
  * [ctor@Gtk.ShortcutTrigger.parse_string] to learn more about the syntax
  * for triggers.
  */
@@ -407,7 +407,6 @@ gtk_shortcut_controller_run_controllers (GtkEventController *controller,
       data->widget = widget;
     }
 
-#ifdef G_ENABLE_DEBUG
   if (GTK_DEBUG_CHECK (KEYBINDINGS))
     {
       g_message ("Found %u shortcuts triggered %s by %s %u %u",
@@ -417,7 +416,6 @@ gtk_shortcut_controller_run_controllers (GtkEventController *controller,
                  gdk_key_event_get_keyval (event),
                  gdk_event_get_modifier_state (event));
     }
-#endif
 
   if (!shortcuts)
     return retval;
@@ -596,7 +594,7 @@ gtk_shortcut_controller_class_init (GtkShortcutControllerClass *klass)
                         G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
 
   /**
-   * GtkShortcutController:mnemonic-modifiers: (attributes org.gtk.Property.get=gtk_shortcut_controller_get_mnemonics_modifiers org.gtk.Property.set=gtk_shortcut_controller_set_mnemonics_modifiers)
+   * GtkShortcutController:mnemonic-modifiers: (getter get_mnemonics_modifiers) (setter set_mnemonics_modifiers)
    *
    * The modifiers that need to be pressed to allow mnemonics activation.
    */
@@ -629,7 +627,7 @@ gtk_shortcut_controller_class_init (GtkShortcutControllerClass *klass)
                        G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
 
   /**
-   * GtkShortcutController:scope: (attributes org.gtk.Property.get=gtk_shortcut_controller_get_scope org.gtk.Property.set=gtk_shortcut_controller_set_scope)
+   * GtkShortcutController:scope:
    *
    * What scope the shortcuts will be handled in.
    */
@@ -859,7 +857,7 @@ gtk_shortcut_controller_remove_shortcut (GtkShortcutController  *self,
 }
 
 /**
- * gtk_shortcut_controller_set_scope: (attributes org.gtk.Method.set_property=scope)
+ * gtk_shortcut_controller_set_scope:
  * @self: a `GtkShortcutController`
  * @scope: the new scope to use
  *
@@ -898,7 +896,7 @@ gtk_shortcut_controller_set_scope (GtkShortcutController *self,
 }
 
 /**
- * gtk_shortcut_controller_get_scope: (attributes org.gtk.Method.get_property=scope)
+ * gtk_shortcut_controller_get_scope:
  * @self: a `GtkShortcutController`
  *
  * Gets the scope for when this controller activates its shortcuts.
@@ -916,7 +914,7 @@ gtk_shortcut_controller_get_scope (GtkShortcutController *self)
 }
 
 /**
- * gtk_shortcut_controller_set_mnemonics_modifiers: (attributes org.gtk.Method.set_property=mnemonic-modifiers)
+ * gtk_shortcut_controller_set_mnemonics_modifiers: (set-property mnemonic-modifiers)
  * @self: a `GtkShortcutController`
  * @modifiers: the new mnemonics_modifiers to use
  *
@@ -949,7 +947,7 @@ gtk_shortcut_controller_set_mnemonics_modifiers (GtkShortcutController *self,
 }
 
 /**
- * gtk_shortcut_controller_get_mnemonics_modifiers: (attributes org.gtk.Method.get_property=mnemonic-modifiers)
+ * gtk_shortcut_controller_get_mnemonics_modifiers: (get-property mnemonic-modifiers)
  * @self: a `GtkShortcutController`
  *
  * Gets the mnemonics modifiers for when this controller activates its shortcuts.

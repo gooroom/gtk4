@@ -431,13 +431,13 @@ Suspendisse feugiat quam quis dolor accumsan cursus.</property>
   </object>
   <object class="GtkApplicationWindow" id="window">
     <property name="title">GTK Widget Factory</property>
-    <child type="titlebar">
+    <property name="titlebar">
       <object class="GtkHeaderBar" id="headerbar1">
-        <child type="title">
+        <property name="title-widget">
           <object class="GtkStackSwitcher" id="stack_switcher">
             <property name="stack">toplevel_stack</property>
           </object>
-        </child>
+        </property>
         <child type="end">
           <object class="GtkMenuButton" id="gear_menu_button">
             <property name="valign">3</property>
@@ -464,8 +464,8 @@ Suspendisse feugiat quam quis dolor accumsan cursus.</property>
           </object>
         </child>
       </object>
-    </child>
-    <child>
+    </property>
+    <property name="child">
       <object class="GtkBox" id="box1">
         <property name="orientation">1</property>
         <property name="margin-start">10</property>
@@ -1048,30 +1048,30 @@ Suspendisse feugiat quam quis dolor accumsan cursus.</property>
                             <property name="hexpand">1</property>
                             <child>
                               <object class="GtkFrame">
-                                <child>
+                                <property name="child">
                                   <object class="GtkVideo">
                                     <property name="autoplay">1</property>
                                     <property name="loop">1</property>
                                     <property name="file">resource:///org/gtk/WidgetFactory4/gtk-logo.webm</property>
                                   </object>
-                                </child>
+                                </property>
                               </object>
                             </child>
                             <child>
                               <object class="GtkFrame">
-                                <child type="label">
+                                <property name="label-widget">
                                   <object class="GtkLabel" id="label1">
                                     <property name="label" translatable="1">&lt;b&gt;Text Styles&lt;/b&gt;</property>
                                     <property name="use-markup">1</property>
                                   </object>
-                                </child>
-                                <child>
+                                </property>
+                                <property name="child">
                                   <object class="GtkScrolledWindow">
                                     <property name="vexpand">1</property>
                                     <property name="hscrollbar-policy">2</property>
                                     <property name="propagate-natural-height">1</property>
                                     <property name="propagate-natural-width">1</property>
-                                    <child>
+                                    <property name="child">
                                       <object class="GtkBox">
                                         <property name="orientation">1</property>
                                         <property name="spacing">10</property>
@@ -1148,9 +1148,9 @@ Suspendisse feugiat quam quis dolor accumsan cursus.</property>
                                           </object>
                                         </child>
                                       </object>
-                                    </child>
+                                    </property>
                                   </object>
-                                </child>
+                                </property>
                               </object>
                             </child>
                           </object>
@@ -1166,7 +1166,7 @@ Suspendisse feugiat quam quis dolor accumsan cursus.</property>
                                 <property name="vscrollbar-policy">0</property>
                                 <property name="has-frame">1</property>
                                 <property name="vexpand">1</property>
-                                <child>
+                                <property name="child">
                                   <object class="GtkTreeView" id="treeview1">
                                     <property name="model">liststore1</property>
                                     <property name="headers-clickable">0</property>
@@ -1233,21 +1233,21 @@ Suspendisse feugiat quam quis dolor accumsan cursus.</property>
                                       </object>
                                     </child>
                                   </object>
-                                </child>
+                                </property>
                               </object>
                             </child>
                             <child>
                               <object class="GtkScrolledWindow" id="scrolledwindow2">
                                 <property name="has-frame">1</property>
                                 <property name="vexpand">1</property>
-                                <child>
+                                <property name="child">
                                   <object class="GtkTextView" id="textview1">
                                     <property name="buffer">textbuffer1</property>
                                     <property name="wrap-mode">2</property>
                                     <property name="left-margin">10</property>
                                     <property name="right-margin">10</property>
                                   </object>
-                                </child>
+                                </property>
                               </object>
                             </child>
                           </object>
@@ -1263,9 +1263,9 @@ Suspendisse feugiat quam quis dolor accumsan cursus.</property>
                             <child>
                               <object class="GtkNotebookPage">
                                 <property name="child">
-                                  <object class="GtkPicture">
-                                    <property name="file">resource:///org/gtk/WidgetFactory4/sunset.jpg</property>
+                                  <object class="GtkPicture" id="notebook_sunset">
                                     <property name="content-fit">cover</property>
+                                    <property name="alternative-text">Sunset on the pond</property>
                                     <child>
                                       <object class="GtkDragSource">
                                         <signal name="prepare" handler="on_picture_drag_prepare" swapped="no"/>
@@ -1290,8 +1290,8 @@ Suspendisse feugiat quam quis dolor accumsan cursus.</property>
                             <child>
                               <object class="GtkNotebookPage">
                                 <property name="child">
-                                  <object class="GtkPicture">
-                                    <property name="file">resource:///org/gtk/WidgetFactory4/nyc.jpg</property>
+                                  <object class="GtkPicture" id="notebook_nyc">
+                                    <property name="alternative-text">New York from above</property>
                                     <child>
                                       <object class="GtkDragSource">
                                         <signal name="prepare" handler="on_picture_drag_prepare" swapped="no"/>
@@ -1316,8 +1316,8 @@ Suspendisse feugiat quam quis dolor accumsan cursus.</property>
                             <child>
                               <object class="GtkNotebookPage">
                                 <property name="child">
-                                  <object class="GtkPicture">
-                                    <property name="file">resource:///org/gtk/WidgetFactory4/beach.jpg</property>
+                                  <object class="GtkPicture" id="notebook_beach">
+                                    <property name="alternative-text">Rodeo beach</property>
                                     <child>
                                       <object class="GtkDragSource">
                                         <signal name="prepare" handler="on_picture_drag_prepare" swapped="no"/>
@@ -1506,12 +1506,12 @@ Suspendisse feugiat quam quis dolor accumsan cursus.</property>
                         <property name="transition-type">9</property>
                         <property name="halign">3</property>
                         <property name="valign">1</property>
-                        <child>
+                        <property name="child">
                           <object class="GtkFrame" id="page2frame">
                             <style>
                               <class name="app-notification"/>
                             </style>
-                            <child>
+                            <property name="child">
                               <object class="GtkBox" id="page2box">
                                 <property name="spacing">20</property>
                                 <property name="margin-start">10</property>
@@ -1539,12 +1539,12 @@ Suspendisse feugiat quam quis dolor accumsan cursus.</property>
                                   </object>
                                 </child>
                               </object>
-                            </child>
+                            </property>
                           </object>
-                        </child>
+                        </property>
                       </object>
                     </child>
-                    <child>
+                    <property name="child">
                       <object class="GtkBox">
                         <property name="spacing">10</property>
                         <child>
@@ -1575,6 +1575,9 @@ Suspendisse feugiat quam quis dolor accumsan cursus.</property>
                                     <property name="valign">3</property>
                                     <child>
                                       <object class="GtkVolumeButton">
+                                        <accessibility>
+                                          <property name="label" translatable="1">Volume</property>
+                                        </accessibility>
                                         <property name="orientation">1</property>
                                         <property name="valign">3</property>
                                         <property name="value">.5</property>
@@ -1587,6 +1590,9 @@ Suspendisse feugiat quam quis dolor accumsan cursus.</property>
                                     </child>
                                     <child>
                                       <object class="GtkScaleButton" id="mic-button">
+                                        <accessibility>
+                                          <property name="label" translatable="1">Microphone gain</property>
+                                        </accessibility>
                                         <property name="has-tooltip">1</property>
                                         <property name="icons">microphone-sensitivity-muted-symbolic
 microphone-sensitivity-high-symbolic
@@ -1608,7 +1614,7 @@ microphone-sensitivity-medium-symbolic</property>
                             </child>
                             <child>
                               <object class="GtkFrame" id="page2frame1">
-                                <child>
+                                <property name="child">
                                   <object class="GtkBox">
                                     <property name="orientation">1</property>
                                     <child>
@@ -1623,13 +1629,13 @@ microphone-sensitivity-medium-symbolic</property>
                                             <property name="child">
                                               <object class="GtkScrolledWindow" id="swo">
                                                 <property name="hscrollbar-policy">2</property>
-                                                <child>
+                                                <property name="child">
                                                   <object class="GtkTextView" id="tvo">
                                                     <property name="buffer">textbuffer2</property>
                                                     <property name="left-margin">10</property>
                                                     <property name="right-margin">10</property>
                                                   </object>
-                                                </child>
+                                                </property>
                                               </object>
                                             </property>
                                           </object>
@@ -1671,7 +1677,7 @@ microphone-sensitivity-medium-symbolic</property>
                                       </object>
                                     </child>
                                   </object>
-                                </child>
+                                </property>
                               </object>
                             </child>
                             <child>
@@ -1681,7 +1687,7 @@ microphone-sensitivity-medium-symbolic</property>
                                 <property name="min-content-height">200</property>
                                 <property name="hexpand">0</property>
                                 <property name="vexpand">1</property>
-                                <child>
+                                <property name="child">
                                   <object class="GtkListBox" id="listbox">
                                     <property name="selection-mode">0</property>
                                     <property name="show-separators">1</property>
@@ -1871,7 +1877,7 @@ microphone-sensitivity-medium-symbolic</property>
                                       </object>
                                     </child>
                                   </object>
-                                </child>
+                                </property>
                               </object>
                             </child>
                           </object>
@@ -1882,7 +1888,7 @@ microphone-sensitivity-medium-symbolic</property>
                             <property name="spacing">10</property>
                             <child>
                               <object class="GtkFrame" id="page2frame2">
-                                <child>
+                                <property name="child">
                                   <object class="GtkBox">
                                     <property name="orientation">1</property>
                                     <child>
@@ -1938,9 +1944,9 @@ microphone-sensitivity-medium-symbolic</property>
                                     </child>
                                     <child>
                                       <object class="GtkSearchBar" id="searchbar">
-                                        <child>
+                                        <property name="child">
                                           <object class="GtkSearchEntry"/>
-                                        </child>
+                                        </property>
                                       </object>
                                     </child>
                                     <child>
@@ -1961,7 +1967,7 @@ microphone-sensitivity-medium-symbolic</property>
                                     <child>
                                       <object class="GtkScrolledWindow">
                                         <property name="vexpand">1</property>
-                                        <child>
+                                        <property name="child">
                                           <object class="MyTextView" id="text3">
                                             <property name="visible">True</property>
                                             <property name="buffer">textbuffer1</property>
@@ -1969,7 +1975,7 @@ microphone-sensitivity-medium-symbolic</property>
                                             <property name="left-margin">10</property>
                                             <property name="right-margin">10</property>
                                           </object>
-                                        </child>
+                                        </property>
                                       </object>
                                     </child>
                                     <child>
@@ -1979,7 +1985,7 @@ microphone-sensitivity-medium-symbolic</property>
                                       <object class="GtkStatusbar" id="statusbar"/>
                                     </child>
                                   </object>
-                                </child>
+                                </property>
                               </object>
                             </child>
                             <child>
@@ -1993,47 +1999,47 @@ microphone-sensitivity-medium-symbolic</property>
                                       <object class="GtkFrame" id="panedframe1">
                                         <property name="hexpand">1</property>
                                         <property name="vexpand">1</property>
-                                        <child>
+                                        <property name="child">
                                           <object class="GtkPaned">
                                             <style>
                                               <class name="view"/>
                                             </style>
-                                            <child>
+                                            <property name="start-child">
                                               <object class="GtkLabel">
                                                 <property name="label">Left</property>
                                               </object>
-                                            </child>
-                                            <child>
+                                            </property>
+                                            <property name="end-child">
                                               <object class="GtkLabel">
                                                 <property name="label">Right</property>
                                               </object>
-                                            </child>
+                                            </property>
                                           </object>
-                                        </child>
+                                        </property>
                                       </object>
                                     </child>
                                     <child>
                                       <object class="GtkFrame" id="panedframe2">
                                         <property name="hexpand">1</property>
                                         <property name="vexpand">1</property>
-                                        <child>
+                                        <property name="child">
                                           <object class="GtkPaned">
                                             <property name="orientation">1</property>
                                             <style>
                                               <class name="view"/>
                                             </style>
-                                            <child>
+                                            <property name="start-child">
                                               <object class="GtkLabel">
                                                 <property name="label">Top</property>
                                               </object>
-                                            </child>
-                                            <child>
+                                            </property>
+                                            <property name="end-child">
                                               <object class="GtkLabel">
                                                 <property name="label">Bottom</property>
                                               </object>
-                                            </child>
+                                            </property>
                                           </object>
-                                        </child>
+                                        </property>
                                       </object>
                                     </child>
                                   </object>
@@ -2054,7 +2060,7 @@ microphone-sensitivity-medium-symbolic</property>
                             <child>
                               <object class="GtkExpander" id="expander1">
                                 <property name="expanded">1</property>
-                                <child>
+                                <property name="child">
                                   <object class="GtkBox">
                                     <property name="orientation">1</property>
                                     <child>
@@ -2062,7 +2068,7 @@ microphone-sensitivity-medium-symbolic</property>
                                         <property name="has-frame">1</property>
                                         <property name="margin-top">6</property>
                                         <property name="height-request">226</property>
-                                        <child>
+                                        <property name="child">
                                           <object class="GtkIconView" id="iconview1">
                                             <property name="selection-mode">3</property>
                                             <property name="model">iconsmodel</property>
@@ -2073,7 +2079,7 @@ microphone-sensitivity-medium-symbolic</property>
                                               </attributes>
                                             </child>
                                           </object>
-                                        </child>
+                                        </property>
                                       </object>
                                     </child>
                                     <child>
@@ -2105,12 +2111,12 @@ microphone-sensitivity-medium-symbolic</property>
                                       </object>
                                     </child>
                                   </object>
-                                </child>
-                                <child type="label">
+                                </property>
+                                <property name="label-widget">
                                   <object class="GtkLabel" id="label19">
                                     <property name="label" translatable="1">Expander</property>
                                   </object>
-                                </child>
+                                </property>
                               </object>
                             </child>
                             <child>
@@ -2140,7 +2146,7 @@ microphone-sensitivity-medium-symbolic</property>
                           </object>
                         </child>
                       </object>
-                    </child>
+                    </property>
                   </object>
                 </property>
               </object>
@@ -2167,7 +2173,7 @@ microphone-sensitivity-medium-symbolic</property>
                                 <property name="vscrollbar-policy">0</property>
                                 <property name="height-request">300</property>
                                 <property name="has-frame">1</property>
-                                <child>
+                                <property name="child">
                                   <object class="GtkTreeView" id="charletree">
                                     <property name="enable-grid-lines">2</property>
                                     <property name="enable-tree-lines">1</property>
@@ -2212,7 +2218,7 @@ microphone-sensitivity-medium-symbolic</property>
                                       </object>
                                     </child>
                                   </object>
-                                </child>
+                                </property>
                               </object>
                             </child>
                             <child>
@@ -2230,12 +2236,12 @@ microphone-sensitivity-medium-symbolic</property>
                             <property name="hscrollbar-policy">2</property>
                             <property name="vexpand">1</property>
                             <property name="has-frame">1</property>
-                            <child>
+                            <property name="child">
                               <object class="GtkListBox" id="munsell">
                                 <property name="selection-mode">3</property>
                                 <property name="activate-on-single-click">0</property>
                               </object>
-                            </child>
+                            </property>
                           </object>
                         </child>
                       </object>
@@ -2247,47 +2253,55 @@ microphone-sensitivity-medium-symbolic</property>
                         <child>
                           <object class="GtkBox">
                             <property name="spacing">6</property>
+                            <property name="valign">center</property>
                             <child>
                               <object class="GtkBox" id="lockbox">
                                 <property name="hexpand">1</property>
                                 <property name="spacing">6</property>
+                                <property name="valign">center</property>
                                 <child>
                                   <object class="GtkMenuButton" id="open_menubutton">
                                     <property name="halign">3</property>
                                     <property name="popover">open_popover</property>
                                     <property name="label">Open</property>
+                                    <property name="valign">center</property>
                                   </object>
                                 </child>
                                 <child>
                                   <object class="GtkToggleButton" id="record_button">
                                     <property name="halign">3</property>
+                                    <property name="valign">center</property>
                                     <signal name="toggled" handler="on_record_button_toggled"/>
                                     <style>
                                       <class name="text-button"/>
                                       <class name="image-button"/>
                                       <class name="destructive-action"/>
                                     </style>
-                                    <child>
+                                    <property name="child">
                                       <object class="GtkBox">
                                         <property name="spacing">6</property>
+                                        <property name="valign">center</property>
                                         <child>
                                           <object class="GtkImage">
                                             <property name="valign">4</property>
                                             <property name="icon-name">media-record-symbolic</property>
+                                            <property name="valign">center</property>
                                           </object>
                                         </child>
                                         <child>
                                           <object class="GtkLabel">
                                             <property name="valign">4</property>
                                             <property name="label">Record</property>
+                                            <property name="valign">center</property>
                                           </object>
                                         </child>
                                       </object>
-                                    </child>
+                                    </property>
                                   </object>
                                 </child>
                                 <child>
                                   <object class="GtkBox">
+                                    <property name="valign">center</property>
                                     <style>
                                       <class name="linked"/>
                                     </style>
@@ -2295,12 +2309,14 @@ microphone-sensitivity-medium-symbolic</property>
                                       <object class="GtkToggleButton" id="grid_button">
                                         <property name="active">1</property>
                                         <property name="icon-name">view-grid-symbolic</property>
+                                        <property name="valign">center</property>
                                       </object>
                                     </child>
                                     <child>
                                       <object class="GtkToggleButton" id="list_button">
                                         <property name="group">grid_button</property>
                                         <property name="icon-name">view-list-symbolic</property>
+                                        <property name="valign">center</property>
                                       </object>
                                     </child>
                                   </object>
@@ -2308,6 +2324,7 @@ microphone-sensitivity-medium-symbolic</property>
                                 <child>
                                   <object class="GtkButton" id="circular_button">
                                     <property name="icon-name">emblem-system-symbolic</property>
+                                    <property name="valign">center</property>
                                     <style>
                                       <class name="circular"/>
                                     </style>
@@ -2316,19 +2333,22 @@ microphone-sensitivity-medium-symbolic</property>
                               </object>
                             </child>
                             <child>
-                              <object class="GtkLockButton" id="lockbutton"/>
+                              <object class="GtkLockButton" id="lockbutton">
+                                <property name="valign">center</property>
+                              </object>
                             </child>
                             <child>
                               <object class="GtkMenuButton">
                                 <property name="icon-name">view-more-symbolic</property>
                                 <property name="menu-model">new_style_menu_model</property>
+                                <property name="valign">center</property>
                               </object>
                             </child>
                           </object>
                         </child>
                         <child>
                           <object class="GtkFrame">
-                            <child>
+                            <property name="child">
                               <object class="GtkBox">
                                 <child>
                                   <object class="GtkStackSidebar">
@@ -2539,7 +2559,7 @@ microphone-sensitivity-medium-symbolic</property>
                                   </object>
                                 </child>
                               </object>
-                            </child>
+                            </property>
                           </object>
                         </child>
                         <child>
@@ -2584,9 +2604,9 @@ microphone-sensitivity-medium-symbolic</property>
                               <object class="GtkScrolledWindow">
                                 <property name="has-frame">1</property>
                                 <property name="hexpand">1</property>
-                                <child>
+                                <property name="child">
                                   <object class="GtkTextView" id="tooltextview"/>
-                                </child>
+                                </property>
                               </object>
                             </child>
                             <child>
@@ -2685,12 +2705,12 @@ microphone-sensitivity-medium-symbolic</property>
                                 </child>
                               </object>
                             </child>
-                            <child>
+                            <property name="child">
                               <object class="GtkFrame" id="osd_frame">
-                                <child>
+                                <property name="child">
                                   <object class="GtkPaned">
                                     <property name="wide-handle">1</property>
-                                    <child>
+                                    <property name="start-child">
                                       <object class="GtkNotebook">
                                         <property name="show-border">0</property>
                                         <child type="action-end">
@@ -2769,8 +2789,8 @@ microphone-sensitivity-medium-symbolic</property>
                                           </object>
                                         </child>
                                       </object>
-                                    </child>
-                                    <child>
+                                    </property>
+                                    <property name="end-child">
                                       <object class="GtkNotebook">
                                         <property name="show-border">0</property>
                                         <child>
@@ -2788,16 +2808,16 @@ microphone-sensitivity-medium-symbolic</property>
                                           </object>
                                         </child>
                                       </object>
-                                    </child>
+                                    </property>
                                   </object>
-                                </child>
+                                </property>
                                 <child>
                                   <object class="GtkGestureClick">
                                     <signal name="pressed" handler="osd_frame_pressed" object="osd_frame" swapped="no"/>
                                   </object>
                                 </child>
                               </object>
-                            </child>
+                            </property>
                           </object>
                         </child>
                       </object>
@@ -2927,7 +2947,7 @@ microphone-sensitivity-medium-symbolic</property>
           </object>
         </child>
       </object>
-    </child>
+    </property>
   </object>
   <object class="GtkMessageDialog" id="info_dialog">
     <property name="transient-for">window</property>
@@ -3179,7 +3199,7 @@ bad things might happen.</property>
     </action-widgets>
   </object>
   <object class="GtkPopover" id="open_popover">
-    <child>
+    <property name="child">
       <object class="GtkGrid">
         <property name="margin-start">10</property>
         <property name="margin-end">10</property>
@@ -3212,9 +3232,9 @@ bad things might happen.</property>
             <property name="max-content-height">120</property>
             <property name="min-content-width">100</property>
             <property name="max-content-width">100</property>
-            <child>
+            <property name="child">
               <object class="GtkTextView" id="open_popover_textview"/>
-            </child>
+            </property>
             <layout>
               <property name="column">1</property>
               <property name="row">1</property>
@@ -3234,17 +3254,17 @@ bad things might happen.</property>
         </child>
         <child>
           <object class="GtkExpander">
-            <child type="label">
+            <property name="label-widget">
               <object class="GtkLabel">
                 <property name="label">Extra Info</property>
               </object>
-            </child>
-            <child>
+            </property>
+            <property name="child">
               <object class="GtkEntry" id="extra_info_entry">
                 <property name="placeholder-text">Tell me anything…</property>
                 <property name="progress-fraction">0.2</property>
               </object>
-            </child>
+            </property>
             <layout>
               <property name="column">1</property>
               <property name="row">2</property>
@@ -3279,7 +3299,7 @@ bad things might happen.</property>
           </object>
         </child>
       </object>
-    </child>
+    </property>
   </object>
   <object class="GtkSizeGroup">
     <property name="mode">2</property>
@@ -3303,23 +3323,23 @@ bad things might happen.</property>
   </object>
   <object class="GtkPopover" id="notebook_info_popover">
     <property name="autohide">0</property>
-    <child>
+    <property name="child">
       <object class="GtkLabel">
         <property name="label">No updates at this time</property>
       </object>
-    </child>
+    </property>
   </object>
   <object class="GtkPopover" id="notebook_info_popover3">
     <property name="autohide">0</property>
-    <child>
+    <property name="child">
       <object class="GtkLabel">
         <property name="label">You&apos;re in too deep!</property>
       </object>
-    </child>
+    </property>
   </object>
   <object class="GtkPopover" id="notebook_info_popover2">
     <property name="autohide">0</property>
-    <child>
+    <property name="child">
       <object class="GtkBox">
         <child>
           <object class="GtkLabel">
@@ -3338,17 +3358,19 @@ bad things might happen.</property>
           </object>
         </child>
       </object>
-    </child>
+    </property>
   </object>
   <menu id="new_style_menu_model">
     <section>
       <attribute name="display-hint">circular-buttons</attribute>
       <item>
         <attribute name="verb-icon">printer-symbolic</attribute>
+        <attribute name="label" translatable="yes">Print all the things!</attribute>
         <attribute name="action">win.print</attribute>
       </item>
       <item>
         <attribute name="verb-icon">emblem-shared-symbolic</attribute>
+        <attribute name="label" translatable="yes">Share all the things!</attribute>
         <attribute name="action">app.share</attribute>
       </item>
     </section>
@@ -3363,14 +3385,17 @@ bad things might happen.</property>
       <attribute name="label" translatable="yes">Edit</attribute>
       <item>
         <attribute name="verb-icon">edit-cut-symbolic</attribute>
+        <attribute name="label" translatable="yes">Cut</attribute>
         <attribute name="action">app.cut</attribute>
       </item>
       <item>
         <attribute name="verb-icon">edit-copy-symbolic</attribute>
+        <attribute name="label" translatable="yes">Copy</attribute>
         <attribute name="action">app.copy</attribute>
       </item>
       <item>
         <attribute name="verb-icon">edit-paste-symbolic</attribute>
+        <attribute name="label" translatable="yes">Paste</attribute>
         <attribute name="action">app.paste</attribute>
       </item>
     </section>

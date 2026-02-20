@@ -22,8 +22,7 @@
  * GTK+ at ftp://ftp.gtk.org/pub/gtk/.
  */
 
-#ifndef __GTK_TEXT_VIEW_H__
-#define __GTK_TEXT_VIEW_H__
+#pragma once
 
 #if !defined (__GTK_H_INSIDE__) && !defined (GTK_COMPILATION)
 #error "Only <gtk/gtk.h> can be included directly."
@@ -220,6 +219,10 @@ gboolean       gtk_text_view_place_cursor_onscreen (GtkTextView   *text_view);
 GDK_AVAILABLE_IN_ALL
 void           gtk_text_view_get_visible_rect      (GtkTextView   *text_view,
                                                     GdkRectangle  *visible_rect);
+GDK_AVAILABLE_IN_4_18
+void           gtk_text_view_get_visible_offset    (GtkTextView   *text_view,
+                                                    double        *x_offset,
+                                                    double        *y_offset);
 GDK_AVAILABLE_IN_ALL
 void           gtk_text_view_set_cursor_visible    (GtkTextView   *text_view,
                                                     gboolean       setting);
@@ -436,4 +439,3 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(GtkTextView, g_object_unref)
 
 G_END_DECLS
 
-#endif /* __GTK_TEXT_VIEW_H__ */

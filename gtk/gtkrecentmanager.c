@@ -20,7 +20,7 @@
 /**
  * GtkRecentManager:
  *
- * `GtkRecentManager` manages and looks up recently used files.
+ * Manages and looks up recently used files.
  *
  * Each recently used file is identified by its URI, and has meta-data
  * associated to it, like the names and command lines of the applications
@@ -124,7 +124,7 @@ typedef struct
 /**
  * GtkRecentInfo:
  *
- * `GtkRecentInfo` contains the metadata associated with an item in the
+ * Contains the metadata associated with an item in the
  * recently used files list.
  */
 struct _GtkRecentInfo
@@ -243,6 +243,13 @@ has_case_prefix (const char *haystack,
   return *n == '\0';
 }
 
+/**
+ * gtk_recent_manager_error_quark:
+ *
+ * Registers an error quark for [class@RecentManager] errors.
+ *
+ * Returns: the error quark
+ **/
 GQuark
 gtk_recent_manager_error_quark (void)
 {
@@ -1431,6 +1438,7 @@ gtk_recent_manager_clamp_to_age (GtkRecentManager *manager,
     }
 
   g_strfreev (uris);
+  g_date_time_unref (now);
 }
 
 static void
@@ -2180,13 +2188,16 @@ gtk_recent_info_get_uri_display (GtkRecentInfo *info)
 int
 gtk_recent_info_get_age (GtkRecentInfo *info)
 {
+  int diff;
   GDateTime *now;
 
   g_return_val_if_fail (info != NULL, -1);
 
   now = g_date_time_new_now_utc ();
+  diff = (int) (g_date_time_difference (now, info->modified) / (double)G_TIME_SPAN_DAY);
 
-  return (int) (g_date_time_difference (now, info->modified) / (double)G_TIME_SPAN_DAY);
+  g_date_time_unref (now);
+  return diff;
 }
 
 /**

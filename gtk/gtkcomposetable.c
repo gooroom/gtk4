@@ -25,6 +25,7 @@
 
 #include "gtkcomposetable.h"
 #include "gtkimcontextsimple.h"
+#include "gtkprivate.h"
 
 
 #define GTK_COMPOSE_TABLE_MAGIC "GtkComposeTable"
@@ -230,7 +231,7 @@ parse_compose_sequence (const char *seq,
       char *start = words[i];
       char *end = strchr (words[i], '>');
       char *match;
-      gunichar codepoint;
+      guint keyval;
 
       if (words[i][0] == '\0')
              continue;
@@ -247,19 +248,43 @@ parse_compose_sequence (const char *seq,
 
       if (is_codepoint (match))
         {
-          codepoint = (gunichar) g_ascii_strtoll (match + 1, NULL, 16);
-          sequence[n] = codepoint;
+          gunichar ch = (gunichar) g_ascii_strtoll (match + 1, NULL, 16);
+          if (ch > 0xffff)
+            {
+              g_warning ("Can't handle > 16bit Unicode codepoints");
+              goto fail;
+            }
+
+          keyval = gdk_unicode_to_keyval (ch);
+          if (keyval > 0xffff &&
+              gdk_keyval_to_unicode (keyval & 0xffff) != 0)
+            {
+              g_warning ("Can't handle Unicode codepoint %x", ch);
+              keyval = 0;
+              goto fail;
+            }
+
+          sequence[n] = ch;
           sequence[n + 1] = 0;
         }
       else
         {
-          codepoint = (gunichar) gdk_keyval_from_name (match);
-          sequence[n] = codepoint;
+          keyval = gdk_keyval_from_name (match);
+          if (keyval == GDK_KEY_VoidSymbol)
+            {
+              g_warning ("Could not get code point of keysym %s", match);
+              goto fail;
+            }
+          else if (keyval > 0xffff)
+            {
+              g_warning ("Can't handle >16bit keyvals");
+              goto fail;
+            }
+
+          sequence[n] = keyval;
           sequence[n + 1] = 0;
         }
 
-      if (codepoint == GDK_KEY_VoidSymbol)
-        g_warning ("Could not get code point of keysym %s", match);
       g_free (match);
       n++;
     }
@@ -284,6 +309,20 @@ fail:
 static void parser_parse_file (GtkComposeParser *parser,
                                const char       *path);
 
+char *
+gtk_compose_table_get_x11_compose_file_dir (void)
+{
+  char * compose_file_dir;
+
+#if defined (X11_DATA_PREFIX)
+  compose_file_dir = g_strdup (X11_DATA_PREFIX "/share/X11/locale");
+#else
+  compose_file_dir = g_build_filename (_gtk_get_datadir (), "X11", "locale", NULL);
+#endif
+
+  return compose_file_dir;
+}
+
 /* Substitute %H, %L and %S */
 static char *
 handle_substitutions (const char *start,
@@ -305,6 +344,9 @@ handle_substitutions (const char *start,
         }
       else
         {
+          char *x11_compose_file_dir;
+          char *path;
+
           switch (p[1])
             {
             case 'H':
@@ -313,11 +355,17 @@ handle_substitutions (const char *start,
               break;
             case 'L':
               p++;
-              g_string_append_printf (s, "/usr/share/X11/locale/%s/Compose", locale_name);
+              x11_compose_file_dir = gtk_compose_table_get_x11_compose_file_dir ();
+              path = g_build_filename (x11_compose_file_dir, locale_name, "Compose", NULL);
+              g_string_append (s, path);
+              g_free (path);
+              g_free (x11_compose_file_dir);
               break;
             case 'S':
               p++;
-              g_string_append (s, "/usr/share/X11/locale");
+              x11_compose_file_dir = gtk_compose_table_get_x11_compose_file_dir ();
+              g_string_append (s, x11_compose_file_dir);
+              g_free (x11_compose_file_dir);
               break;
             default: ;
               /* do nothing, next iteration handles p[1] */
@@ -339,6 +387,9 @@ add_sequence (gunichar   *sequence,
 
   seq = g_new (gunichar, len + 1);
   memcpy (seq, sequence, (len + 1) * sizeof (gunichar));
+
+  if (seq[0] == 0)
+    g_print ("bad sequence, value %s\n", value);
 
   g_hash_table_replace (parser->sequences, seq, g_strdup (value));
 }
@@ -939,6 +990,7 @@ parser_get_compose_table (GtkComposeParser *parser)
           if (char_data->len >= 0x8000)
             {
               g_warning ("GTK can't handle compose tables this large (%s)", parser->compose_file ? parser->compose_file : "");
+              g_free (data);
               g_string_free (char_data, TRUE);
               return NULL;
             }
@@ -949,12 +1001,12 @@ parser_get_compose_table (GtkComposeParser *parser)
 
       if (sequence[0] != current_first)
         {
-          g_assert (sequence[0] <= 0xffff);
           if (current_first != 0)
             first_pos += index_rowstride;
-          current_first = (guint16)sequence[0];
+          current_first = sequence[0];
 
-          data[first_pos] = (guint16)sequence[0];
+          data[first_pos] = sequence[0] & 0xffff;
+
           for (i = 1; i < index_rowstride; i++)
             data[first_pos + i] = rest_pos;
         }
@@ -962,8 +1014,7 @@ parser_get_compose_table (GtkComposeParser *parser)
       for (i = 1; i < len; i++)
         {
           g_assert (sequence[i] != 0);
-          g_assert (sequence[i] <= 0xffff);
-          data[rest_pos + i - 1] = (guint16) sequence[i];
+          data[rest_pos + i - 1] = sequence[i] & 0xffff;
         }
 
       g_assert (encoded_value != 0);
@@ -972,6 +1023,14 @@ parser_get_compose_table (GtkComposeParser *parser)
       n_sequences++;
 
       rest_pos += len;
+
+      if (rest_pos >= 0x8000)
+        {
+          g_warning ("GTK can't handle compose tables this large (%s)", parser->compose_file ? parser->compose_file : "");
+          g_free (data);
+          g_string_free (char_data, TRUE);
+          return NULL;
+        }
 
       for (i = len + 1; i < index_rowstride; i++)
         data[first_pos + i] = rest_pos;
@@ -1214,6 +1273,16 @@ gtk_compose_table_new_with_data (const guint16 *data,
   return compose_table;
 }
 
+static guint
+gtk_compose_key_flag (guint key)
+{
+  const char *name = gdk_keyval_name (key);
+  if (!name || g_str_has_prefix (name, "0x"))
+    return 0x1000000;
+
+  return 0;
+}
+
 static int
 compare_seq (const void *key, const void *value)
 {
@@ -1223,10 +1292,13 @@ compare_seq (const void *key, const void *value)
 
   while (keysyms[i])
     {
-      if (keysyms[i] < seq[i])
-        return -1;
-      else if (keysyms[i] > seq[i])
-        return 1;
+      guint keysym = seq[i];
+      guint flag = gtk_compose_key_flag (keysym);
+
+      if (keysyms[i] < (keysym + flag))
+        return (0xffff & keysyms[i]) - keysym;
+      else if (keysyms[i]> (keysym + flag))
+        return (0xffff & keysyms[i]) - keysym;
 
       i++;
     }
@@ -1239,11 +1311,13 @@ compare_seq_index (const void *key, const void *value)
 {
   const guint *keysyms = key;
   const guint16 *seq = value;
+  guint keysym = seq[0];
+  guint flag = gtk_compose_key_flag (keysym);
 
-  if (keysyms[0] < seq[0])
-    return -1;
-  else if (keysyms[0] > seq[0])
-    return 1;
+  if (keysyms[0] < (keysym + flag))
+    return (0xffff & keysyms[0]) - keysym;
+  else if (keysyms[0] > (keysym + flag))
+    return (0xffff & keysyms[0]) - keysym;
 
   return 0;
 }
@@ -1297,12 +1371,27 @@ gtk_compose_table_check (const GtkComposeTable *table,
   if (!seq_index)
     return FALSE;
 
-  if (n_compose == 1)
-    return TRUE;
-
-  seq = NULL;
   match = FALSE;
-  value = 0;
+
+  if (n_compose == 1)
+    {
+      if (seq_index[2] - seq_index[1] > 0)
+        {
+          seq = table->data + seq_index[1];
+
+          value = seq[0];
+
+          if ((value & (1 << 15)) != 0)
+            g_string_append (output, &table->char_data[value & ~(1 << 15)]);
+          else
+            g_string_append_unichar (output, value);
+
+          if (compose_match)
+            *compose_match = TRUE;
+        }
+
+      return TRUE;
+    }
 
   for (i = n_compose - 1; i < table->max_seq_len; i++)
     {
@@ -1403,11 +1492,9 @@ gtk_compose_table_foreach (const GtkComposeTable      *table,
 {
   int index_stride = table->max_seq_len + 2;
   gunichar *sequence;
-  int seqno;
 
   sequence = g_newa (gunichar, table->max_seq_len + 1);
 
-  seqno = 0;
   for (int idx = 0; idx < table->n_index_size; idx++)
     {
       const guint16 *seq_index = table->data + (idx * index_stride);
@@ -1446,7 +1533,6 @@ gtk_compose_table_foreach (const GtkComposeTable      *table,
                 }
 
               callback (sequence, len, value, data);
-              seqno++;
             }
         }
     }
@@ -1458,7 +1544,7 @@ gtk_compose_table_foreach (const GtkComposeTable      *table,
  * are added and we need to update the upper limit.
  */
 #define IS_DEAD_KEY(k) \
-    ((k) >= GDK_KEY_dead_grave && (k) <= GDK_KEY_dead_greek)
+    ((k) >= GDK_KEY_dead_grave && (k) <= GDK_KEY_dead_hamza)
 
 gboolean
 gtk_check_algorithmically (const guint *compose_buffer,
@@ -1553,6 +1639,7 @@ gtk_check_algorithmically (const guint *compose_buffer,
             CASE (U, 0x367);
             CASE (small_schwa, 0x1DEA);
             CASE (capital_schwa, 0x1DEA);
+            CASE (hamza, 0x654);
 #undef CASE
             default:
               g_string_append_unichar (input, gdk_keyval_to_unicode (compose_buffer[i]));

@@ -5,17 +5,20 @@
     <style>
       <class name="aboutdialog"/>
     </style>
-    <child type="titlebar">
+    <property name="titlebar">
       <object class="GtkHeaderBar" id="headerbar1">
-        <child type="title">
+        <property name="title-widget">
           <object class="GtkStackSwitcher" id="stack_switcher">
             <property name="visible">0</property>
             <property name="stack">stack</property>
+            <accessibility>
+              <property name="label" translatable="yes">Pages</property>
+            </accessibility>
           </object>
-        </child>
+        </property>
       </object>
-    </child>
-    <child>
+    </property>
+    <property name="child">
       <object class="GtkBox">
         <property name="orientation">1</property>
         <property name="spacing">2</property>
@@ -36,6 +39,9 @@
               <object class="GtkImage" id="logo_image">
                 <property name="icon-name">image-missing</property>
                 <property name="icon-size">2</property>
+                <accessibility>
+                  <property name="label" translatable="yes">Logo</property>
+                </accessibility>
                 <style>
                   <class name="icon-dropshadow"/>
                 </style>
@@ -130,13 +136,14 @@
                             <property name="hscrollbar-policy">2</property>
                             <property name="has-frame">1</property>
                             <property name="vexpand">1</property>
-                            <child>
+                            <property name="child">
                               <object class="GtkViewport" id="viewport1">
                                 <style>
                                   <class name="view"/>
                                 </style>
                                 <child>
                                   <object class="GtkGrid" id="credits_grid">
+                                    <property name="accessible-role">group</property>
                                     <property name="halign">3</property>
                                     <property name="valign">1</property>
                                     <property name="orientation">1</property>
@@ -146,10 +153,13 @@
                                     <property name="margin-end">5</property>
                                     <property name="margin-top">5</property>
                                     <property name="margin-bottom">5</property>
+                                    <accessibility>
+                                      <property name="label" translatable="yes">Credits</property>
+                                    </accessibility>
                                   </object>
                                 </child>
                               </object>
-                            </child>
+                            </property>
                           </object>
                         </child>
                       </object>
@@ -170,12 +180,17 @@
                             <property name="hscrollbar-policy">2</property>
                             <property name="has-frame">1</property>
                             <property name="vexpand">1</property>
-                            <child>
+                            <property name="child">
                               <object class="GtkTextView" id="license_view">
                                 <property name="editable">0</property>
-                                <property name="left-margin">8</property>
-                                <property name="right-margin">8</property>
+                                <property name="left-margin">5</property>
+                                <property name="right-margin">5</property>
+                                <property name="top-margin">5</property>
+                                <property name="bottom-margin">5</property>
                                 <property name="cursor-visible">0</property>
+                                <accessibility>
+                                  <property name="label" translatable="yes">License</property>
+                                </accessibility>
                                 <child>
                                   <object class="GtkGestureClick">
                                     <signal name="released" handler="text_view_released" swapped="no"/>
@@ -192,7 +207,7 @@
                                   </object>
                                 </child>
                               </object>
-                            </child>
+                            </property>
                           </object>
                         </child>
                       </object>
@@ -213,7 +228,7 @@
                             <property name="hscrollbar-policy">2</property>
                             <property name="has-frame">1</property>
                             <property name="vexpand">1</property>
-                            <child>
+                            <property name="child">
                               <object class="GtkTextView" id="system_view">
                                 <property name="editable">0</property>
                                 <property name="left-margin">5</property>
@@ -221,6 +236,9 @@
                                 <property name="top-margin">5</property>
                                 <property name="bottom-margin">5</property>
                                 <property name="cursor-visible">0</property>
+                                <accessibility>
+                                  <property name="label" translatable="yes">System Information</property>
+                                </accessibility>
                                 <child>
                                   <object class="GtkGestureClick">
                                     <signal name="released" handler="text_view_released" swapped="no"/>
@@ -237,7 +255,7 @@
                                   </object>
                                 </child>
                               </object>
-                            </child>
+                            </property>
                           </object>
                         </child>
                       </object>
@@ -249,6 +267,6 @@
           </object>
         </child>
       </object>
-    </child>
+    </property>
   </template>
 </interface>

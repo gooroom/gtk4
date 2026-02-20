@@ -37,8 +37,12 @@
 /**
  * GtkToggleButton:
  *
- * A `GtkToggleButton` is a button which remains “pressed-in” when
- * clicked.
+ * Shows a button which remains “pressed-in” when clicked.
+ *
+ * <picture>
+ *   <source srcset="toggle-button-dark.png" media="(prefers-color-scheme: dark)">
+ *   <img alt="Example GtkToggleButtons" src="toggle-button.png">
+ * </picture>
  *
  * Clicking again will cause the toggle button to return to its normal state.
  *
@@ -50,9 +54,6 @@
  * The state of a `GtkToggleButton` can be set specifically using
  * [method@Gtk.ToggleButton.set_active], and retrieved using
  * [method@Gtk.ToggleButton.get_active].
- *
- * To simply switch the state of a toggle button, use
- * [method@Gtk.ToggleButton.toggled].
  *
  * ## Grouping
  *
@@ -66,6 +67,10 @@
  *
  * `GtkToggleButton` has a single CSS node with name button. To differentiate
  * it from a plain `GtkButton`, it gets the `.toggle` style class.
+ *
+ * ## Accessibility
+ *
+ * `GtkToggleButton` uses the [enum@Gtk.AccessibleRole.toggle_button] role.
  *
  * ## Creating two `GtkToggleButton` widgets.
  *
@@ -105,7 +110,7 @@
  *   gtk_box_append (GTK_BOX (box), toggle2);
  *
  *   gtk_window_set_child (GTK_WINDOW (window), box);
- *   gtk_widget_show (window);
+ *   gtk_window_present (GTK_WINDOW (window));
  * }
  * ```
  */
@@ -257,6 +262,19 @@ get_group_first (GtkToggleButton *self)
 }
 
 static void
+gtk_toggle_button_realize (GtkWidget *widget)
+{
+  GtkToggleButton *self = GTK_TOGGLE_BUTTON (widget);
+  GtkToggleButtonPrivate *priv = gtk_toggle_button_get_instance_private (self);
+
+  GTK_WIDGET_CLASS (gtk_toggle_button_parent_class)->realize (widget);
+
+  gtk_accessible_update_state (GTK_ACCESSIBLE (widget),
+                               GTK_ACCESSIBLE_STATE_PRESSED, priv->active,
+                               -1);
+}
+
+static void
 gtk_toggle_button_class_init (GtkToggleButtonClass *class)
 {
   GObjectClass *gobject_class = G_OBJECT_CLASS (class);
@@ -268,13 +286,14 @@ gtk_toggle_button_class_init (GtkToggleButtonClass *class)
   gobject_class->get_property = gtk_toggle_button_get_property;
 
   widget_class->mnemonic_activate = gtk_toggle_button_mnemonic_activate;
+  widget_class->realize = gtk_toggle_button_realize;
 
   button_class->clicked = gtk_toggle_button_clicked;
 
   class->toggled = NULL;
 
   /**
-   * GtkToggleButton:active: (attributes org.gtk.Property.get=gtk_toggle_button_get_active org.gtk.Property.set=gtk_toggle_button_set_active)
+   * GtkToggleButton:active:
    *
    * If the toggle button should be pressed in.
    */
@@ -284,7 +303,7 @@ gtk_toggle_button_class_init (GtkToggleButtonClass *class)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkToggleButton:group: (attributes org.gtk.Property.set=gtk_toggle_button_set_group)
+   * GtkToggleButton:group:
    *
    * The toggle button whose group this widget belongs to.
    */
@@ -311,6 +330,8 @@ gtk_toggle_button_class_init (GtkToggleButtonClass *class)
                   G_TYPE_NONE, 0);
 
   gtk_widget_class_set_css_name (widget_class, I_("button"));
+
+  gtk_widget_class_set_accessible_role (widget_class, GTK_ACCESSIBLE_ROLE_TOGGLE_BUTTON);
 }
 
 static void
@@ -375,7 +396,7 @@ gtk_toggle_button_new_with_mnemonic (const char *label)
 }
 
 /**
- * gtk_toggle_button_set_active: (attributes org.gtk.Method.set_property=active)
+ * gtk_toggle_button_set_active:
  * @toggle_button: a `GtkToggleButton`.
  * @is_active: %TRUE or %FALSE.
  *
@@ -385,7 +406,7 @@ gtk_toggle_button_new_with_mnemonic (const char *label)
  * and %FALSE to raise it.
  *
  * If the status of the button changes, this action causes the
- * [signal@GtkToggleButton::toggled] signal to be emitted.
+ * [signal@Gtk.ToggleButton::toggled] signal to be emitted.
  */
 void
 gtk_toggle_button_set_active (GtkToggleButton *toggle_button,
@@ -426,13 +447,13 @@ gtk_toggle_button_set_active (GtkToggleButton *toggle_button,
                                GTK_ACCESSIBLE_STATE_PRESSED, is_active,
                                -1);
 
-  gtk_toggle_button_toggled (toggle_button);
+  g_signal_emit (toggle_button, toggle_button_signals[TOGGLED], 0);
 
   g_object_notify_by_pspec (G_OBJECT (toggle_button), toggle_button_props[PROP_ACTIVE]);
 }
 
 /**
- * gtk_toggle_button_get_active: (attributes org.gtk.Method.get_property=active)
+ * gtk_toggle_button_get_active:
  * @toggle_button: a `GtkToggleButton`.
  *
  * Queries a `GtkToggleButton` and returns its current state.
@@ -458,7 +479,7 @@ gtk_toggle_button_get_active (GtkToggleButton *toggle_button)
  *
  * Emits the ::toggled signal on the `GtkToggleButton`.
  *
- * There is no good reason for an application ever to call this function.
+ * Deprecated: 4.10: There is no good reason for an application ever to call this function.
  */
 void
 gtk_toggle_button_toggled (GtkToggleButton *toggle_button)
@@ -469,7 +490,7 @@ gtk_toggle_button_toggled (GtkToggleButton *toggle_button)
 }
 
 /**
- * gtk_toggle_button_set_group: (attributes org.gtk.Method.set_property=group)
+ * gtk_toggle_button_set_group:
  * @toggle_button: a `GtkToggleButton`
  * @group: (nullable) (transfer none): another `GtkToggleButton` to
  *   form a group with
@@ -491,7 +512,7 @@ gtk_toggle_button_set_group (GtkToggleButton *toggle_button,
                              GtkToggleButton *group)
 {
   GtkToggleButtonPrivate *priv = gtk_toggle_button_get_instance_private (toggle_button);
-  GtkToggleButtonPrivate *group_priv = gtk_toggle_button_get_instance_private (group);
+  GtkToggleButtonPrivate *group_priv;
 
   g_return_if_fail (GTK_IS_TOGGLE_BUTTON (toggle_button));
   g_return_if_fail (toggle_button != group);
@@ -517,6 +538,8 @@ gtk_toggle_button_set_group (GtkToggleButton *toggle_button,
 
   if (priv->group_next == group)
     return;
+
+  group_priv = gtk_toggle_button_get_instance_private (group);
 
   priv->group_prev = NULL;
   if (group_priv->group_prev)

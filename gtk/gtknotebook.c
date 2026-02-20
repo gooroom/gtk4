@@ -45,8 +45,8 @@
 #include "gtkpopovermenuprivate.h"
 #include "gtkorientable.h"
 #include "gtksizerequest.h"
-#include "gtkstylecontextprivate.h"
 #include "gtkprivate.h"
+#include "gtkselectionmodel.h"
 #include "gtkstack.h"
 #include "gtktypebuiltins.h"
 #include "gtkwidgetprivate.h"
@@ -61,10 +61,12 @@
 /**
  * GtkNotebook:
  *
- * `GtkNotebook` is a container whose children are pages switched
- * between using tabs.
+ * Switches between children using tabs.
  *
- * ![An example GtkNotebook](notebook.png)
+ * <picture>
+ *   <source srcset="notebook-dark.png" media="(prefers-color-scheme: dark)">
+ *   <img alt="An example GtkNotebook" src="notebook.png">
+ * </picture>
  *
  * There are many configuration options for `GtkNotebook`. Among
  * other things, you can choose on which edge the tabs appear
@@ -78,14 +80,14 @@
  *
  * The `GtkNotebook` implementation of the `GtkBuildable` interface
  * supports placing children into tabs by specifying “tab” as the
- * “type” attribute of a <child> element. Note that the content
+ * “type” attribute of a `<child>` element. Note that the content
  * of the tab must be created before the tab can be filled.
- * A tab child can be specified without specifying a <child>
+ * A tab child can be specified without specifying a `<child>`
  * type attribute.
  *
  * To add a child widget in the notebooks action area, specify
  * "action-start" or “action-end” as the “type” attribute of the
- * <child> element.
+ * `<child>` element.
  *
  * An example of a UI definition fragment with `GtkNotebook`:
  *
@@ -103,6 +105,31 @@
  *   </child>
  * </object>
  * ```
+ *
+ * # Shortcuts and Gestures
+ *
+ * `GtkNotebook` supports the following keyboard shortcuts:
+ *
+ * - <kbd>Shift</kbd>+<kbd>F10</kbd> or <kbd>Menu</kbd> opens the context menu.
+ * - <kbd>Home</kbd> moves the focus to the first tab.
+ * - <kbd>End</kbd> moves the focus to the last tab.
+ *
+ * Additionally, the following signals have default keybindings:
+ *
+ * - [signal@Gtk.Notebook::change-current-page]
+ * - [signal@Gtk.Notebook::focus-tab]
+ * - [signal@Gtk.Notebook::move-focus-out]
+ * - [signal@Gtk.Notebook::reorder-tab]
+ * - [signal@Gtk.Notebook::select-page]
+ *
+ * Tabs support drag-and-drop between notebooks sharing the same `group-name`,
+ * or to new windows by handling the `::create-window` signal.
+ *
+ * # Actions
+ *
+ * `GtkNotebook` defines a set of built-in actions:
+ *
+ * - `menu.popup` opens the tabs context menu.
  *
  * # CSS nodes
  *
@@ -149,16 +176,16 @@
  *
  * `GtkNotebook` uses the following roles:
  *
- *  - %GTK_ACCESSIBLE_ROLE_GROUP for the notebook widget
- *  - %GTK_ACCESSIBLE_ROLE_TAB_LIST for the list of tabs
- *  - %GTK_ACCESSIBLE_ROLE_TAB role for each tab
- *  - %GTK_ACCESSIBLE_ROLE_TAB_PANEL for each page
+ *  - [enum@Gtk.AccessibleRole.group] for the notebook widget
+ *  - [enum@Gtk.AccessibleRole.tab_list] for the list of tabs
+ *  - [enum@Gtk.AccessibleRole.tab] role for each tab
+ *  - [enum@Gtk.AccessibleRole.tab_panel] for each page
  */
 
 /**
  * GtkNotebookPage:
  *
- * `GtkNotebookPage` is an auxiliary object used by `GtkNotebook`.
+ * An auxiliary object used by `GtkNotebook`.
  */
 
 #define SCROLL_DELAY_FACTOR   5
@@ -576,7 +603,7 @@ gtk_notebook_page_class_init (GtkNotebookPageClass *class)
   object_class->set_property = gtk_notebook_page_set_property;
 
   /**
-   * GtkNotebookPage:child: (attributes org.gtk.Property.get=gtk_notebook_page_get_child)
+   * GtkNotebookPage:child:
    *
    * The child for this page.
    */
@@ -589,7 +616,7 @@ gtk_notebook_page_class_init (GtkNotebookPageClass *class)
   /**
    * GtkNotebookPage:tab:
    *
-   * The tab widget for tihs page.
+   * The tab widget for this page.
    */
   g_object_class_install_property (object_class,
                                    CHILD_PROP_TAB,
@@ -600,7 +627,7 @@ gtk_notebook_page_class_init (GtkNotebookPageClass *class)
   /**
    * GtkNotebookPage:menu:
    *
-   * The label widget displayed in the childs menu entry.
+   * The label widget displayed in the child's menu entry.
    */
   g_object_class_install_property (object_class,
                                    CHILD_PROP_MENU,
@@ -644,7 +671,7 @@ gtk_notebook_page_class_init (GtkNotebookPageClass *class)
   /**
    * GtkNotebookPage:tab-expand:
    *
-   * Whether to expand the childs tab.
+   * Whether to expand the child's tab.
    */
   g_object_class_install_property (object_class,
                                    CHILD_PROP_TAB_EXPAND,
@@ -655,7 +682,7 @@ gtk_notebook_page_class_init (GtkNotebookPageClass *class)
   /**
    * GtkNotebookPage:tab-fill:
    *
-   * Whether the childs tab should fill the allocated area.
+   * Whether the child's tab should fill the allocated area.
    */
   g_object_class_install_property (object_class,
                                    CHILD_PROP_TAB_FILL,
@@ -1097,7 +1124,7 @@ gtk_notebook_class_init (GtkNotebookClass *class)
   class->create_window = gtk_notebook_create_window;
 
   /**
-   * GtkNotebook:page: (attributes org.gtk.Property.get=gtk_notebook_get_current_page org.gtk.Property.set=gtk_notebook_set_current_page)
+   * GtkNotebook:page: (getter get_current_page) (setter set_current_page)
    *
    * The index of the current page.
    */
@@ -1108,7 +1135,7 @@ gtk_notebook_class_init (GtkNotebookClass *class)
                         GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkNotebook:tab-pos: (attributes org.gtk.Property.get=gtk_notebook_get_tab_pos org.gtk.Property.set=gtk_notebook_set_tab_pos)
+   * GtkNotebook:tab-pos:
    *
    * Which side of the notebook holds the tabs.
    */
@@ -1119,7 +1146,7 @@ gtk_notebook_class_init (GtkNotebookClass *class)
                          GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkNotebook:show-tabs: (attributes org.gtk.Property.get=gtk_notebook_get_show_tabs org.gtk.Property.set=gtk_notebook_set_show_tabs)
+   * GtkNotebook:show-tabs:
    *
    * Whether tabs should be shown.
    */
@@ -1129,7 +1156,7 @@ gtk_notebook_class_init (GtkNotebookClass *class)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkNotebook:show-border: (attributes org.gtk.Property.get=gtk_notebook_get_show_border org.gtk.Property.set=gtk_notebook_set_show_border)
+   * GtkNotebook:show-border:
    *
    * Whether the border should be shown.
    */
@@ -1139,7 +1166,7 @@ gtk_notebook_class_init (GtkNotebookClass *class)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkNotebook:scrollable: (attributes org.gtk.Property.get=gtk_notebook_get_scrollable org.gtk.Property.set=gtk_notebook_set_scrollable)
+   * GtkNotebook:scrollable:
    *
    * If %TRUE, scroll arrows are added if there are too many pages to fit.
    */
@@ -1159,7 +1186,7 @@ gtk_notebook_class_init (GtkNotebookClass *class)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkNotebook:group-name: (attributes org.gtk.Property.get=gtk_notebook_get_group_name org.gtk.Property.set=gtk_notebook_set_group_name)
+   * GtkNotebook:group-name:
    *
    * Group name for tab drag and drop.
    */
@@ -1169,11 +1196,11 @@ gtk_notebook_class_init (GtkNotebookClass *class)
                            GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkNotebook:pages: (attributes org.gtk.Property.get=gtk_notebook_get_pages)
+   * GtkNotebook:pages:
    *
    * A selection model with the pages.
    */
-  properties[PROP_PAGES] = 
+  properties[PROP_PAGES] =
       g_param_spec_object ("pages", NULL, NULL,
                            G_TYPE_LIST_MODEL,
                            GTK_PARAM_READABLE);
@@ -1201,6 +1228,16 @@ gtk_notebook_class_init (GtkNotebookClass *class)
   g_signal_set_va_marshaller (notebook_signals[SWITCH_PAGE],
                               G_TYPE_FROM_CLASS (gobject_class),
                               _gtk_marshal_VOID__OBJECT_UINTv);
+
+  /**
+   * GtkNotebook::focus-tab:
+   * @notebook: the notebook
+   * @tab: the notebook tab
+   *
+   * Emitted when a tab should be focused.
+   *
+   * Returns: whether the tab has been focused
+   */
   notebook_signals[FOCUS_TAB] =
     g_signal_new (I_("focus-tab"),
                   G_TYPE_FROM_CLASS (gobject_class),
@@ -1213,6 +1250,18 @@ gtk_notebook_class_init (GtkNotebookClass *class)
   g_signal_set_va_marshaller (notebook_signals[FOCUS_TAB],
                               G_TYPE_FROM_CLASS (gobject_class),
                               _gtk_marshal_BOOLEAN__ENUMv);
+
+  /**
+   * GtkNotebook::select-page:
+   * @notebook: the notebook
+   * @move_focus: whether to move focus
+   *
+   * Emitted when a page should be selected.
+   *
+   * The default binding for this signal is <kbd>␣</kbd>.
+   *
+   * Returns: whether the page was selected
+   */
   notebook_signals[SELECT_PAGE] =
     g_signal_new (I_("select-page"),
                   G_TYPE_FROM_CLASS (gobject_class),
@@ -1225,6 +1274,21 @@ gtk_notebook_class_init (GtkNotebookClass *class)
   g_signal_set_va_marshaller (notebook_signals[SELECT_PAGE],
                               G_TYPE_FROM_CLASS (gobject_class),
                               _gtk_marshal_BOOLEAN__BOOLEANv);
+
+  /**
+   * GtkNotebook::change-current-page:
+   * @notebook: the notebook
+   * @page: the page index
+   *
+   * Emitted when the current page should be changed.
+   *
+   * The default bindings for this signal are
+   * <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>PgUp</kbd>,
+   * <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>PgDn</kbd>,
+   * <kbd>Ctrl</kbd>+<kbd>PgUp</kbd> and <kbd>Ctrl</kbd>+<kbd>PgDn</kbd>.
+   *
+   * Returns: whether the page was changed
+   */
   notebook_signals[CHANGE_CURRENT_PAGE] =
     g_signal_new (I_("change-current-page"),
                   G_TYPE_FROM_CLASS (gobject_class),
@@ -1237,6 +1301,20 @@ gtk_notebook_class_init (GtkNotebookClass *class)
   g_signal_set_va_marshaller (notebook_signals[CHANGE_CURRENT_PAGE],
                               G_TYPE_FROM_CLASS (gobject_class),
                               _gtk_marshal_BOOLEAN__INTv);
+
+  /**
+   * GtkNotebook::move-focus-out:
+   * @notebook: the notebook
+   * @direction: the direction to move the focus
+   *
+   * Emitted when focus was moved out.
+   *
+   * The default bindings for this signal are
+   * <kbd>Ctrl</kbd>+<kbd>Tab</kbd>,
+   * <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Tab</kbd>,
+   * <kbd>Ctrl</kbd>+<kbd>←</kbd>, <kbd>Ctrl</kbd>+<kbd>→</kbd>,
+   * <kbd>Ctrl</kbd>+<kbd>↑</kbd> and <kbd>Ctrl</kbd>+<kbd>↓</kbd>.
+   */
   notebook_signals[MOVE_FOCUS_OUT] =
     g_signal_new (I_("move-focus-out"),
                   G_TYPE_FROM_CLASS (gobject_class),
@@ -1246,6 +1324,23 @@ gtk_notebook_class_init (GtkNotebookClass *class)
                   NULL,
                   G_TYPE_NONE, 1,
                   GTK_TYPE_DIRECTION_TYPE);
+
+  /**
+   * GtkNotebook::reorder-tab:
+   * @notebook: the notebook
+   * @direction: the direction to move the tab
+   * @move_to_last: whether to move to the last position
+   *
+   * Emitted when the tab should be reordered.
+   *
+   * The default bindings for this signal are
+   * <kbd>Alt</kbd>+<kbd>Home</kbd>, <kbd>Alt</kbd>+<kbd>End</kbd>,
+   * <kbd>Alt</kbd>+<kbd>PgUp</kbd>, <kbd>Alt</kbd>+<kbd>PgDn</kbd>,
+   * <kbd>Alt</kbd>+<kbd>←</kbd>, <kbd>Alt</kbd>+<kbd>→</kbd>,
+   * <kbd>Alt</kbd>+<kbd>↑</kbd> and <kbd>Alt</kbd>+<kbd>↓</kbd>.
+   *
+   * Returns: whether the tab was moved.
+   */
   notebook_signals[REORDER_TAB] =
     g_signal_new (I_("reorder-tab"),
                   G_TYPE_FROM_CLASS (gobject_class),
@@ -1359,7 +1454,7 @@ gtk_notebook_class_init (GtkNotebookClass *class)
   /**
    * GtkNotebook|menu.popup:
    *
-   * Opens the context menu. 
+   * Opens the context menu.
    */
   gtk_widget_class_install_action (widget_class, "menu.popup", NULL, gtk_notebook_popup_menu);
 
@@ -1474,7 +1569,7 @@ gtk_notebook_init (GtkNotebook *notebook)
                                           "css-name", "header",
                                           NULL);
   gtk_widget_add_css_class (notebook->header_widget, "top");
-  gtk_widget_hide (notebook->header_widget);
+  gtk_widget_set_visible (notebook->header_widget, FALSE);
   gtk_widget_set_parent (notebook->header_widget, GTK_WIDGET (notebook));
 
   notebook->tabs_widget = gtk_gizmo_new_with_role ("tabs",
@@ -1487,9 +1582,6 @@ gtk_notebook_init (GtkNotebook *notebook)
                                                    (GtkGizmoGrabFocusFunc)gtk_widget_grab_focus_self);
   gtk_widget_set_hexpand (notebook->tabs_widget, TRUE);
   gtk_box_append (GTK_BOX (notebook->header_widget), notebook->tabs_widget);
-  gtk_accessible_update_property (GTK_ACCESSIBLE (notebook->tabs_widget),
-                                  GTK_ACCESSIBLE_PROPERTY_LABEL, _("Tab list"),
-                                  -1);
 
   notebook->stack_widget = gtk_stack_new ();
   gtk_widget_set_hexpand (notebook->stack_widget, TRUE);
@@ -1828,7 +1920,7 @@ gtk_notebook_reorder_tab (GtkNotebook      *notebook,
     page_num = reorder_tab (notebook, child->next, notebook->focus_tab);
   else
     page_num = reorder_tab (notebook, child, notebook->focus_tab);
-  
+
   gtk_notebook_child_reordered (notebook, notebook->focus_tab->data);
   for (element = notebook->children, i = 0; element; element = element->next, i++)
     {
@@ -2170,7 +2262,7 @@ gtk_notebook_get_preferred_tabs_size (GtkNotebook    *notebook,
           vis_pages++;
 
           if (!gtk_widget_get_visible (page->tab_label))
-            gtk_widget_show (page->tab_label);
+            gtk_widget_set_visible (page->tab_label, TRUE);
 
           gtk_widget_measure (page->tab_widget,
                               GTK_ORIENTATION_HORIZONTAL,
@@ -2201,7 +2293,7 @@ gtk_notebook_get_preferred_tabs_size (GtkNotebook    *notebook,
             }
         }
       else if (gtk_widget_get_visible (page->tab_label))
-        gtk_widget_hide (page->tab_label);
+        gtk_widget_set_visible (page->tab_label, FALSE);
     }
 
   children = notebook->children;
@@ -3302,7 +3394,7 @@ gtk_notebook_switch_page_timeout (gpointer data)
   if (switch_page)
     {
       /* FIXME: hack, we don't want the
-       * focus to move fom the source widget
+       * focus to move from the source widget
        */
       notebook->child_has_focus = FALSE;
       gtk_notebook_switch_focus_tab (notebook,
@@ -4034,9 +4126,6 @@ gtk_notebook_insert_notebook_page (GtkNotebook *notebook,
   g_signal_connect (controller, "enter", G_CALLBACK (gtk_notebook_tab_drop_enter), page);
   g_signal_connect (controller, "leave", G_CALLBACK (gtk_notebook_tab_drop_leave), page);
   gtk_widget_add_controller (page->tab_widget, controller);
-  gtk_accessible_update_property (GTK_ACCESSIBLE (page->tab_widget),
-                                  GTK_ACCESSIBLE_PROPERTY_LABEL, _("Tab"),
-                                  -1);
 
   page->expand = FALSE;
   page->fill = TRUE;
@@ -4049,6 +4138,9 @@ gtk_notebook_insert_notebook_page (GtkNotebook *notebook,
   if (page->tab_label)
     {
       gtk_widget_set_parent (page->tab_label, page->tab_widget);
+      gtk_accessible_update_relation (GTK_ACCESSIBLE (page->tab_widget),
+                                      GTK_ACCESSIBLE_RELATION_LABELLED_BY, page->tab_label, NULL,
+                                      -1);
       g_object_set_data (G_OBJECT (page->tab_label), "notebook", notebook);
     }
 
@@ -4071,10 +4163,8 @@ gtk_notebook_insert_notebook_page (GtkNotebook *notebook,
 
   if (page->tab_label)
     {
-      if (notebook->show_tabs && gtk_widget_get_visible (page->child))
-        gtk_widget_show (page->tab_label);
-      else
-        gtk_widget_hide (page->tab_label);
+      gtk_widget_set_visible (page->tab_label,
+                              notebook->show_tabs && gtk_widget_get_visible (page->child));
 
     page->mnemonic_activate_signal =
       g_signal_connect (page->tab_label,
@@ -4338,6 +4428,11 @@ gtk_notebook_update_labels (GtkNotebook *notebook)
         text = page->tab_text;
       else
         text = string;
+
+      gtk_accessible_update_property (GTK_ACCESSIBLE (page->tab_widget),
+                                GTK_ACCESSIBLE_PROPERTY_LABEL, text,
+                                -1);
+
       if (notebook->show_tabs)
         {
           if (page->default_tab)
@@ -4903,7 +4998,6 @@ gtk_notebook_calculate_shown_tabs (GtkNotebook          *notebook,
   else /* !show_arrows */
     {
       GtkOrientation tab_expand_orientation;
-      int c = 0;
       *n = 0;
 
       if (notebook->tab_pos == GTK_POS_TOP || notebook->tab_pos == GTK_POS_BOTTOM)
@@ -4927,8 +5021,6 @@ gtk_notebook_calculate_shown_tabs (GtkNotebook          *notebook,
           if (!NOTEBOOK_IS_TAB_LABEL_PARENT (notebook, page) ||
               !gtk_widget_get_visible (page->child))
             continue;
-
-          c++;
 
           if (page->expand ||
               (gtk_widget_compute_expand (page->tab_label, tab_expand_orientation)))
@@ -5412,7 +5504,9 @@ gtk_notebook_real_switch_page (GtkNotebook     *notebook,
   if (notebook->cur_page)
     {
       GtkRoot *root = gtk_widget_get_root (GTK_WIDGET (notebook));
-      GtkWidget *focus = gtk_root_get_focus (root);
+      GtkWidget *focus = NULL;
+      if (root)
+        focus = gtk_root_get_focus (root);
       if (focus)
         child_has_focus = gtk_widget_is_ancestor (focus, notebook->cur_page->child);
       gtk_widget_unset_state_flags (notebook->cur_page->tab_widget, GTK_STATE_FLAG_CHECKED);
@@ -5607,7 +5701,7 @@ gtk_notebook_menu_item_create (GtkNotebook *notebook,
   g_signal_connect (menu_item, "clicked",
                     G_CALLBACK (gtk_notebook_menu_switch_page), page);
   if (!gtk_widget_get_visible (page->child))
-    gtk_widget_hide (menu_item);
+    gtk_widget_set_visible (menu_item, FALSE);
 }
 
 static void
@@ -5884,7 +5978,7 @@ gtk_notebook_remove_page (GtkNotebook *notebook,
  */
 
 /**
- * gtk_notebook_get_current_page: (attributes org.gtk.Method.get_property=page)
+ * gtk_notebook_get_current_page: (get-property page)
  * @notebook: a `GtkNotebook`
  *
  * Returns the page number of the current page.
@@ -5991,7 +6085,7 @@ gtk_notebook_page_num (GtkNotebook      *notebook,
 }
 
 /**
- * gtk_notebook_set_current_page: (attributes org.gtk.Method.set_property=page)
+ * gtk_notebook_set_current_page: (set-property page)
  * @notebook: a `GtkNotebook`
  * @page_num: index of the page to switch to, starting from 0.
  *   If negative, the last page will be used. If greater
@@ -6085,7 +6179,7 @@ gtk_notebook_prev_page (GtkNotebook *notebook)
  * gtk_notebook_get_scrollable
  */
 /**
- * gtk_notebook_set_show_border: (attributes org.gtk.Method.set_property=show-border)
+ * gtk_notebook_set_show_border:
  * @notebook: a `GtkNotebook`
  * @show_border: %TRUE if a bevel should be drawn around the notebook
  *
@@ -6113,7 +6207,7 @@ gtk_notebook_set_show_border (GtkNotebook *notebook,
 }
 
 /**
- * gtk_notebook_get_show_border: (attributes org.gtk.Method.get_property=show-border)
+ * gtk_notebook_get_show_border:
  * @notebook: a `GtkNotebook`
  *
  * Returns whether a bevel will be drawn around the notebook pages.
@@ -6129,7 +6223,7 @@ gtk_notebook_get_show_border (GtkNotebook *notebook)
 }
 
 /**
- * gtk_notebook_set_show_tabs: (attributes org.gtk.Method.set_property=show-tabs)
+ * gtk_notebook_set_show_tabs:
  * @notebook: a `GtkNotebook`
  * @show_tabs: %TRUE if the tabs should be shown
  *
@@ -6165,16 +6259,14 @@ gtk_notebook_set_show_tabs (GtkNotebook *notebook,
               page->tab_label = NULL;
             }
           else
-            gtk_widget_hide (page->tab_label);
+            gtk_widget_set_visible (page->tab_label, FALSE);
         }
-
-      gtk_widget_hide (notebook->header_widget);
     }
   else
     {
       gtk_notebook_update_labels (notebook);
-      gtk_widget_show (notebook->header_widget);
     }
+  gtk_widget_set_visible (notebook->header_widget, show_tabs);
 
   for (i = 0; i < N_ACTION_WIDGETS; i++)
     {
@@ -6189,7 +6281,7 @@ gtk_notebook_set_show_tabs (GtkNotebook *notebook,
 }
 
 /**
- * gtk_notebook_get_show_tabs: (attributes org.gtk.Method.get_property=show-tabs)
+ * gtk_notebook_get_show_tabs:
  * @notebook: a `GtkNotebook`
  *
  * Returns whether the tabs of the notebook are shown.
@@ -6290,7 +6382,7 @@ gtk_notebook_update_tab_pos (GtkNotebook *notebook)
 }
 
 /**
- * gtk_notebook_set_tab_pos: (attributes org.gtk.Method.set_property=tab-pos)
+ * gtk_notebook_set_tab_pos:
  * @notebook: a `GtkNotebook`.
  * @pos: the edge to draw the tabs at
  *
@@ -6314,7 +6406,7 @@ gtk_notebook_set_tab_pos (GtkNotebook     *notebook,
 }
 
 /**
- * gtk_notebook_get_tab_pos: (attributes org.gtk.Method.get_property=tab-pos)
+ * gtk_notebook_get_tab_pos:
  * @notebook: a `GtkNotebook`
  *
  * Gets the edge at which the tabs are drawn.
@@ -6330,7 +6422,7 @@ gtk_notebook_get_tab_pos (GtkNotebook *notebook)
 }
 
 /**
- * gtk_notebook_set_scrollable: (attributes org.gtk.Method.set_property=scrollable)
+ * gtk_notebook_set_scrollable:
  * @notebook: a `GtkNotebook`
  * @scrollable: %TRUE if scroll arrows should be added
  *
@@ -6359,7 +6451,7 @@ gtk_notebook_set_scrollable (GtkNotebook *notebook,
 }
 
 /**
- * gtk_notebook_get_scrollable: (attributes or.gtk.Method.get_property=scrollable)
+ * gtk_notebook_get_scrollable:
  * @notebook: a `GtkNotebook`
  *
  * Returns whether the tab label area has arrows for scrolling.
@@ -6558,7 +6650,7 @@ gtk_notebook_set_tab_label (GtkNotebook *notebook,
 
   if (notebook->show_tabs && gtk_widget_get_visible (child))
     {
-      gtk_widget_show (page->tab_label);
+      gtk_widget_set_visible (page->tab_label, TRUE);
       gtk_widget_queue_resize (GTK_WIDGET (notebook));
     }
 
@@ -6600,7 +6692,7 @@ gtk_notebook_set_tab_label_text (GtkNotebook *notebook,
  * @child.
  *
  * Returns: (nullable): the text of the tab label, or %NULL if
- *   the tab label idget is not a `GtkLabel`. The string is owned
+ *   the tab label widget is not a `GtkLabel`. The string is owned
  *   by the widget and must not be freed.
  */
 const char *
@@ -6847,7 +6939,7 @@ gtk_notebook_reorder_child (GtkNotebook *notebook,
 }
 
 /**
- * gtk_notebook_set_group_name: (attributes org.gtk.Method.set_property=group-name)
+ * gtk_notebook_set_group_name:
  * @notebook: a `GtkNotebook`
  * @group_name: (nullable): the name of the notebook group,
  *   or %NULL to unset it
@@ -6877,7 +6969,7 @@ gtk_notebook_set_group_name (GtkNotebook *notebook,
 }
 
 /**
- * gtk_notebook_get_group_name: (attributes org.gtk.Method.get_property=group-name)
+ * gtk_notebook_get_group_name:
  * @notebook: a `GtkNotebook`
  *
  * Gets the current group name for @notebook.
@@ -6988,15 +7080,16 @@ gtk_notebook_get_tab_detachable (GtkNotebook *notebook,
  * Sets whether the tab can be detached from @notebook to another
  * notebook or widget.
  *
- * Note that two notebooks must share a common group identificator
+ * Note that two notebooks must share a common group identifier
  * (see [method@Gtk.Notebook.set_group_name]) to allow automatic tabs
  * interchange between them.
  *
  * If you want a widget to interact with a notebook through DnD
  * (i.e.: accept dragged tabs from it) it must be set as a drop
- * destination and accept the target “GTK_NOTEBOOK_TAB”. The notebook
- * will fill the selection with a GtkWidget** pointing to the child
- * widget that corresponds to the dropped tab.
+ * destination by adding to it a [class@Gtk.DropTarget] controller that accepts
+ * the GType `GTK_TYPE_NOTEBOOK_PAGE`. The `:value` of said drop target will be
+ * preloaded with a [class@Gtk.NotebookPage] object that corresponds to the
+ * dropped tab, so you can process the value via `::accept` or `::drop` signals.
  *
  * Note that you should use [method@Gtk.Notebook.detach_tab] instead
  * of [method@Gtk.Notebook.remove_page] if you want to remove the tab
@@ -7137,12 +7230,12 @@ gtk_notebook_get_page (GtkNotebook *notebook,
   list = gtk_notebook_find_child (notebook, child);
   if (list != NULL)
     page = list->data;
-  
+
   return page;
 }
 
 /**
- * gtk_notebook_page_get_child: (attributes org.gtk.Method.get_property=child)
+ * gtk_notebook_page_get_child:
  * @page: a `GtkNotebookPage`
  *
  * Returns the notebook child to which @page belongs.
@@ -7203,8 +7296,51 @@ gtk_notebook_pages_list_model_init (GListModelInterface *iface)
   iface->get_n_items = gtk_notebook_pages_get_n_items;
   iface->get_item = gtk_notebook_pages_get_item;
 }
+
+static gboolean
+gtk_notebook_pages_is_selected (GtkSelectionModel *model,
+                                guint              position)
+{
+  GtkNotebookPages *pages = GTK_NOTEBOOK_PAGES (model);
+  GtkNotebookPage *page;
+
+  page = g_list_nth_data (pages->notebook->children, position);
+  if (page == NULL)
+    return FALSE;
+
+  return page == pages->notebook->cur_page;
+}
+
+static gboolean
+gtk_notebook_pages_select_item (GtkSelectionModel *model,
+                                guint              position,
+                                gboolean           exclusive)
+{
+  GtkNotebookPages *pages = GTK_NOTEBOOK_PAGES (model);
+  GtkNotebookPage *page;
+
+  page = g_list_nth_data (pages->notebook->children, position);
+  if (page == NULL)
+    return FALSE;
+
+  if (page == pages->notebook->cur_page)
+    return FALSE;
+
+  gtk_notebook_switch_page (pages->notebook, page);
+
+  return TRUE;
+}
+
+static void
+gtk_notebook_pages_selection_model_init (GtkSelectionModelInterface *iface)
+{
+  iface->is_selected = gtk_notebook_pages_is_selected;
+  iface->select_item = gtk_notebook_pages_select_item;
+}
+
 G_DEFINE_TYPE_WITH_CODE (GtkNotebookPages, gtk_notebook_pages, G_TYPE_OBJECT,
-                         G_IMPLEMENT_INTERFACE (G_TYPE_LIST_MODEL, gtk_notebook_pages_list_model_init))
+                         G_IMPLEMENT_INTERFACE (G_TYPE_LIST_MODEL, gtk_notebook_pages_list_model_init)
+                         G_IMPLEMENT_INTERFACE (GTK_TYPE_SELECTION_MODEL, gtk_notebook_pages_selection_model_init))
 
 static void
 gtk_notebook_pages_init (GtkNotebookPages *pages)
@@ -7228,7 +7364,7 @@ gtk_notebook_pages_new (GtkNotebook *notebook)
 }
 
 /**
- * gtk_notebook_get_pages: (attributes org.gtk.Method.get_property=pages)
+ * gtk_notebook_get_pages:
  * @notebook: a `GtkNotebook`
  *
  * Returns a `GListModel` that contains the pages of the notebook.

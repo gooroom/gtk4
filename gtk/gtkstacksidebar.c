@@ -38,7 +38,12 @@
 /**
  * GtkStackSidebar:
  *
- * A `GtkStackSidebar` uses a sidebar to switch between `GtkStack` pages.
+ * Uses a sidebar to switch between `GtkStack` pages.
+ *
+ * <picture>
+ *   <source srcset="sidebar-dark.png" media="(prefers-color-scheme: dark)">
+ *   <img alt="An example GtkStackSidebar" src="sidebar.png">
+ * </picture>
  *
  * In order to use a `GtkStackSidebar`, you simply use a `GtkStack` to
  * organize your UI flow, and add the sidebar to your sidebar area. You
@@ -64,6 +69,7 @@ struct _GtkStackSidebar
   GtkListBox *list;
   GtkStack *stack;
   GtkSelectionModel *pages;
+  /* HashTable<ref GtkStackPage, GtkListBoxRow> */
   GHashTable *rows;
 };
 
@@ -162,7 +168,7 @@ gtk_stack_sidebar_init (GtkStackSidebar *self)
 
   gtk_widget_add_css_class (GTK_WIDGET (self), "sidebar");
 
-  self->rows = g_hash_table_new (NULL, NULL);
+  self->rows = g_hash_table_new_full (NULL, NULL, g_object_unref, NULL);
 }
 
 static void
@@ -220,6 +226,12 @@ add_child (guint            position,
   row = gtk_list_box_row_new ();
   gtk_list_box_row_set_child (GTK_LIST_BOX_ROW (row), item);
 
+  gtk_accessible_update_relation (GTK_ACCESSIBLE (row),
+                                  GTK_ACCESSIBLE_RELATION_LABELLED_BY,
+                                  item,
+                                  NULL,
+                                  -1);
+
   page = g_list_model_get_item (G_LIST_MODEL (self->pages), position);
   update_row (self, page, row);
 
@@ -233,7 +245,7 @@ add_child (guint            position,
 
   g_signal_connect (page, "notify", G_CALLBACK (on_page_updated), self);
 
-  g_hash_table_insert (self->rows, page, row);
+  g_hash_table_insert (self->rows, g_object_ref (page), row);
 
   g_object_unref (page);
 }
@@ -258,9 +270,10 @@ clear_sidebar (GtkStackSidebar *self)
   g_hash_table_iter_init (&iter, self->rows);
   while (g_hash_table_iter_next (&iter, (gpointer *)&page, (gpointer *)&row))
     {
-      gtk_list_box_remove (GTK_LIST_BOX (self->list), row);
-      g_hash_table_iter_remove (&iter);
       g_signal_handlers_disconnect_by_func (page, on_page_updated, self);
+      gtk_list_box_remove (GTK_LIST_BOX (self->list), row);
+      /* This will unref page, but it is safe now: */
+      g_hash_table_iter_remove (&iter);
     }
 }
 
@@ -367,7 +380,7 @@ gtk_stack_sidebar_class_init (GtkStackSidebarClass *klass)
   object_class->get_property = gtk_stack_sidebar_get_property;
 
    /**
-   * GtkStackSidebar:stack: (attributes org.gtk.Property.get=gtk_stack_sidebar_get_stack org.gtk.Property.set=gtk_stack_sidebar_set_stack)
+   * GtkStackSidebar:stack:
    *
    * The stack.
    */
@@ -396,7 +409,7 @@ gtk_stack_sidebar_new (void)
 }
 
 /**
- * gtk_stack_sidebar_set_stack: (attributes org.gtk.Method.set_property=stack)
+ * gtk_stack_sidebar_set_stack:
  * @self: a `GtkStackSidebar`
  * @stack: a `GtkStack`
  *
@@ -425,7 +438,7 @@ gtk_stack_sidebar_set_stack (GtkStackSidebar *self,
 }
 
 /**
- * gtk_stack_sidebar_get_stack: (attributes org.gtk.Method.get_property=stack)
+ * gtk_stack_sidebar_get_stack:
  * @self: a `GtkStackSidebar`
  *
  * Retrieves the stack.

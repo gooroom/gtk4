@@ -32,15 +32,22 @@
 #include "gtktypebuiltins.h"
 #include "gtkwindowprivate.h"
 
+#ifdef GDK_WINDOWING_MACOS
+#include "gtkwindowbuttonsquartzprivate.h"
+#endif
+
 /**
  * GtkWindowControls:
  *
- * `GtkWindowControls` shows window frame controls.
+ * Shows window frame controls.
  *
  * Typical window frame controls are minimize, maximize and close buttons,
  * and the window icon.
  *
- * ![An example GtkWindowControls](windowcontrols.png)
+ * <picture>
+ *   <source srcset="windowcontrols-dark.png" media="(prefers-color-scheme: dark)">
+ *   <img alt="An example GtkWindowControls" src="windowcontrols.png">
+ * </picture>
  *
  * `GtkWindowControls` only displays start or end side of the controls (see
  * [property@Gtk.WindowControls:side]), so it's intended to be always used
@@ -79,12 +86,12 @@
  * exist and where they are placed exactly depends on the desktop environment
  * and [property@Gtk.WindowControls:decoration-layout] value.
  *
- * When [property@Gtk.WindowControls:empty] is %TRUE, it gets the .empty
+ * When [property@Gtk.WindowControls:empty] is true, it gets the .empty
  * style class.
  *
  * # Accessibility
  *
- * `GtkWindowControls` uses the %GTK_ACCESSIBLE_ROLE_GROUP role.
+ * `GtkWindowControls` uses the [enum@Gtk.AccessibleRole.group] role.
  */
 
 struct _GtkWindowControls {
@@ -93,6 +100,7 @@ struct _GtkWindowControls {
   GtkPackType side;
   char *decoration_layout;
 
+  gboolean use_native_controls;
   gboolean empty;
 };
 
@@ -100,6 +108,7 @@ enum {
   PROP_0,
   PROP_SIDE,
   PROP_DECORATION_LAYOUT,
+  PROP_USE_NATIVE_CONTROLS,
   PROP_EMPTY,
   LAST_PROP
 };
@@ -129,20 +138,33 @@ get_layout (GtkWindowControls *self)
                   "gtk-decoration-layout", &layout_desc,
                   NULL);
 
+  if (layout_desc == NULL || layout_desc[0] == '\0')
+    {
+      g_free (layout_desc);
+      return NULL;
+    }
+
   tokens = g_strsplit (layout_desc, ":", 2);
 
-  switch (self->side)
+  if (tokens[1] == NULL)
     {
-    case GTK_PACK_START:
       layout_half = g_strdup (tokens[0]);
-      break;
+    }
+  else
+    {
+      switch (self->side)
+        {
+        case GTK_PACK_START:
+          layout_half = g_strdup (tokens[0]);
+          break;
 
-    case GTK_PACK_END:
-      layout_half = g_strdup (tokens[1]);
-      break;
+        case GTK_PACK_END:
+          layout_half = g_strdup (tokens[1]);
+          break;
 
-    default:
-      g_assert_not_reached ();
+        default:
+          g_assert_not_reached ();
+        }
     }
 
   g_free (layout_desc);
@@ -184,7 +206,7 @@ update_window_icon (GtkWindow *window,
     {
       gtk_image_set_from_paintable (GTK_IMAGE (icon), paintable);
       g_object_unref (paintable);
-      gtk_widget_show (icon);
+      gtk_widget_set_visible (icon, TRUE);
 
       return TRUE;
     }
@@ -247,6 +269,36 @@ update_window_buttons (GtkWindowControls *self)
       return;
     }
 
+#ifdef GDK_WINDOWING_MACOS
+  if (self->use_native_controls)
+    {
+      if (GTK_IS_WINDOW_BUTTONS_QUARTZ (gtk_widget_get_first_child (widget)))
+        return;
+
+      clear_controls (self);
+
+      if (self->side == GTK_PACK_START)
+        {
+          GtkWidget *controls = g_object_new (GTK_TYPE_WINDOW_BUTTONS_QUARTZ, NULL);
+          g_object_bind_property (self, "decoration-layout",
+                                  controls, "decoration-layout",
+                                  G_BINDING_SYNC_CREATE);
+          gtk_widget_set_parent (controls, GTK_WIDGET (self));
+
+          gtk_widget_add_css_class (GTK_WIDGET (self), "native");
+          empty = FALSE;
+        }
+
+      set_empty (self, empty);
+
+      return;
+    }
+  else
+    {
+      gtk_widget_remove_css_class (GTK_WIDGET (self), "native");
+    }
+#endif
+
   clear_controls (self);
 
   window = GTK_WINDOW (root);
@@ -293,12 +345,13 @@ update_window_buttons (GtkWindowControls *self)
                is_sovereign_window)
         {
           button = gtk_button_new ();
-          gtk_widget_set_valign (button, GTK_ALIGN_CENTER);
           gtk_widget_add_css_class (button, "minimize");
           /* The icon is not relevant for accessibility purposes */
           image = g_object_new (GTK_TYPE_IMAGE,
                                 "accessible-role", GTK_ACCESSIBLE_ROLE_PRESENTATION,
                                 "icon-name", "window-minimize-symbolic",
+                                "valign", GTK_ALIGN_CENTER,
+                                "halign", GTK_ALIGN_CENTER,
                                 NULL);
           g_object_set (image, "use-fallback", TRUE, NULL);
           gtk_button_set_child (GTK_BUTTON (button), image);
@@ -319,12 +372,13 @@ update_window_buttons (GtkWindowControls *self)
 
           icon_name = maximized ? "window-restore-symbolic" : "window-maximize-symbolic";
           button = gtk_button_new ();
-          gtk_widget_set_valign (button, GTK_ALIGN_CENTER);
           gtk_widget_add_css_class (button, "maximize");
           /* The icon is not relevant for accessibility purposes */
           image = g_object_new (GTK_TYPE_IMAGE,
                                 "accessible-role", GTK_ACCESSIBLE_ROLE_PRESENTATION,
                                 "icon-name", icon_name,
+                                "valign", GTK_ALIGN_CENTER,
+                                "halign", GTK_ALIGN_CENTER,
                                 NULL);
           g_object_set (image, "use-fallback", TRUE, NULL);
           gtk_button_set_child (GTK_BUTTON (button), image);
@@ -341,14 +395,15 @@ update_window_buttons (GtkWindowControls *self)
                deletable)
         {
           button = gtk_button_new ();
-          gtk_widget_set_valign (button, GTK_ALIGN_CENTER);
           /* The icon is not relevant for accessibility purposes */
           image = g_object_new (GTK_TYPE_IMAGE,
                                 "accessible-role", GTK_ACCESSIBLE_ROLE_PRESENTATION,
                                 "icon-name", "window-close-symbolic",
+                                "valign", GTK_ALIGN_CENTER,
+                                "halign", GTK_ALIGN_CENTER,
+                                "use-fallback", TRUE,
                                 NULL);
           gtk_widget_add_css_class (button, "close");
-          g_object_set (image, "use-fallback", TRUE, NULL);
           gtk_button_set_child (GTK_BUTTON (button), image);
           gtk_widget_set_can_focus (button, FALSE);
           gtk_actionable_set_action_name (GTK_ACTIONABLE (button),
@@ -382,7 +437,6 @@ window_notify_cb (GtkWindowControls *self,
       pspec->name == I_("maximized") ||
       pspec->name == I_("modal") ||
       pspec->name == I_("resizable") ||
-      pspec->name == I_("scale-factor") ||
       pspec->name == I_("transient-for"))
     update_window_buttons (self);
 }
@@ -459,6 +513,10 @@ gtk_window_controls_get_property (GObject    *object,
       g_value_set_string (value, gtk_window_controls_get_decoration_layout (self));
       break;
 
+    case PROP_USE_NATIVE_CONTROLS:
+      g_value_set_boolean (value, gtk_window_controls_get_use_native_controls (self));
+      break;
+
     case PROP_EMPTY:
       g_value_set_boolean (value, gtk_window_controls_get_empty (self));
       break;
@@ -487,6 +545,10 @@ gtk_window_controls_set_property (GObject      *object,
       gtk_window_controls_set_decoration_layout (self, g_value_get_string (value));
       break;
 
+    case PROP_USE_NATIVE_CONTROLS:
+      gtk_window_controls_set_use_native_controls (self, g_value_get_boolean (value));
+      break;
+
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
       break;
@@ -508,7 +570,7 @@ gtk_window_controls_class_init (GtkWindowControlsClass *klass)
   widget_class->unroot = gtk_window_controls_unroot;
 
   /**
-   * GtkWindowControls:side: (attributes org.gtk.Property.get=gtk_window_controls_get_side org.gtk.Property.set=gtk_window_controls_set_side)
+   * GtkWindowControls:side:
    *
    * Whether the widget shows start or end side of the decoration layout.
    *
@@ -521,7 +583,7 @@ gtk_window_controls_class_init (GtkWindowControlsClass *klass)
                          GTK_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkWindowControls:decoration-layout: (attributes org.gtk.Property.get=gtk_window_controls_get_decoration_layout org.gtk.Property.set=gtk_window_controls_set_decoration_layout)
+   * GtkWindowControls:decoration-layout:
    *
    * The decoration layout for window buttons.
    *
@@ -533,8 +595,28 @@ gtk_window_controls_class_init (GtkWindowControlsClass *klass)
                            NULL,
                            GTK_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY);
 
+
   /**
-   * GtkWindowControls:empty: (attributes org.gtk.Property.get=gtk_window_controls_get_empty)
+   * GtkWindowControls:use-native-controls:
+   *
+   * Whether to show platform native close/minimize/maximize buttons.
+   *
+   * For macOS, the [property@Gtk.HeaderBar:decoration-layout] property
+   * controls the use of native window controls.
+   *
+   * On other platforms, this option has no effect.
+   *
+   * See also [Using GTK on Apple macOS](osx.html?native-window-controls).
+   *
+   * Since: 4.18
+   */
+  props[PROP_USE_NATIVE_CONTROLS] =
+      g_param_spec_boolean ("use-native-controls", NULL, NULL,
+                            FALSE,
+                            GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
+
+  /**
+   * GtkWindowControls:empty:
    *
    * Whether the widget has any window buttons.
    */
@@ -555,6 +637,7 @@ gtk_window_controls_init (GtkWindowControls *self)
 {
   self->decoration_layout = NULL;
   self->side = GTK_PACK_START;
+  self->use_native_controls = FALSE;
   self->empty = TRUE;
 
   gtk_widget_add_css_class (GTK_WIDGET (self), "empty");
@@ -569,7 +652,7 @@ gtk_window_controls_init (GtkWindowControls *self)
  *
  * Creates a new `GtkWindowControls`.
  *
- * Returns: a new `GtkWindowControls`.
+ * Returns: a new `GtkWindowControls`
  **/
 GtkWidget *
 gtk_window_controls_new (GtkPackType side)
@@ -580,10 +663,10 @@ gtk_window_controls_new (GtkPackType side)
 }
 
 /**
- * gtk_window_controls_get_side: (attributes org.gtk.Method.get_property=side)
- * @self: a `GtkWindowControls`
+ * gtk_window_controls_get_side:
+ * @self: a window controls widget
  *
- * Gets the side to which this `GtkWindowControls` instance belongs.
+ * Gets the side to which this window controls widget belongs.
  *
  * Returns: the side
  */
@@ -596,11 +679,12 @@ gtk_window_controls_get_side (GtkWindowControls *self)
 }
 
 /**
- * gtk_window_controls_set_side: (attributes org.gtk.Method.set_property=side)
- * @self: a `GtkWindowControls`
+ * gtk_window_controls_set_side:
+ * @self: a window controls widget
  * @side: a side
  *
- * Determines which part of decoration layout the `GtkWindowControls` uses.
+ * Determines which part of decoration layout
+ * the window controls widget uses.
  *
  * See [property@Gtk.WindowControls:decoration-layout].
  */
@@ -638,12 +722,12 @@ gtk_window_controls_set_side (GtkWindowControls *self,
 }
 
 /**
- * gtk_window_controls_get_decoration_layout: (attributes org.gtk.Method.get_property=decoration-layout)
- * @self: a `GtkWindowControls`
+ * gtk_window_controls_get_decoration_layout:
+ * @self: a window controls widget
  *
- * Gets the decoration layout of this `GtkWindowControls`.
+ * Gets the decoration layout of this window controls widget
  *
- * Returns: (nullable): the decoration layout or %NULL if it is unset
+ * Returns: (nullable): the decoration layout
  */
 const char *
 gtk_window_controls_get_decoration_layout (GtkWindowControls *self)
@@ -654,9 +738,9 @@ gtk_window_controls_get_decoration_layout (GtkWindowControls *self)
 }
 
 /**
- * gtk_window_controls_set_decoration_layout: (attributes org.gtk.Method.set_property=decoration-layout)
- * @self: a `GtkWindowControls`
- * @layout: (nullable): a decoration layout, or %NULL to unset the layout
+ * gtk_window_controls_set_decoration_layout:
+ * @self: a window controls widget
+ * @layout: (nullable): a decoration layout, or `NULL` to unset the layout
  *
  * Sets the decoration layout for the title buttons.
  *
@@ -671,8 +755,8 @@ gtk_window_controls_get_decoration_layout (GtkWindowControls *self)
  * For example, “icon:minimize,maximize,close” specifies a icon
  * on the left, and minimize, maximize and close buttons on the right.
  *
- * If [property@Gtk.WindowControls:side] value is @GTK_PACK_START, @self
- * will display the part before the colon, otherwise after that.
+ * If [property@Gtk.WindowControls:side] value is [enum@Gtk.PackType.start],
+ * @self will display the part before the colon, otherwise after that.
  */
 void
 gtk_window_controls_set_decoration_layout (GtkWindowControls *self,
@@ -680,21 +764,71 @@ gtk_window_controls_set_decoration_layout (GtkWindowControls *self,
 {
   g_return_if_fail (GTK_IS_WINDOW_CONTROLS (self));
 
-  g_free (self->decoration_layout);
-  self->decoration_layout = g_strdup (layout);
+  g_set_str (&self->decoration_layout, layout);
 
   update_window_buttons (self);
 
   g_object_notify_by_pspec (G_OBJECT (self), props[PROP_DECORATION_LAYOUT]);
 }
 
+
 /**
- * gtk_window_controls_get_empty: (attributes org.gtk.Method.get_property=empty)
- * @self: a `GtkWindowControls`
+ * gtk_window_controls_get_use_native_controls:
+ * @self: a window controls widget
+ *
+ * Returns whether platform native window controls are shown.
+ *
+ * Returns: true if native window controls are shown
+ *
+ * Since: 4.18
+ */
+gboolean
+gtk_window_controls_get_use_native_controls (GtkWindowControls *self)
+{
+  g_return_val_if_fail (GTK_IS_WINDOW_CONTROLS (self), FALSE);
+
+  return self->use_native_controls;
+}
+
+/**
+ * gtk_window_controls_set_use_native_controls:
+ * @self: a window_controls widget
+ * @setting: true to show native window controls
+ *
+ * Sets whether platform native window controls are used.
+ *
+ * This option shows the "stoplight" buttons on macOS.
+ * For Linux, this option has no effect.
+ *
+ * See also [Using GTK on Apple macOS](osx.html?native-window-controls).
+ *
+ * Since: 4.18
+ */
+void
+gtk_window_controls_set_use_native_controls (GtkWindowControls *self,
+                                             gboolean           setting)
+{
+  g_return_if_fail (GTK_IS_WINDOW_CONTROLS (self));
+
+  setting = setting != FALSE;
+
+  if (self->use_native_controls == setting)
+    return;
+
+  self->use_native_controls = setting;
+
+  update_window_buttons (self);
+
+  g_object_notify_by_pspec (G_OBJECT (self), props[PROP_USE_NATIVE_CONTROLS]);
+}
+
+/**
+ * gtk_window_controls_get_empty:
+ * @self: a window controls widget
  *
  * Gets whether the widget has any window buttons.
  *
- * Returns: %TRUE if the widget has window buttons, otherwise %FALSE
+ * Returns: true if the widget has window buttons
  */
 gboolean
 gtk_window_controls_get_empty (GtkWindowControls *self)
@@ -703,3 +837,4 @@ gtk_window_controls_get_empty (GtkWindowControls *self)
 
   return self->empty;
 }
+

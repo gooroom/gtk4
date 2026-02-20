@@ -28,11 +28,16 @@
 #include "gdkdisplaymanagerprivate.h"
 #include "gdkdisplayprivate.h"
 #include "gdkkeysprivate.h"
+#include "gdkprivate.h"
 #include <glib/gi18n-lib.h>
 
 #ifdef GDK_WINDOWING_X11
 #include "x11/gdkx.h"
 #include "x11/gdkprivate-x11.h"
+#endif
+
+#ifdef GDK_WINDOWING_ANDROID
+#include "android/gdkandroiddisplay-private.h"
 #endif
 
 #ifdef GDK_WINDOWING_BROADWAY
@@ -55,8 +60,9 @@
 /**
  * GdkDisplayManager:
  *
- * A singleton object that offers notification when displays appear or
- * disappear.
+ * Offers notification when displays appear or disappear.
+ *
+ * `GdkDisplayManager` is a singleton object.
  *
  * You can use [func@Gdk.DisplayManager.get] to obtain the `GdkDisplayManager`
  * singleton, but that should be rarely necessary. Typically, initializing
@@ -149,7 +155,7 @@ gdk_display_manager_class_init (GdkDisplayManagerClass *klass)
                   GDK_TYPE_DISPLAY);
 
   /**
-   * GdkDisplayManager:default-display: (attributes org.gtk.Property.get=gdk_display_manager_get_default_display)
+   * GdkDisplayManager:default-display:
    *
    * The default display.
    */
@@ -254,7 +260,12 @@ struct _GdkBackend {
   GdkDisplay * (* open_display) (const char *name);
 };
 
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+
 static GdkBackend gdk_backends[] = {
+#ifdef GDK_WINDOWING_ANDROID
+  { "android", _gdk_android_display_open },
+#endif
 #ifdef GDK_WINDOWING_MACOS
   { "macos",   _gdk_macos_display_open },
 #endif
@@ -274,6 +285,8 @@ static GdkBackend gdk_backends[] = {
   { NULL, NULL }
 };
 
+G_GNUC_END_IGNORE_DEPRECATIONS
+
 /**
  * gdk_display_manager_get:
  *
@@ -285,7 +298,7 @@ static GdkBackend gdk_backends[] = {
  * with multiple backends).
  *
  * Applications can use [func@set_allowed_backends] to limit what
- * backends wil be used.
+ * backends will be used.
  *
  * Returns: (transfer none): The global `GdkDisplayManager` singleton
  */
@@ -294,6 +307,8 @@ gdk_display_manager_get (void)
 {
   static GdkDisplayManager *manager = NULL;
 
+  gdk_ensure_initialized ();
+
   if (manager == NULL)
     manager = g_object_new (GDK_TYPE_DISPLAY_MANAGER, NULL);
 
@@ -301,7 +316,7 @@ gdk_display_manager_get (void)
 }
 
 /**
- * gdk_display_manager_get_default_display: (attributes org.gtk.Method.get_property=default-display)
+ * gdk_display_manager_get_default_display:
  * @manager: a `GdkDisplayManager`
  *
  * Gets the default `GdkDisplay`.
@@ -329,6 +344,9 @@ gdk_display_manager_get_default_display (GdkDisplayManager *manager)
 GdkDisplay *
 gdk_display_get_default (void)
 {
+  if (!gdk_is_initialized ())
+    return NULL;
+
   return gdk_display_manager_get_default_display (gdk_display_manager_get ());
 }
 
@@ -369,7 +387,7 @@ gdk_display_manager_list_displays (GdkDisplayManager *manager)
 /**
  * gdk_display_manager_open_display:
  * @manager: a `GdkDisplayManager`
- * @name: the name of the display to open
+ * @name: (nullable): the name of the display to open
  *
  * Opens a display.
  *
@@ -410,12 +428,19 @@ gdk_display_manager_open_display (GdkDisplayManager *manager,
     {
       const char *backend = backends[i];
       gboolean any = g_str_equal (backend, "*");
+      gboolean found = FALSE;
 
       if (!allow_any && !any && !strstr (allowed_backends, backend))
-        continue;
+        {
+          GDK_DEBUG (MISC, "Skipping %s backend", backend);
+          continue;
+        }
 
       for (j = 0; gdk_backends[j].name != NULL; j++)
         {
+          if (g_str_equal (backend, gdk_backends[j].name))
+            found = TRUE;
+
           if ((any && allow_any) ||
               (any && strstr (allowed_backends, gdk_backends[j].name)) ||
               g_str_equal (backend, gdk_backends[j].name))
@@ -423,9 +448,15 @@ gdk_display_manager_open_display (GdkDisplayManager *manager,
               GDK_DEBUG (MISC, "Trying %s backend", gdk_backends[j].name);
               display = gdk_backends[j].open_display (name);
               if (display)
-                break;
+                {
+                  GDK_DEBUG (MISC, "Using %s display %s", gdk_backends[j].name, gdk_display_get_name (display));
+                  break;
+                }
             }
         }
+
+      if (!found && !any && !display)
+        g_warning ("No such backend: %s", backend);
     }
 
   g_strfreev (backends);

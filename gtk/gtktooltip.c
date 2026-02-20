@@ -38,7 +38,7 @@
 /**
  * GtkTooltip:
  *
- * `GtkTooltip` is an object representing a widget tooltip.
+ * Represents a widget tooltip.
  *
  * Basic tooltips can be realized simply by using
  * [method@Gtk.Widget.set_tooltip_text] or
@@ -302,8 +302,8 @@ gtk_tooltip_set_icon_from_gicon (GtkTooltip  *tooltip,
  * Replaces the widget packed into the tooltip with
  * @custom_widget. @custom_widget does not get destroyed when the tooltip goes
  * away.
- * By default a box with a `GtkImage` and `GtkLabel` is embedded in 
- * the tooltip, which can be configured using gtk_tooltip_set_markup() 
+ * By default a box with a `GtkImage` and `GtkLabel` is embedded in
+ * the tooltip, which can be configured using gtk_tooltip_set_markup()
  * and gtk_tooltip_set_icon().
  */
 void
@@ -366,8 +366,10 @@ gtk_tooltip_trigger_tooltip_query (GtkWidget *widget)
   GdkSeat *seat;
   GdkDevice *device;
   GdkSurface *surface;
-  double x, y;
+  double px, py;
+  int x, y;
   GtkWidget *toplevel;
+  GtkWidget *target_widget;
 
   g_return_if_fail (GTK_IS_WIDGET (widget));
 
@@ -380,7 +382,7 @@ gtk_tooltip_trigger_tooltip_query (GtkWidget *widget)
   else
     device = NULL;
   if (device)
-    surface = gdk_device_get_surface_at_position (device, &x, &y);
+    surface = gdk_device_get_surface_at_position (device, &px, &py);
   else
     surface = NULL;
   if (!surface)
@@ -394,9 +396,12 @@ gtk_tooltip_trigger_tooltip_query (GtkWidget *widget)
   if (gtk_native_get_surface (GTK_NATIVE (toplevel)) != surface)
     return;
 
-  gtk_widget_translate_coordinates (toplevel, widget, x, y, &x, &y);
+  x = round (px);
+  y = round (py);
 
-  gtk_tooltip_handle_event_internal (GDK_MOTION_NOTIFY, surface, widget, x, y);
+  target_widget = _gtk_widget_find_at_coords (surface, x, y, &x, &y);
+
+  gtk_tooltip_handle_event_internal (GDK_MOTION_NOTIFY, surface, target_widget, x, y);
 }
 
 static void
@@ -434,7 +439,15 @@ _gtk_widget_find_at_coords (GdkSurface *surface,
   picked_widget = gtk_widget_pick (event_widget, x, y, GTK_PICK_INSENSITIVE);
 
   if (picked_widget != NULL)
-    gtk_widget_translate_coordinates (event_widget, picked_widget, x, y, &x, &y);
+    {
+      graphene_point_t p;
+
+      if (!gtk_widget_compute_point (event_widget, picked_widget,
+                                     &GRAPHENE_POINT_INIT (x, y), &p))
+        graphene_point_init (&p, x, y);
+      x = p.x;
+      y = p.y;
+    }
 
   *widget_x = x;
   *widget_y = y;
@@ -550,18 +563,19 @@ gtk_tooltip_run_requery (GtkWidget  **widget,
         {
           GtkWidget *parent = gtk_widget_get_parent (*widget);
 
+          if (GTK_IS_NATIVE (*widget))
+            break;
+
           if (parent)
             {
-              double xx = *x;
-              double yy = *y;
+              graphene_point_t r = GRAPHENE_POINT_INIT (*x, *y);
+              graphene_point_t p;
 
-              if (gtk_widget_get_native (parent) != gtk_widget_get_native (*widget))
+              if (!gtk_widget_compute_point (*widget, parent, &r, &p))
                 break;
 
-              gtk_widget_translate_coordinates (*widget, parent, xx, yy, &xx, &yy);
-
-              *x = xx;
-              *y = yy;
+              *x = p.x;
+              *y = p.y;
             }
 
           *widget = parent;
@@ -747,7 +761,7 @@ gtk_tooltip_show_tooltip (GdkDisplay *display)
 
   gtk_tooltip_position (tooltip, display, tooltip_widget, device);
 
-  gtk_widget_show (GTK_WIDGET (tooltip->window));
+  gtk_widget_set_visible (GTK_WIDGET (tooltip->window), TRUE);
 
   /* Now a tooltip is visible again on the display, make sure browse
    * mode is enabled.
@@ -793,7 +807,7 @@ gtk_tooltip_hide_tooltip (GtkTooltip *tooltip)
     }
 
   if (tooltip->window)
-    gtk_widget_hide (tooltip->window);
+    gtk_widget_set_visible (tooltip->window, FALSE);
 }
 
 static int
@@ -933,8 +947,13 @@ _gtk_tooltip_handle_event (GtkWidget *target,
   surface = gdk_event_get_surface (event);
   if (gdk_event_get_position (event, &x, &y))
     {
+      graphene_point_t p;
       gtk_native_get_surface_transform (native, &nx, &ny);
-      gtk_widget_translate_coordinates (GTK_WIDGET (native), target, x - nx, y - ny, &x, &y);
+      if (!gtk_widget_compute_point (GTK_WIDGET (native), target,
+                                     &GRAPHENE_POINT_INIT (x - nx, y - ny), &p))
+        graphene_point_init (&p, x - nx, y - ny);
+      x = p.x;
+      y = p.y;
     }
   gtk_tooltip_handle_event_internal (event_type, surface, target, x, y);
 }

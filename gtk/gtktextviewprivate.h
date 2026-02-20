@@ -16,11 +16,11 @@
  * License along with this library. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef __GTK_TEXT_VIEW_PRIVATE_H__
-#define __GTK_TEXT_VIEW_PRIVATE_H__
+#pragma once
 
 #include "gtktextview.h"
-#include "gtktextattributes.h"
+#include "gtktextattributesprivate.h"
+#include "gtktextlayoutprivate.h"
 #include "gtkcssnodeprivate.h"
 
 G_BEGIN_DECLS
@@ -32,7 +32,16 @@ GtkTextAttributes * gtk_text_view_get_default_attributes (GtkTextView *text_view
 
 GtkEventController *gtk_text_view_get_key_controller    (GtkTextView *text_view);
 
+GHashTable *    gtk_text_view_get_attributes_run        (GtkTextView *self,
+                                                         int          offset,
+                                                         gboolean     include_defaults,
+                                                         int         *start,
+                                                         int         *end);
+void            gtk_text_view_add_default_attributes    (GtkTextView *view,
+                                                         GHashTable  *attributes);
+
+GtkTextLayout *
+gtk_text_view_get_layout (GtkTextView *text_view);
 
 G_END_DECLS
 
-#endif /* __GTK_TEXT_VIEW_PRIVATE_H__ */

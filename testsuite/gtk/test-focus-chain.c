@@ -67,6 +67,26 @@ check_focus_states (GtkWidget *focus_widget)
     }
 }
 
+static gboolean
+quit_iteration_loop (gpointer user_data)
+{
+  gboolean *keep_running = user_data;
+
+  *keep_running = FALSE;
+
+  return G_SOURCE_REMOVE;
+}
+
+static void
+timed_loop (guint millis)
+{
+  gboolean keep_running = TRUE;
+
+  g_timeout_add (millis, quit_iteration_loop, &keep_running);
+  while (keep_running)
+    g_main_context_iteration (NULL, TRUE);
+}
+
 static char *
 generate_focus_chain (GtkWidget        *window,
                       GtkDirectionType  dir)
@@ -79,7 +99,7 @@ generate_focus_chain (GtkWidget        *window,
   GtkWidget *focus;
   int count = 0;
 
-  gtk_widget_show (window);
+  gtk_window_present (GTK_WINDOW (window));
 
   /* start without focus */
   gtk_window_set_focus (GTK_WINDOW (window), NULL);
@@ -125,6 +145,7 @@ generate_focus_chain (GtkWidget        *window,
         }
 
       g_string_append_printf (output, "%s\n", name);
+      timed_loop (100);
       count++;
 
       if (!first)
@@ -171,16 +192,6 @@ get_dir_for_file (const char *path)
 }
 
 static gboolean
-quit_iteration_loop (gpointer user_data)
-{
-  gboolean *keep_running = user_data;
-
-  *keep_running = FALSE;
-
-  return G_SOURCE_REMOVE;
-}
-
-static gboolean
 load_ui_file (GFile *ui_file,
               GFile *ref_file,
               const char *ext)
@@ -203,18 +214,22 @@ load_ui_file (GFile *ui_file,
 
   g_assert_nonnull (window);
 
-  gtk_widget_show (window);
+  gtk_window_present (GTK_WINDOW (window));
 
   timeout_handle_id = g_timeout_add (2000,
                                      quit_iteration_loop,
                                      &keep_running);
-  while (keep_running)
-    {
-      if (!g_main_context_iteration (NULL, FALSE))
-        break;
-    }
+  while (keep_running && !gtk_window_is_active (GTK_WINDOW (window)))
+    g_main_context_iteration (NULL, TRUE);
+
   if (keep_running)
     g_source_remove (timeout_handle_id);
+
+  if (!gtk_window_is_active (GTK_WINDOW (window)))
+    {
+      g_print ("Skipping focus tests because window did not get focus. Headless display?");
+      exit (77);
+    }
 
   if (ext)
     {
@@ -241,7 +256,7 @@ load_ui_file (GFile *ui_file,
 
   dir = get_dir_for_file (ref_path);
   output = generate_focus_chain (window, dir);
-  diff = diff_with_file (ref_path, output, -1, &error);
+  diff = diff_string_with_file (ref_path, output, -1, &error);
   g_assert_no_error (error);
 
   if (diff && diff[0])

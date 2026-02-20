@@ -21,17 +21,39 @@
 #include "gskrendernodeprivate.h"
 
 #include "gskcairoblurprivate.h"
+#include "gskcairorenderer.h"
 #include "gskdebugprivate.h"
 #include "gskdiffprivate.h"
+#include "gskpathprivate.h"
+#include "gskrectprivate.h"
 #include "gskrendererprivate.h"
 #include "gskroundedrectprivate.h"
+#include "gskstrokeprivate.h"
 #include "gsktransformprivate.h"
+#include "gskprivate.h"
+#include "gpu/gskglrenderer.h"
 
-#include "gdk/gdktextureprivate.h"
+#include "gdk/gdkcairoprivate.h"
+#include "gdk/gdkcolorstateprivate.h"
 #include "gdk/gdkmemoryformatprivate.h"
 #include "gdk/gdkprivate.h"
+#include "gdk/gdkrectangleprivate.h"
+#include "gdk/gdksubsurfaceprivate.h"
+#include "gdk/gdktextureprivate.h"
+#include "gdk/gdktexturedownloaderprivate.h"
+#include "gdk/gdkrgbaprivate.h"
+#include "gdk/gdkcolorstateprivate.h"
 
+#include <cairo.h>
+#ifdef CAIRO_HAS_SVG_SURFACE
+#include <cairo-svg.h>
+#endif
 #include <hb-ot.h>
+
+/* for oversized image fallback - we use a smaller size than Cairo actually
+ * allows to avoid rounding errors in Cairo */
+#define MAX_CAIRO_IMAGE_WIDTH 16384
+#define MAX_CAIRO_IMAGE_HEIGHT 16384
 
 /* maximal number of rectangles we keep in a diff region before we throw
  * the towel and just use the bounding box of the parent node.
@@ -39,26 +61,95 @@
  */
 #define MAX_RECTS_IN_DIFF 30
 
-static inline void
-gsk_cairo_rectangle (cairo_t               *cr,
-                     const graphene_rect_t *rect)
+/* This lock protects all on-demand created legacy rgba data of
+ * render nodes.
+ */
+G_LOCK_DEFINE_STATIC (rgba);
+
+static inline gboolean
+color_state_is_hdr (GdkColorState *color_state)
 {
-  cairo_rectangle (cr,
-                   rect->origin.x, rect->origin.y,
-                   rect->size.width, rect->size.height);
+  GdkColorState *rendering_cs;
+
+  rendering_cs = gdk_color_state_get_rendering_color_state (color_state);
+
+  return rendering_cs != GDK_COLOR_STATE_SRGB &&
+         rendering_cs != GDK_COLOR_STATE_SRGB_LINEAR;
+}
+
+/* apply a rectangle that bounds @rect in
+ * pixel-aligned device coordinates.
+ *
+ * This is useful for clipping to minimize the rectangle
+ * in push_group() or when blurring.
+ */
+static void
+gsk_cairo_rectangle_pixel_aligned (cairo_t               *cr,
+                                   const graphene_rect_t *rect)
+{
+  double x0, x1, x2, x3;
+  double y0, y1, y2, y3;
+  double xmin, xmax, ymin, ymax;
+
+  x0 = rect->origin.x;
+  y0 = rect->origin.y;
+  cairo_user_to_device (cr, &x0, &y0);
+  x1 = rect->origin.x + rect->size.width;
+  y1 = rect->origin.y;
+  cairo_user_to_device (cr, &x1, &y1);
+  x2 = rect->origin.x;
+  y2 = rect->origin.y + rect->size.height;
+  cairo_user_to_device (cr, &x2, &y2);
+  x3 = rect->origin.x + rect->size.width;
+  y3 = rect->origin.y + rect->size.height;
+  cairo_user_to_device (cr, &x3, &y3);
+
+  xmin = MIN (MIN (x0, x1), MIN (x2, x3));
+  ymin = MIN (MIN (y0, y1), MIN (y2, y3));
+  xmax = MAX (MAX (x0, x1), MAX (x2, x3));
+  ymax = MAX (MAX (y0, y1), MAX (y2, y3));
+
+  xmin = floor (xmin);
+  ymin = floor (ymin);
+  xmax = ceil (xmax);
+  ymax = ceil (ymax);
+
+  cairo_save (cr);
+  cairo_identity_matrix (cr);
+  cairo_rectangle (cr, xmin, ymin, xmax - xmin, ymax - ymin);
+  cairo_restore (cr);
 }
 
 static void
-rectangle_init_from_graphene (cairo_rectangle_int_t *cairo,
-                              const graphene_rect_t *graphene)
+_graphene_rect_init_from_clip_extents (graphene_rect_t *rect,
+                                       cairo_t         *cr)
 {
-  cairo->x = floorf (graphene->origin.x);
-  cairo->y = floorf (graphene->origin.y);
-  cairo->width = ceilf (graphene->origin.x + graphene->size.width) - cairo->x;
-  cairo->height = ceilf (graphene->origin.y + graphene->size.height) - cairo->y;
+  double x1c, y1c, x2c, y2c;
+
+  cairo_clip_extents (cr, &x1c, &y1c, &x2c, &y2c);
+  gsk_rect_init (rect, x1c, y1c, x2c - x1c, y2c - y1c);
 }
 
-/*** GSK_COLOR_NODE ***/
+static void
+region_union_region_affine (cairo_region_t       *region,
+                            const cairo_region_t *sub,
+                            float                 scale_x,
+                            float                 scale_y,
+                            float                 offset_x,
+                            float                 offset_y)
+{
+  cairo_rectangle_int_t rect;
+  int i;
+
+  for (i = 0; i < cairo_region_num_rectangles (sub); i++)
+    {
+      cairo_region_get_rectangle (sub, i, &rect);
+      gdk_rectangle_transform_affine (&rect, scale_x, scale_y, offset_x, offset_y, &rect);
+      cairo_region_union_rectangle (region, &rect);
+    }
+}
+
+/* {{{ GSK_COLOR_NODE */
 
 /**
  * GskColorNode:
@@ -68,35 +159,58 @@ rectangle_init_from_graphene (cairo_rectangle_int_t *cairo,
 struct _GskColorNode
 {
   GskRenderNode render_node;
-
-  GdkRGBA color;
+  GdkColor color;
 };
 
 static void
+gsk_color_node_finalize (GskRenderNode *node)
+{
+  GskColorNode *self = (GskColorNode *) node;
+  GskRenderNodeClass *parent_class = g_type_class_peek (g_type_parent (GSK_TYPE_COLOR_NODE));
+
+  gdk_color_finish (&self->color);
+
+  parent_class->finalize (node);
+}
+
+static void
 gsk_color_node_draw (GskRenderNode *node,
-                     cairo_t       *cr)
+                     cairo_t       *cr,
+                     GdkColorState *ccs)
 {
   GskColorNode *self = (GskColorNode *) node;
 
-  gdk_cairo_set_source_rgba (cr, &self->color);
-
-  gsk_cairo_rectangle (cr, &node->bounds);
+  gdk_cairo_set_source_color (cr, ccs, &self->color);
+  gdk_cairo_rect (cr, &node->bounds);
   cairo_fill (cr);
 }
 
 static void
-gsk_color_node_diff (GskRenderNode  *node1,
-                     GskRenderNode  *node2,
-                     cairo_region_t *region)
+gsk_color_node_diff (GskRenderNode *node1,
+                     GskRenderNode *node2,
+                     GskDiffData   *data)
 {
   GskColorNode *self1 = (GskColorNode *) node1;
   GskColorNode *self2 = (GskColorNode *) node2;
 
-  if (graphene_rect_equal (&node1->bounds, &node2->bounds) &&
-      gdk_rgba_equal (&self1->color, &self2->color))
+  if (gsk_rect_equal (&node1->bounds, &node2->bounds) &&
+      gdk_color_equal (&self1->color, &self2->color))
     return;
 
-  gsk_render_node_diff_impossible (node1, node2, region);
+  gsk_render_node_diff_impossible (node1, node2, data);
+}
+
+static void
+gsk_color_node_class_init (gpointer g_class,
+                           gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_COLOR_NODE;
+
+  node_class->finalize = gsk_color_node_finalize;
+  node_class->draw = gsk_color_node_draw;
+  node_class->diff = gsk_color_node_diff;
 }
 
 /**
@@ -105,10 +219,32 @@ gsk_color_node_diff (GskRenderNode  *node1,
  *
  * Retrieves the color of the given @node.
  *
+ * The value returned by this function will not be correct
+ * if the render node was created for a non-sRGB color.
+ *
  * Returns: (transfer none): the color of the node
  */
 const GdkRGBA *
 gsk_color_node_get_color (const GskRenderNode *node)
+{
+  GskColorNode *self = (GskColorNode *) node;
+
+  g_return_val_if_fail (GSK_IS_RENDER_NODE_TYPE (node, GSK_COLOR_NODE), NULL);
+
+  /* NOTE: This is only correct for nodes with sRGB colors */
+  return (const GdkRGBA *) &self->color.values;
+}
+
+/*< private >
+ * gsk_color_node_get_color2:
+ * @node: (type GskColorNode): a `GskRenderNode`
+ *
+ * Retrieves the color of the given @node.
+ *
+ * Returns: (transfer none): the color of the node
+ */
+const GdkColor *
+gsk_color_node_get_color2 (const GskRenderNode *node)
 {
   GskColorNode *self = (GskColorNode *) node;
 
@@ -131,23 +267,53 @@ GskRenderNode *
 gsk_color_node_new (const GdkRGBA         *rgba,
                     const graphene_rect_t *bounds)
 {
+  GdkColor color;
+  GskRenderNode *node;
+
+  gdk_color_init_from_rgba (&color, rgba);
+  node = gsk_color_node_new2 (&color, bounds);
+  gdk_color_finish (&color);
+
+  return node;
+}
+
+/*< private >
+ * gsk_color_node_new2:
+ * @color: a `GdkColor` specifying a color
+ * @bounds: the rectangle to render the color into
+ *
+ * Creates a `GskRenderNode` that will render the color specified by @color
+ * into the area given by @bounds.
+ *
+ * Returns: (transfer full) (type GskColorNode): A new `GskRenderNode`
+ */
+GskRenderNode *
+gsk_color_node_new2 (const GdkColor        *color,
+                     const graphene_rect_t *bounds)
+{
   GskColorNode *self;
   GskRenderNode *node;
 
-  g_return_val_if_fail (rgba != NULL, NULL);
+  g_return_val_if_fail (color != NULL, NULL);
   g_return_val_if_fail (bounds != NULL, NULL);
 
   self = gsk_render_node_alloc (GSK_COLOR_NODE);
   node = (GskRenderNode *) self;
   node->offscreen_for_opacity = FALSE;
+  node->fully_opaque = gdk_color_is_opaque (color);
+  node->preferred_depth = GDK_MEMORY_NONE;
+  node->is_hdr = color_state_is_hdr (color->color_state);
 
-  self->color = *rgba;
-  graphene_rect_init_from_rect (&node->bounds, bounds);
+  gdk_color_init_copy (&self->color, color);
+
+  gsk_rect_init_from_rect (&node->bounds, bounds);
+  gsk_rect_normalize (&node->bounds);
 
   return node;
 }
 
-/*** GSK_LINEAR_GRADIENT_NODE ***/
+/* }}} */
+/* {{{ GSK_LINEAR_GRADIENT_NODE */
 
 /**
  * GskRepeatingLinearGradientNode:
@@ -168,7 +334,11 @@ struct _GskLinearGradientNode
   graphene_point_t end;
 
   gsize n_stops;
-  GskColorStop *stops;
+  GskColorStop2 *stops;
+  GskColorStop *rgba_stops;
+
+  GdkColorState *interpolation;
+  GskHueInterpolation hue_interpolation;
 };
 
 static void
@@ -177,14 +347,155 @@ gsk_linear_gradient_node_finalize (GskRenderNode *node)
   GskLinearGradientNode *self = (GskLinearGradientNode *) node;
   GskRenderNodeClass *parent_class = g_type_class_peek (g_type_parent (GSK_TYPE_LINEAR_GRADIENT_NODE));
 
+  for (gsize i = 0; i < self->n_stops; i++)
+    gdk_color_finish (&self->stops[i].color);
   g_free (self->stops);
+
+  g_free (self->rgba_stops);
+
+  gdk_color_state_unref (self->interpolation);
 
   parent_class->finalize (node);
 }
 
+static float
+adjust_hue (GskHueInterpolation  interp,
+            float                h1,
+            float                h2)
+{
+  float d;
+
+  d = h2 - h1;
+  while (d > 360)
+    {
+      h2 -= 360;
+      d = h2 - h1;
+    }
+  while (d < -360)
+    {
+      h2 += 360;
+      d = h2 - h1;
+    }
+
+  g_assert (fabsf (d) <= 360);
+
+  switch (interp)
+    {
+    case GSK_HUE_INTERPOLATION_SHORTER:
+      {
+        if (d > 180)
+          h2 -= 360;
+        else if (d < -180)
+          h2 += 360;
+      }
+      g_assert (fabsf (h2 - h1) <= 180);
+      break;
+
+    case GSK_HUE_INTERPOLATION_LONGER:
+      {
+        if (0 < d && d < 180)
+          h2 -= 360;
+        else if (-180 < d && d <= 0)
+          h2 += 360;
+      g_assert (fabsf (h2 - h1) >= 180);
+      }
+      break;
+
+    case GSK_HUE_INTERPOLATION_INCREASING:
+      if (h2 < h1)
+        h2 += 360;
+      d = h2 - h1;
+      g_assert (h1 <= h2);
+      break;
+
+    case GSK_HUE_INTERPOLATION_DECREASING:
+      if (h1 < h2)
+        h2 -= 360;
+      d = h2 - h1;
+      g_assert (h1 >= h2);
+      break;
+
+    default:
+      g_assert_not_reached ();
+    }
+
+  return h2;
+}
+
+#define lerp(t,a,b) ((a) + (t) * ((b) - (a)))
+
+typedef void (* ColorStopCallback) (float          offset,
+                                    GdkColorState *ccs,
+                                    float          values[4],
+                                    gpointer       data);
+
+static void
+interpolate_color_stops (GdkColorState         *ccs,
+                         GdkColorState         *interpolation,
+                         GskHueInterpolation    hue_interpolation,
+                         float                  offset1,
+                         GdkColor              *color1,
+                         float                  offset2,
+                         GdkColor              *color2,
+                         ColorStopCallback      callback,
+                         gpointer               data)
+{
+  float values1[4];
+  float values2[4];
+  int n;
+
+  gdk_color_to_float (color1, interpolation, values1);
+  gdk_color_to_float (color2, interpolation, values2);
+
+  if (gdk_color_state_equal (interpolation, GDK_COLOR_STATE_OKLCH))
+    {
+      values2[2] = adjust_hue (hue_interpolation, values1[2], values2[2]);
+      /* don't make hue steps larger than 30° */
+      n = ceilf (fabsf (values2[2] - values1[2]) / 30);
+    }
+  else
+    {
+      /* just some steps */
+      n = 4;
+    }
+
+  for (int k = 1; k < n; k++)
+    {
+      float f = k / (float) n;
+      float values[4];
+      float offset;
+      GdkColor c;
+
+      values[0] = lerp (f, values1[0], values2[0]);
+      values[1] = lerp (f, values1[1], values2[1]);
+      values[2] = lerp (f, values1[2], values2[2]);
+      values[3] = lerp (f, values1[3], values2[3]);
+      offset = lerp (f, offset1, offset2);
+
+      gdk_color_init (&c, interpolation, values);
+      gdk_color_to_float (&c, ccs, values);
+
+      callback (offset, ccs, values, data);
+
+      gdk_color_finish (&c);
+    }
+}
+
+static void
+add_color_stop_to_pattern (float          offset,
+                           GdkColorState *ccs,
+                           float          values[4],
+                           gpointer       data)
+{
+  cairo_pattern_t *pattern = data;
+
+  cairo_pattern_add_color_stop_rgba (pattern, offset, values[0], values[1], values[2], values[3]);
+}
+
 static void
 gsk_linear_gradient_node_draw (GskRenderNode *node,
-                               cairo_t       *cr)
+                               cairo_t       *cr,
+                               GdkColorState *ccs)
 {
   GskLinearGradientNode *self = (GskLinearGradientNode *) node;
   cairo_pattern_t *pattern;
@@ -196,54 +507,113 @@ gsk_linear_gradient_node_draw (GskRenderNode *node,
   if (gsk_render_node_get_node_type (node) == GSK_REPEATING_LINEAR_GRADIENT_NODE)
     cairo_pattern_set_extend (pattern, CAIRO_EXTEND_REPEAT);
 
+  if (self->stops[0].offset > 0.0)
+    gdk_cairo_pattern_add_color_stop_color (pattern,
+                                            ccs,
+                                            0.0,
+                                            &self->stops[0].color);
+
   for (i = 0; i < self->n_stops; i++)
     {
-      cairo_pattern_add_color_stop_rgba (pattern,
-                                         self->stops[i].offset,
-                                         self->stops[i].color.red,
-                                         self->stops[i].color.green,
-                                         self->stops[i].color.blue,
-                                         self->stops[i].color.alpha);
+      if (!gdk_color_state_equal (self->interpolation, ccs))
+        interpolate_color_stops (ccs,
+                                 self->interpolation, self->hue_interpolation,
+                                 i > 0 ? self->stops[i-1].offset : 0,
+                                 i > 0 ? &self->stops[i-1].color : &self->stops[i].color,
+                                 self->stops[i].offset,
+                                 &self->stops[i].color,
+                                 add_color_stop_to_pattern,
+                                 pattern);
+
+      gdk_cairo_pattern_add_color_stop_color (pattern,
+                                              ccs,
+                                              self->stops[i].offset,
+                                              &self->stops[i].color);
+    }
+
+  if (self->stops[self->n_stops-1].offset < 1.0)
+    {
+      if (!gdk_color_state_equal (self->interpolation, ccs))
+        interpolate_color_stops (ccs,
+                                 self->interpolation, self->hue_interpolation,
+                                 self->stops[self->n_stops-1].offset,
+                                 &self->stops[self->n_stops-1].color,
+                                 1,
+                                 &self->stops[self->n_stops-1].color,
+                                 add_color_stop_to_pattern,
+                                 pattern);
+
+      gdk_cairo_pattern_add_color_stop_color (pattern,
+                                              ccs,
+                                              1.0,
+                                              &self->stops[self->n_stops-1].color);
     }
 
   cairo_set_source (cr, pattern);
   cairo_pattern_destroy (pattern);
 
-  gsk_cairo_rectangle (cr, &node->bounds);
+  gdk_cairo_rect (cr, &node->bounds);
   cairo_fill (cr);
 }
 
 static void
-gsk_linear_gradient_node_diff (GskRenderNode  *node1,
-                               GskRenderNode  *node2,
-                               cairo_region_t *region)
+gsk_linear_gradient_node_diff (GskRenderNode *node1,
+                               GskRenderNode *node2,
+                               GskDiffData   *data)
 {
   GskLinearGradientNode *self1 = (GskLinearGradientNode *) node1;
   GskLinearGradientNode *self2 = (GskLinearGradientNode *) node2;
 
   if (graphene_point_equal (&self1->start, &self2->start) &&
       graphene_point_equal (&self1->end, &self2->end) &&
+      gdk_color_state_equal (self1->interpolation, self2->interpolation) &&
       self1->n_stops == self2->n_stops)
     {
       gsize i;
 
       for (i = 0; i < self1->n_stops; i++)
         {
-          GskColorStop *stop1 = &self1->stops[i];
-          GskColorStop *stop2 = &self2->stops[i];
+          GskColorStop2 *stop1 = &self1->stops[i];
+          GskColorStop2 *stop2 = &self2->stops[i];
 
           if (stop1->offset == stop2->offset &&
-              gdk_rgba_equal (&stop1->color, &stop2->color))
+              gdk_color_equal (&stop1->color, &stop2->color))
             continue;
 
-          gsk_render_node_diff_impossible (node1, node2, region);
+          gsk_render_node_diff_impossible (node1, node2, data);
           return;
         }
 
       return;
     }
 
-  gsk_render_node_diff_impossible (node1, node2, region);
+  gsk_render_node_diff_impossible (node1, node2, data);
+}
+
+static void
+gsk_linear_gradient_node_class_init (gpointer g_class,
+                                     gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_LINEAR_GRADIENT_NODE;
+
+  node_class->finalize = gsk_linear_gradient_node_finalize;
+  node_class->draw = gsk_linear_gradient_node_draw;
+  node_class->diff = gsk_linear_gradient_node_diff;
+}
+
+static void
+gsk_repeating_linear_gradient_node_class_init (gpointer g_class,
+                                               gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_REPEATING_LINEAR_GRADIENT_NODE;
+
+  node_class->finalize = gsk_linear_gradient_node_finalize;
+  node_class->draw = gsk_linear_gradient_node_draw;
+  node_class->diff = gsk_linear_gradient_node_diff;
 }
 
 /**
@@ -269,9 +639,8 @@ gsk_linear_gradient_node_new (const graphene_rect_t  *bounds,
                               const GskColorStop     *color_stops,
                               gsize                   n_color_stops)
 {
-  GskLinearGradientNode *self;
+  GskColorStop2 *stops;
   GskRenderNode *node;
-  gsize i;
 
   g_return_val_if_fail (bounds != NULL, NULL);
   g_return_val_if_fail (start != NULL, NULL);
@@ -279,6 +648,65 @@ gsk_linear_gradient_node_new (const graphene_rect_t  *bounds,
   g_return_val_if_fail (color_stops != NULL, NULL);
   g_return_val_if_fail (n_color_stops >= 2, NULL);
   g_return_val_if_fail (color_stops[0].offset >= 0, NULL);
+
+  stops = g_newa (GskColorStop2, n_color_stops);
+  for (gsize i = 0; i < n_color_stops; i++)
+    {
+      stops[i].offset = color_stops[i].offset;
+      gdk_color_init_from_rgba (&stops[i].color, &color_stops[i].color);
+    }
+
+  node = gsk_linear_gradient_node_new2 (bounds,
+                                        start, end,
+                                        GDK_COLOR_STATE_SRGB,
+                                        GSK_HUE_INTERPOLATION_SHORTER,
+                                        stops, n_color_stops);
+
+  for (gsize i = 0; i < n_color_stops; i++)
+    gdk_color_finish (&stops[i].color);
+
+  return node;
+}
+
+/*< private >
+ * gsk_linear_gradient_node_new2:
+ * @bounds: the rectangle to render the linear gradient into
+ * @start: the point at which the linear gradient will begin
+ * @end: the point at which the linear gradient will finish
+ * @interpolation: the color state to interpolate in
+ * @hue_interpolation: how to interpolate if @interpolation is polar
+ * @color_stops: (array length=n_color_stops): a pointer to an array of
+ *   `GskColorStop2` defining the gradient. The offsets of all color stops
+ *   must be increasing. The first stop's offset must be >= 0 and the last
+ *   stop's offset must be <= 1.
+ * @n_color_stops: the number of elements in @color_stops
+ *
+ * Creates a `GskRenderNode` that will create a linear gradient from the given
+ * points and color stops, and render that into the area given by @bounds.
+ *
+ * Returns: (transfer full) (type GskLinearGradientNode): A new `GskRenderNode`
+ */
+GskRenderNode *
+gsk_linear_gradient_node_new2 (const graphene_rect_t  *bounds,
+                               const graphene_point_t *start,
+                               const graphene_point_t *end,
+                               GdkColorState          *interpolation,
+                               GskHueInterpolation     hue_interpolation,
+                               const GskColorStop2    *color_stops,
+                               gsize                   n_color_stops)
+{
+  GskLinearGradientNode *self;
+  GskRenderNode *node;
+  gsize i;
+  gboolean opaque;
+
+  g_return_val_if_fail (bounds != NULL, NULL);
+  g_return_val_if_fail (start != NULL, NULL);
+  g_return_val_if_fail (end != NULL, NULL);
+  g_return_val_if_fail (color_stops != NULL, NULL);
+  g_return_val_if_fail (n_color_stops >= 2, NULL);
+  g_return_val_if_fail (color_stops[0].offset >= 0, NULL);
+
   for (i = 1; i < n_color_stops; i++)
     g_return_val_if_fail (color_stops[i].offset >= color_stops[i - 1].offset, NULL);
   g_return_val_if_fail (color_stops[n_color_stops - 1].offset <= 1, NULL);
@@ -287,13 +715,28 @@ gsk_linear_gradient_node_new (const graphene_rect_t  *bounds,
   node = (GskRenderNode *) self;
   node->offscreen_for_opacity = FALSE;
 
-  graphene_rect_init_from_rect (&node->bounds, bounds);
+  gsk_rect_init_from_rect (&node->bounds, bounds);
+  gsk_rect_normalize (&node->bounds);
   graphene_point_init_from_point (&self->start, start);
   graphene_point_init_from_point (&self->end, end);
 
+  opaque = TRUE;
+
   self->n_stops = n_color_stops;
-  self->stops = g_malloc_n (n_color_stops, sizeof (GskColorStop));
-  memcpy (self->stops, color_stops, n_color_stops * sizeof (GskColorStop));
+  self->stops = g_new (GskColorStop2, n_color_stops);
+  for (i = 0; i < n_color_stops; i++)
+    {
+      self->stops[i].offset = color_stops[i].offset;
+      gdk_color_init_copy (&self->stops[i].color, &color_stops[i].color);
+      opaque = opaque && gdk_color_is_opaque (&color_stops[i].color);
+    }
+
+  node->fully_opaque = opaque;
+  node->preferred_depth = gdk_color_state_get_depth (interpolation);
+  node->is_hdr = color_state_is_hdr (interpolation);
+
+  self->interpolation = gdk_color_state_ref (interpolation);
+  self->hue_interpolation = hue_interpolation;
 
   return node;
 }
@@ -322,9 +765,8 @@ gsk_repeating_linear_gradient_node_new (const graphene_rect_t  *bounds,
                                         const GskColorStop     *color_stops,
                                         gsize                   n_color_stops)
 {
-  GskLinearGradientNode *self;
+  GskColorStop2 *stops;
   GskRenderNode *node;
-  gsize i;
 
   g_return_val_if_fail (bounds != NULL, NULL);
   g_return_val_if_fail (start != NULL, NULL);
@@ -332,6 +774,66 @@ gsk_repeating_linear_gradient_node_new (const graphene_rect_t  *bounds,
   g_return_val_if_fail (color_stops != NULL, NULL);
   g_return_val_if_fail (n_color_stops >= 2, NULL);
   g_return_val_if_fail (color_stops[0].offset >= 0, NULL);
+
+  stops = g_newa (GskColorStop2, n_color_stops);
+  for (gsize i = 0; i < n_color_stops; i++)
+    {
+      stops[i].offset = color_stops[i].offset;
+      gdk_color_init_from_rgba (&stops[i].color, &color_stops[i].color);
+    }
+
+  node = gsk_repeating_linear_gradient_node_new2 (bounds,
+                                                  start, end,
+                                                  GDK_COLOR_STATE_SRGB,
+                                                  GSK_HUE_INTERPOLATION_SHORTER,
+                                                  stops, n_color_stops);
+
+  for (gsize i = 0; i < n_color_stops; i++)
+    gdk_color_finish (&stops[i].color);
+
+  return node;
+}
+
+/*< private >
+ * gsk_repeating_linear_gradient_node_new2:
+ * @bounds: the rectangle to render the linear gradient into
+ * @start: the point at which the linear gradient will begin
+ * @end: the point at which the linear gradient will finish
+ * @interpolation: the color state to interpolate in
+ * @hue_interpolation: how to interpolate if @interpolation is polar
+ * @color_stops: (array length=n_color_stops): a pointer to an array of
+ * `GskColorStop2` defining the gradient. The offsets of all color stops
+ *   must be increasing. The first stop's offset must be >= 0 and the last
+ *   stop's offset must be <= 1.
+ * @n_color_stops: the number of elements in @color_stops
+ *
+ * Creates a `GskRenderNode` that will create a repeating linear gradient
+ * from the given points and color stops, and render that into the area
+ * given by @bounds.
+ *
+ * Returns: (transfer full) (type GskRepeatingLinearGradientNode): A new `GskRenderNode`
+ */
+GskRenderNode *
+gsk_repeating_linear_gradient_node_new2 (const graphene_rect_t  *bounds,
+                                         const graphene_point_t *start,
+                                         const graphene_point_t *end,
+                                         GdkColorState          *interpolation,
+                                         GskHueInterpolation     hue_interpolation,
+                                         const GskColorStop2    *color_stops,
+                                         gsize                   n_color_stops)
+{
+  GskLinearGradientNode *self;
+  GskRenderNode *node;
+  gsize i;
+  gboolean opaque;
+
+  g_return_val_if_fail (bounds != NULL, NULL);
+  g_return_val_if_fail (start != NULL, NULL);
+  g_return_val_if_fail (end != NULL, NULL);
+  g_return_val_if_fail (color_stops != NULL, NULL);
+  g_return_val_if_fail (n_color_stops >= 2, NULL);
+  g_return_val_if_fail (color_stops[0].offset >= 0, NULL);
+
   for (i = 1; i < n_color_stops; i++)
     g_return_val_if_fail (color_stops[i].offset >= color_stops[i - 1].offset, NULL);
   g_return_val_if_fail (color_stops[n_color_stops - 1].offset <= 1, NULL);
@@ -340,13 +842,29 @@ gsk_repeating_linear_gradient_node_new (const graphene_rect_t  *bounds,
   node = (GskRenderNode *) self;
   node->offscreen_for_opacity = FALSE;
 
-  graphene_rect_init_from_rect (&node->bounds, bounds);
+  gsk_rect_init_from_rect (&node->bounds, bounds);
+  gsk_rect_normalize (&node->bounds);
   graphene_point_init_from_point (&self->start, start);
   graphene_point_init_from_point (&self->end, end);
 
-  self->stops = g_malloc_n (n_color_stops, sizeof (GskColorStop));
-  memcpy (self->stops, color_stops, n_color_stops * sizeof (GskColorStop));
+  opaque = TRUE;
+
+  self->stops = g_new (GskColorStop2, n_color_stops);
   self->n_stops = n_color_stops;
+  for (i = 0; i < n_color_stops; i++)
+    {
+      self->stops[i].offset = color_stops[i].offset;
+      gdk_color_init_copy (&self->stops[i].color, &color_stops[i].color);
+
+      opaque = opaque && gdk_color_is_opaque (&color_stops[i].color);
+    }
+
+  node->fully_opaque = opaque;
+  node->preferred_depth = gdk_color_state_get_depth (interpolation);
+  node->is_hdr = color_state_is_hdr (interpolation);
+
+  self->interpolation = gdk_color_state_ref (interpolation);
+  self->hue_interpolation = hue_interpolation;
 
   return node;
 }
@@ -412,15 +930,81 @@ const GskColorStop *
 gsk_linear_gradient_node_get_color_stops (const GskRenderNode *node,
                                           gsize               *n_stops)
 {
-  const GskLinearGradientNode *self = (const GskLinearGradientNode *) node;
+  GskLinearGradientNode *self = (GskLinearGradientNode *) node;
+  const GskColorStop *stops;
 
   if (n_stops != NULL)
     *n_stops = self->n_stops;
 
+  G_LOCK (rgba);
+
+  if (self->rgba_stops == NULL)
+    {
+      self->rgba_stops = g_new (GskColorStop, self->n_stops);
+      for (gsize i = 0; i < self->n_stops; i++)
+        {
+          self->rgba_stops[i].offset = self->stops[i].offset;
+          gdk_color_to_float (&self->stops[i].color, GDK_COLOR_STATE_SRGB, (float *) &self->rgba_stops[i].color);
+        }
+    }
+
+  stops = self->rgba_stops;
+
+  G_UNLOCK (rgba);
+
+  return stops;
+}
+
+/*< private >
+ * gsk_linear_gradient_node_get_color_stops2:
+ * @node: (type GskLinearGradientNode): a `GskRenderNode` for a linear gradient
+ *
+ * Retrieves the color stops in the gradient.
+ *
+ * Returns: (array length=n_stops): the color stops in the gradient
+ */
+const GskColorStop2 *
+gsk_linear_gradient_node_get_color_stops2 (const GskRenderNode *node)
+{
+  const GskLinearGradientNode *self = (const GskLinearGradientNode *) node;
+
   return self->stops;
 }
 
-/*** GSK_RADIAL_GRADIENT_NODE ***/
+/*< private >
+ * gsk_linear_gradient_node_get_interpolation_color_state:
+ * @node: (type GskLinearGradientNode): a `GskRenderNode` for a linear gradient
+ *
+ * Retrieves the color state that the gradient is interpolated in.
+ *
+ * Returns: (array length=n_stops): the interpolation color state
+ */
+GdkColorState *
+gsk_linear_gradient_node_get_interpolation_color_state (const GskRenderNode *node)
+{
+  const GskLinearGradientNode *self = (const GskLinearGradientNode *) node;
+
+  return self->interpolation;
+}
+
+/*< private >
+ * gsk_linear_gradient_node_get_hue_interpolation:
+ * @node: (type GskLinearGradientNode): a `GskRenderNode` for a linear gradient
+ *
+ * Retrieves the hue interplation for the gradient.
+ *
+ * Returns: (array length=n_stops): the hue interpolation
+ */
+GskHueInterpolation
+gsk_linear_gradient_node_get_hue_interpolation (const GskRenderNode *node)
+{
+  const GskLinearGradientNode *self = (const GskLinearGradientNode *) node;
+
+  return self->hue_interpolation;
+}
+
+/* }}} */
+/* {{{ GSK_RADIAL_GRADIENT_NODE */
 
 /**
  * GskRepeatingRadialGradientNode:
@@ -445,7 +1029,11 @@ struct _GskRadialGradientNode
   float end;
 
   gsize n_stops;
-  GskColorStop *stops;
+  GskColorStop2 *stops;
+  GskColorStop *rgba_stops;
+
+  GdkColorState *interpolation;
+  GskHueInterpolation hue_interpolation;
 };
 
 static void
@@ -454,14 +1042,21 @@ gsk_radial_gradient_node_finalize (GskRenderNode *node)
   GskRadialGradientNode *self = (GskRadialGradientNode *) node;
   GskRenderNodeClass *parent_class = g_type_class_peek (g_type_parent (GSK_TYPE_RADIAL_GRADIENT_NODE));
 
+  for (gsize i = 0; i < self->n_stops; i++)
+    gdk_color_finish (&self->stops[i].color);
   g_free (self->stops);
+
+  g_free (self->rgba_stops);
+
+  gdk_color_state_unref (self->interpolation);
 
   parent_class->finalize (node);
 }
 
 static void
 gsk_radial_gradient_node_draw (GskRenderNode *node,
-                               cairo_t       *cr)
+                               cairo_t       *cr,
+                               GdkColorState *ccs)
 {
   GskRadialGradientNode *self = (GskRadialGradientNode *) node;
   cairo_pattern_t *pattern;
@@ -483,15 +1078,49 @@ gsk_radial_gradient_node_draw (GskRenderNode *node,
   else
     cairo_pattern_set_extend (pattern, CAIRO_EXTEND_PAD);
 
-  for (i = 0; i < self->n_stops; i++)
-    cairo_pattern_add_color_stop_rgba (pattern,
-                                       self->stops[i].offset,
-                                       self->stops[i].color.red,
-                                       self->stops[i].color.green,
-                                       self->stops[i].color.blue,
-                                       self->stops[i].color.alpha);
+  if (self->stops[0].offset > 0.0)
+    gdk_cairo_pattern_add_color_stop_color (pattern,
+                                            ccs,
+                                            0.0,
+                                            &self->stops[0].color);
 
-  gsk_cairo_rectangle (cr, &node->bounds);
+  for (i = 0; i < self->n_stops; i++)
+    {
+      if (!gdk_color_state_equal (self->interpolation, ccs))
+        interpolate_color_stops (ccs,
+                                 self->interpolation, self->hue_interpolation,
+                                 i > 0 ? self->stops[i-1].offset : 0,
+                                 i > 0 ? &self->stops[i-1].color : &self->stops[i].color,
+                                 self->stops[i].offset,
+                                 &self->stops[i].color,
+                                 add_color_stop_to_pattern,
+                                 pattern);
+
+      gdk_cairo_pattern_add_color_stop_color (pattern,
+                                              ccs,
+                                              self->stops[i].offset,
+                                              &self->stops[i].color);
+    }
+
+  if (self->stops[self->n_stops-1].offset < 1.0)
+    {
+      if (!gdk_color_state_equal (self->interpolation, ccs))
+        interpolate_color_stops (ccs,
+                                 self->interpolation, self->hue_interpolation,
+                                 self->stops[self->n_stops-1].offset,
+                                 &self->stops[self->n_stops-1].color,
+                                 1,
+                                 &self->stops[self->n_stops-1].color,
+                                 add_color_stop_to_pattern,
+                                 pattern);
+
+      gdk_cairo_pattern_add_color_stop_color (pattern,
+                                              ccs,
+                                              1.0,
+                                              &self->stops[self->n_stops-1].color);
+    }
+
+  gdk_cairo_rect (cr, &node->bounds);
   cairo_translate (cr, self->center.x, self->center.y);
   cairo_set_source (cr, pattern);
   cairo_fill (cr);
@@ -500,9 +1129,9 @@ gsk_radial_gradient_node_draw (GskRenderNode *node,
 }
 
 static void
-gsk_radial_gradient_node_diff (GskRenderNode  *node1,
-                               GskRenderNode  *node2,
-                               cairo_region_t *region)
+gsk_radial_gradient_node_diff (GskRenderNode *node1,
+                               GskRenderNode *node2,
+                               GskDiffData   *data)
 {
   GskRadialGradientNode *self1 = (GskRadialGradientNode *) node1;
   GskRadialGradientNode *self2 = (GskRadialGradientNode *) node2;
@@ -512,27 +1141,54 @@ gsk_radial_gradient_node_diff (GskRenderNode  *node1,
       self1->vradius == self2->vradius &&
       self1->start == self2->start &&
       self1->end == self2->end &&
+      gdk_color_state_equal (self1->interpolation, self2->interpolation) &&
       self1->n_stops == self2->n_stops)
     {
       gsize i;
 
       for (i = 0; i < self1->n_stops; i++)
         {
-          GskColorStop *stop1 = &self1->stops[i];
-          GskColorStop *stop2 = &self2->stops[i];
+          GskColorStop2 *stop1 = &self1->stops[i];
+          GskColorStop2 *stop2 = &self2->stops[i];
 
           if (stop1->offset == stop2->offset &&
-              gdk_rgba_equal (&stop1->color, &stop2->color))
+              gdk_color_equal (&stop1->color, &stop2->color))
             continue;
 
-          gsk_render_node_diff_impossible (node1, node2, region);
+          gsk_render_node_diff_impossible (node1, node2, data);
           return;
         }
 
       return;
     }
 
-  gsk_render_node_diff_impossible (node1, node2, region);
+  gsk_render_node_diff_impossible (node1, node2, data);
+}
+
+static void
+gsk_radial_gradient_node_class_init (gpointer g_class,
+                                     gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_RADIAL_GRADIENT_NODE;
+
+  node_class->finalize = gsk_radial_gradient_node_finalize;
+  node_class->draw = gsk_radial_gradient_node_draw;
+  node_class->diff = gsk_radial_gradient_node_diff;
+}
+
+static void
+gsk_repeating_radial_gradient_node_class_init (gpointer g_class,
+                                               gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_REPEATING_RADIAL_GRADIENT_NODE;
+
+  node_class->finalize = gsk_radial_gradient_node_finalize;
+  node_class->draw = gsk_radial_gradient_node_draw;
+  node_class->diff = gsk_radial_gradient_node_diff;
 }
 
 /**
@@ -553,7 +1209,7 @@ gsk_radial_gradient_node_diff (GskRenderNode  *node1,
  *
  * The radial gradient
  * starts around @center. The size of the gradient is dictated by @hradius
- * in horizontal orientation and by @vradius in vertial orientation.
+ * in horizontal orientation and by @vradius in vertical orientation.
  *
  * Returns: (transfer full) (type GskRadialGradientNode): A new `GskRenderNode`
  */
@@ -567,9 +1223,8 @@ gsk_radial_gradient_node_new (const graphene_rect_t  *bounds,
                               const GskColorStop     *color_stops,
                               gsize                   n_color_stops)
 {
-  GskRadialGradientNode *self;
+  GskColorStop2 *stops;
   GskRenderNode *node;
-  gsize i;
 
   g_return_val_if_fail (bounds != NULL, NULL);
   g_return_val_if_fail (center != NULL, NULL);
@@ -581,6 +1236,79 @@ gsk_radial_gradient_node_new (const graphene_rect_t  *bounds,
   g_return_val_if_fail (color_stops != NULL, NULL);
   g_return_val_if_fail (n_color_stops >= 2, NULL);
   g_return_val_if_fail (color_stops[0].offset >= 0, NULL);
+
+  stops = g_newa (GskColorStop2, n_color_stops);
+  for (gsize i = 0; i < n_color_stops; i++)
+    {
+      stops[i].offset = color_stops[i].offset;
+      gdk_color_init_from_rgba (&stops[i].color, &color_stops[i].color);
+    }
+
+  node = gsk_radial_gradient_node_new2 (bounds, center,
+                                        hradius, vradius,
+                                        start, end,
+                                        GDK_COLOR_STATE_SRGB,
+                                        GSK_HUE_INTERPOLATION_SHORTER,
+                                        stops, n_color_stops);
+
+  for (gsize i = 0; i < n_color_stops; i++)
+    gdk_color_finish (&stops[i].color);
+
+  return node;
+}
+
+/*< private >
+ * gsk_radial_gradient_node_new2:
+ * @bounds: the bounds of the node
+ * @center: the center of the gradient
+ * @hradius: the horizontal radius
+ * @vradius: the vertical radius
+ * @start: a percentage >= 0 that defines the start of the gradient around @center
+ * @end: a percentage >= 0 that defines the end of the gradient around @center
+ * @interpolation: the color state to interpolate in
+ * @hue_interpolation: how to interpolate if @interpolation is polar
+ * @color_stops: (array length=n_color_stops): a pointer to an array of
+ *   `GskColorStop2` defining the gradient. The offsets of all color stops
+ *   must be increasing. The first stop's offset must be >= 0 and the last
+ *   stop's offset must be <= 1.
+ * @n_color_stops: the number of elements in @color_stops
+ *
+ * Creates a `GskRenderNode` that draws a radial gradient.
+ *
+ * The radial gradient
+ * starts around @center. The size of the gradient is dictated by @hradius
+ * in horizontal orientation and by @vradius in vertical orientation.
+ *
+ * Returns: (transfer full) (type GskRadialGradientNode): A new `GskRenderNode`
+ */
+GskRenderNode *
+gsk_radial_gradient_node_new2 (const graphene_rect_t   *bounds,
+                               const graphene_point_t  *center,
+                               float                    hradius,
+                               float                    vradius,
+                               float                    start,
+                               float                    end,
+                               GdkColorState           *interpolation,
+                               GskHueInterpolation      hue_interpolation,
+                               const GskColorStop2     *color_stops,
+                               gsize                    n_color_stops)
+{
+  GskRadialGradientNode *self;
+  GskRenderNode *node;
+  gsize i;
+  gboolean opaque;
+
+  g_return_val_if_fail (bounds != NULL, NULL);
+  g_return_val_if_fail (center != NULL, NULL);
+  g_return_val_if_fail (hradius > 0., NULL);
+  g_return_val_if_fail (vradius > 0., NULL);
+  g_return_val_if_fail (start >= 0., NULL);
+  g_return_val_if_fail (end >= 0., NULL);
+  g_return_val_if_fail (end > start, NULL);
+  g_return_val_if_fail (color_stops != NULL, NULL);
+  g_return_val_if_fail (n_color_stops >= 2, NULL);
+  g_return_val_if_fail (color_stops[0].offset >= 0, NULL);
+
   for (i = 1; i < n_color_stops; i++)
     g_return_val_if_fail (color_stops[i].offset >= color_stops[i - 1].offset, NULL);
   g_return_val_if_fail (color_stops[n_color_stops - 1].offset <= 1, NULL);
@@ -589,7 +1317,8 @@ gsk_radial_gradient_node_new (const graphene_rect_t  *bounds,
   node = (GskRenderNode *) self;
   node->offscreen_for_opacity = FALSE;
 
-  graphene_rect_init_from_rect (&node->bounds, bounds);
+  gsk_rect_init_from_rect (&node->bounds, bounds);
+  gsk_rect_normalize (&node->bounds);
   graphene_point_init_from_point (&self->center, center);
 
   self->hradius = hradius;
@@ -597,9 +1326,23 @@ gsk_radial_gradient_node_new (const graphene_rect_t  *bounds,
   self->start = start;
   self->end = end;
 
+  opaque = TRUE;
+
   self->n_stops = n_color_stops;
-  self->stops = g_malloc_n (n_color_stops, sizeof (GskColorStop));
-  memcpy (self->stops, color_stops, n_color_stops * sizeof (GskColorStop));
+  self->stops = g_new (GskColorStop2, n_color_stops);
+  for (i = 0; i < n_color_stops; i++)
+    {
+      gdk_color_init_copy (&self->stops[i].color, &color_stops[i].color);
+      self->stops[i].offset = color_stops[i].offset;
+      opaque = opaque && gdk_color_is_opaque (&color_stops[i].color);
+    }
+
+  node->fully_opaque = opaque;
+  node->preferred_depth = gdk_color_state_get_depth (interpolation);
+  node->is_hdr = color_state_is_hdr (interpolation);
+
+  self->interpolation = gdk_color_state_ref (interpolation);
+  self->hue_interpolation = hue_interpolation;
 
   return node;
 }
@@ -622,7 +1365,7 @@ gsk_radial_gradient_node_new (const graphene_rect_t  *bounds,
  *
  * The radial gradient starts around @center. The size of the gradient
  * is dictated by @hradius in horizontal orientation and by @vradius
- * in vertial orientation.
+ * in vertical orientation.
  *
  * Returns: (transfer full) (type GskRepeatingRadialGradientNode): A new `GskRenderNode`
  */
@@ -636,9 +1379,8 @@ gsk_repeating_radial_gradient_node_new (const graphene_rect_t  *bounds,
                                         const GskColorStop     *color_stops,
                                         gsize                   n_color_stops)
 {
-  GskRadialGradientNode *self;
+  GskColorStop2 *stops;
   GskRenderNode *node;
-  gsize i;
 
   g_return_val_if_fail (bounds != NULL, NULL);
   g_return_val_if_fail (center != NULL, NULL);
@@ -650,6 +1392,79 @@ gsk_repeating_radial_gradient_node_new (const graphene_rect_t  *bounds,
   g_return_val_if_fail (color_stops != NULL, NULL);
   g_return_val_if_fail (n_color_stops >= 2, NULL);
   g_return_val_if_fail (color_stops[0].offset >= 0, NULL);
+
+  stops = g_newa (GskColorStop2, n_color_stops);
+  for (gsize i = 0; i < n_color_stops; i++)
+    {
+      stops[i].offset = color_stops[i].offset;
+      gdk_color_init_from_rgba (&stops[i].color, &color_stops[i].color);
+    }
+
+  node = gsk_repeating_radial_gradient_node_new2 (bounds, center,
+                                                  hradius, vradius,
+                                                  start, end,
+                                                  GDK_COLOR_STATE_SRGB,
+                                                  GSK_HUE_INTERPOLATION_SHORTER,
+                                                  stops, n_color_stops);
+
+  for (gsize i = 0; i < n_color_stops; i++)
+    gdk_color_finish (&stops[i].color);
+
+  return node;
+}
+
+/*< private >
+ * gsk_repeating_radial_gradient_node_new2:
+ * @bounds: the bounds of the node
+ * @center: the center of the gradient
+ * @hradius: the horizontal radius
+ * @vradius: the vertical radius
+ * @start: a percentage >= 0 that defines the start of the gradient around @center
+ * @end: a percentage >= 0 that defines the end of the gradient around @center
+ * @interpolation: the color state to interpolate in
+ * @hue_interpolation: how to interpolate if @interpolation is polar
+ * @color_stops: (array length=n_color_stops): a pointer to an array of
+ *   `GskColorStop2` defining the gradient. The offsets of all color stops
+ *   must be increasing. The first stop's offset must be >= 0 and the last
+ *   stop's offset must be <= 1.
+ * @n_color_stops: the number of elements in @color_stops
+ *
+ * Creates a `GskRenderNode` that draws a repeating radial gradient.
+ *
+ * The radial gradient starts around @center. The size of the gradient
+ * is dictated by @hradius in horizontal orientation and by @vradius
+ * in vertical orientation.
+ *
+ * Returns: (transfer full) (type GskRepeatingRadialGradientNode): A new `GskRenderNode`
+ */
+GskRenderNode *
+gsk_repeating_radial_gradient_node_new2 (const graphene_rect_t   *bounds,
+                                         const graphene_point_t  *center,
+                                         float                    hradius,
+                                         float                    vradius,
+                                         float                    start,
+                                         float                    end,
+                                         GdkColorState           *interpolation,
+                                         GskHueInterpolation      hue_interpolation,
+                                         const GskColorStop2     *color_stops,
+                                         gsize                    n_color_stops)
+{
+  GskRadialGradientNode *self;
+  GskRenderNode *node;
+  gsize i;
+  gboolean opaque;
+
+  g_return_val_if_fail (bounds != NULL, NULL);
+  g_return_val_if_fail (center != NULL, NULL);
+  g_return_val_if_fail (hradius > 0., NULL);
+  g_return_val_if_fail (vradius > 0., NULL);
+  g_return_val_if_fail (start >= 0., NULL);
+  g_return_val_if_fail (end >= 0., NULL);
+  g_return_val_if_fail (end > start, NULL);
+  g_return_val_if_fail (color_stops != NULL, NULL);
+  g_return_val_if_fail (n_color_stops >= 2, NULL);
+  g_return_val_if_fail (color_stops[0].offset >= 0, NULL);
+
   for (i = 1; i < n_color_stops; i++)
     g_return_val_if_fail (color_stops[i].offset >= color_stops[i - 1].offset, NULL);
   g_return_val_if_fail (color_stops[n_color_stops - 1].offset <= 1, NULL);
@@ -658,7 +1473,8 @@ gsk_repeating_radial_gradient_node_new (const graphene_rect_t  *bounds,
   node = (GskRenderNode *) self;
   node->offscreen_for_opacity = FALSE;
 
-  graphene_rect_init_from_rect (&node->bounds, bounds);
+  gsk_rect_init_from_rect (&node->bounds, bounds);
+  gsk_rect_normalize (&node->bounds);
   graphene_point_init_from_point (&self->center, center);
 
   self->hradius = hradius;
@@ -666,9 +1482,23 @@ gsk_repeating_radial_gradient_node_new (const graphene_rect_t  *bounds,
   self->start = start;
   self->end = end;
 
+  opaque = TRUE;
+
   self->n_stops = n_color_stops;
-  self->stops = g_malloc_n (n_color_stops, sizeof (GskColorStop));
-  memcpy (self->stops, color_stops, n_color_stops * sizeof (GskColorStop));
+  self->stops = g_new (GskColorStop2, n_color_stops);
+  for (i = 0; i < n_color_stops; i++)
+    {
+      gdk_color_init_copy (&self->stops[i].color, &color_stops[i].color);
+      self->stops[i].offset = color_stops[i].offset;
+      opaque = opaque && gdk_color_is_opaque (&color_stops[i].color);
+    }
+
+  node->fully_opaque = opaque;
+  node->preferred_depth = gdk_color_state_get_depth (interpolation);
+  node->is_hdr = color_state_is_hdr (interpolation);
+
+  self->interpolation = gdk_color_state_ref (interpolation);
+  self->hue_interpolation = hue_interpolation;
 
   return node;
 }
@@ -702,12 +1532,77 @@ const GskColorStop *
 gsk_radial_gradient_node_get_color_stops (const GskRenderNode *node,
                                           gsize               *n_stops)
 {
-  const GskRadialGradientNode *self = (const GskRadialGradientNode *) node;
+  GskRadialGradientNode *self = (GskRadialGradientNode *) node;
+  const GskColorStop *stops;
 
   if (n_stops != NULL)
     *n_stops = self->n_stops;
 
+  G_LOCK (rgba);
+
+  if (self->rgba_stops == NULL)
+    {
+      self->rgba_stops = g_new (GskColorStop, self->n_stops);
+      for (gsize i = 0; i < self->n_stops; i++)
+        {
+          self->rgba_stops[i].offset = self->stops[i].offset;
+          gdk_color_to_float (&self->stops[i].color, GDK_COLOR_STATE_SRGB, (float *) &self->rgba_stops[i].color);
+        }
+    }
+
+  stops = self->rgba_stops;
+
+  G_UNLOCK (rgba);
+
+  return stops;
+}
+
+/*< private >
+ * gsk_radial_gradient_node_get_color_stops2:
+ * @node: (type GskRadialGradientNode): a `GskRenderNode` for a radial gradient
+ *
+ * Retrieves the color stops in the gradient.
+ *
+ * Returns: (array length=n_stops): the color stops in the gradient
+ */
+const GskColorStop2 *
+gsk_radial_gradient_node_get_color_stops2 (const GskRenderNode *node)
+{
+  const GskRadialGradientNode *self = (const GskRadialGradientNode *) node;
+
   return self->stops;
+}
+
+/*< private >
+ * gsk_radial_gradient_node_get_interpolation_color_state:
+ * @node: (type GskRadialradientNode): a `GskRenderNode` for a radial gradient
+ *
+ * Retrieves the color state that the gradient is interpolated in.
+ *
+ * Returns: (array length=n_stops): the interpolation color state
+ */
+GdkColorState *
+gsk_radial_gradient_node_get_interpolation_color_state (const GskRenderNode *node)
+{
+  const GskRadialGradientNode *self = (const GskRadialGradientNode *) node;
+
+  return self->interpolation;
+}
+
+/*< private >
+ * gsk_radial_gradient_node_get_hue_interpolation:
+ * @node: (type GskRadialGradientNode): a `GskRenderNode` for a radial gradient
+ *
+ * Retrieves the hue interplation for the gradient.
+ *
+ * Returns: (array length=n_stops): the hue interpolation
+ */
+GskHueInterpolation
+gsk_radial_gradient_node_get_hue_interpolation (const GskRenderNode *node)
+{
+  const GskRadialGradientNode *self = (const GskRadialGradientNode *) node;
+
+  return self->hue_interpolation;
 }
 
 /**
@@ -730,7 +1625,7 @@ gsk_radial_gradient_node_get_center (const GskRenderNode *node)
  * gsk_radial_gradient_node_get_hradius:
  * @node: (type GskRadialGradientNode): a `GskRenderNode` for a radial gradient
  *
- * Retrieves the horizonal radius for the gradient.
+ * Retrieves the horizontal radius for the gradient.
  *
  * Returns: the horizontal radius for the gradient
  */
@@ -790,7 +1685,8 @@ gsk_radial_gradient_node_get_end (const GskRenderNode *node)
   return self->end;
 }
 
-/*** GSK_CONIC_GRADIENT_NODE ***/
+/* }}} */
+/* {{{ GSK_CONIC_GRADIENT_NODE */
 
 /**
  * GskConicGradientNode:
@@ -807,7 +1703,11 @@ struct _GskConicGradientNode
   float angle;
 
   gsize n_stops;
-  GskColorStop *stops;
+  GskColorStop2 *stops;
+  GskColorStop *rgba_stops;
+
+  GdkColorState *interpolation;
+  GskHueInterpolation hue_interpolation;
 };
 
 static void
@@ -816,7 +1716,13 @@ gsk_conic_gradient_node_finalize (GskRenderNode *node)
   GskConicGradientNode *self = (GskConicGradientNode *) node;
   GskRenderNodeClass *parent_class = g_type_class_peek (g_type_parent (GSK_TYPE_CONIC_GRADIENT_NODE));
 
+  for (gsize i = 0; i < self->n_stops; i++)
+    gdk_color_finish (&self->stops[i].color);
   g_free (self->stops);
+
+  g_free (self->rgba_stops);
+
+  gdk_color_state_unref (self->interpolation);
 
   parent_class->finalize (node);
 }
@@ -826,9 +1732,9 @@ gsk_conic_gradient_node_finalize (GskRenderNode *node)
 static void
 _cairo_mesh_pattern_set_corner_rgba (cairo_pattern_t *pattern,
                                      guint            corner_num,
-                                     const GdkRGBA   *rgba)
+                                     const float      color[4])
 {
-  cairo_mesh_pattern_set_corner_color_rgba (pattern, corner_num, rgba->red, rgba->green, rgba->blue, rgba->alpha);
+  cairo_mesh_pattern_set_corner_color_rgba (pattern, corner_num, color[0], color[1], color[2], color[3]);
 }
 
 static void
@@ -853,9 +1759,9 @@ static void
 gsk_conic_gradient_node_add_patch (cairo_pattern_t *pattern,
                                    float            radius,
                                    float            start_angle,
-                                   const GdkRGBA   *start_color,
+                                   const float      start_color[4],
                                    float            end_angle,
-                                   const GdkRGBA   *end_color)
+                                   const float      end_color[4])
 {
   double x, y;
 
@@ -900,14 +1806,39 @@ gdk_rgba_color_interpolate (GdkRGBA       *dest,
 }
 
 static void
+add_color_stop_to_array (float    offset,
+                         GdkColorState *ccs,
+                         float    values[4],
+                         gpointer data)
+{
+  GArray *stops = data;
+  GskColorStop2 stop;
+
+  stop.offset = offset;
+  gdk_color_init (&stop.color, ccs, values);
+
+  g_array_append_val (stops, stop);
+}
+
+static void
+clear_stop (gpointer data)
+{
+  GskColorStop2 *stop = data;
+
+  gdk_color_finish (&stop->color);
+}
+
+static void
 gsk_conic_gradient_node_draw (GskRenderNode *node,
-                              cairo_t       *cr)
+                              cairo_t       *cr,
+                              GdkColorState *ccs)
 {
   GskConicGradientNode *self = (GskConicGradientNode *) node;
   cairo_pattern_t *pattern;
   graphene_point_t corner;
   float radius;
   gsize i;
+  GArray *stops;
 
   pattern = cairo_pattern_create_mesh ();
   graphene_rect_get_top_right (&node->bounds, &corner);
@@ -919,43 +1850,81 @@ gsk_conic_gradient_node_draw (GskRenderNode *node,
   graphene_rect_get_top_left (&node->bounds, &corner);
   radius = MAX (radius, graphene_point_distance (&self->center, &corner, NULL, NULL));
 
-  for (i = 0; i <= self->n_stops; i++)
+  stops = g_array_new (FALSE, TRUE, sizeof (GskColorStop2));
+  g_array_set_clear_func (stops, clear_stop);
+
+  if (gdk_color_state_equal (self->interpolation, ccs))
     {
-      GskColorStop *stop1 = &self->stops[MAX (i, 1) - 1];
-      GskColorStop *stop2 = &self->stops[MIN (i, self->n_stops - 1)];
+      for (i = 0; i < self->n_stops; i++)
+        {
+          GskColorStop2 *stop = &self->stops[i];
+          g_array_append_val (stops, *stop);
+          /* take a ref, since clear_stop removes one */
+          gdk_color_state_ref (stop->color.color_state);
+        }
+    }
+  else
+    {
+      g_array_append_val (stops, self->stops[0]);
+
+      for (i = 1; i < self->n_stops; i++)
+        {
+          interpolate_color_stops (ccs,
+                                   self->interpolation, self->hue_interpolation,
+                                   self->stops[i-1].offset, &self->stops[i-1].color,
+                                   self->stops[i].offset, &self->stops[i].color,
+                                   add_color_stop_to_array,
+                                   stops);
+          g_array_append_val (stops, self->stops[i]);
+          /* take a ref, since clear_stop removes one */
+          gdk_color_state_ref (self->stops[i].color.color_state);
+        }
+    }
+
+  for (i = 0; i <= stops->len; i++)
+    {
+      GskColorStop2 *stop1 = &g_array_index (stops, GskColorStop2, MAX (i, 1) - 1);
+      GskColorStop2 *stop2 = &g_array_index (stops, GskColorStop2, MIN (i, stops->len - 1));
       double offset1 = i > 0 ? stop1->offset : 0;
       double offset2 = i < self->n_stops ? stop2->offset : 1;
       double start_angle, end_angle;
+      float color1[4];
+      float color2[4];
 
       offset1 = offset1 * 360 + self->rotation - 90;
       offset2 = offset2 * 360 + self->rotation - 90;
 
+      gdk_color_to_float (&stop1->color, ccs, color1);
+      gdk_color_to_float (&stop2->color, ccs, color2);
+
       for (start_angle = offset1; start_angle < offset2; start_angle = end_angle)
         {
-          GdkRGBA start_color, end_color;
+          float start_color[4], end_color[4];
           end_angle = (floor (start_angle / 45) + 1) * 45;
           end_angle = MIN (end_angle, offset2);
-          gdk_rgba_color_interpolate (&start_color,
-                                      &stop1->color,
-                                      &stop2->color,
+          gdk_rgba_color_interpolate ((GdkRGBA *) &start_color,
+                                      (const GdkRGBA *) &color1,
+                                      (const GdkRGBA *) &color2,
                                       (start_angle - offset1) / (offset2 - offset1));
-          gdk_rgba_color_interpolate (&end_color,
-                                      &stop1->color,
-                                      &stop2->color,
+          gdk_rgba_color_interpolate ((GdkRGBA *) &end_color,
+                                      (const GdkRGBA *) &color1,
+                                      (const GdkRGBA *) &color2,
                                       (end_angle - offset1) / (offset2 - offset1));
 
           gsk_conic_gradient_node_add_patch (pattern,
                                              radius,
                                              DEG_TO_RAD (start_angle),
-                                             &start_color,
+                                             start_color,
                                              DEG_TO_RAD (end_angle),
-                                             &end_color);
+                                             end_color);
         }
     }
 
+  g_array_unref (stops);
+
   cairo_pattern_set_extend (pattern, CAIRO_EXTEND_PAD);
 
-  gsk_cairo_rectangle (cr, &node->bounds);
+  gdk_cairo_rect (cr, &node->bounds);
   cairo_translate (cr, self->center.x, self->center.y);
   cairo_set_source (cr, pattern);
   cairo_fill (cr);
@@ -964,9 +1933,9 @@ gsk_conic_gradient_node_draw (GskRenderNode *node,
 }
 
 static void
-gsk_conic_gradient_node_diff (GskRenderNode  *node1,
-                              GskRenderNode  *node2,
-                              cairo_region_t *region)
+gsk_conic_gradient_node_diff (GskRenderNode *node1,
+                              GskRenderNode *node2,
+                              GskDiffData   *data)
 {
   GskConicGradientNode *self1 = (GskConicGradientNode *) node1;
   GskConicGradientNode *self2 = (GskConicGradientNode *) node2;
@@ -974,24 +1943,38 @@ gsk_conic_gradient_node_diff (GskRenderNode  *node1,
 
   if (!graphene_point_equal (&self1->center, &self2->center) ||
       self1->rotation != self2->rotation ||
-      self1->n_stops != self2->n_stops)
+      self1->n_stops != self2->n_stops ||
+      !gdk_color_state_equal (self1->interpolation, self2->interpolation))
     {
-      gsk_render_node_diff_impossible (node1, node2, region);
+      gsk_render_node_diff_impossible (node1, node2, data);
       return;
     }
 
   for (i = 0; i < self1->n_stops; i++)
     {
-      GskColorStop *stop1 = &self1->stops[i];
-      GskColorStop *stop2 = &self2->stops[i];
+      GskColorStop2 *stop1 = &self1->stops[i];
+      GskColorStop2 *stop2 = &self2->stops[i];
 
       if (stop1->offset != stop2->offset ||
-          !gdk_rgba_equal (&stop1->color, &stop2->color))
+          !gdk_color_equal (&stop1->color, &stop2->color))
         {
-          gsk_render_node_diff_impossible (node1, node2, region);
+          gsk_render_node_diff_impossible (node1, node2, data);
           return;
         }
     }
+}
+
+static void
+gsk_conic_gradient_node_class_init (gpointer g_class,
+                                    gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_CONIC_GRADIENT_NODE;
+
+  node_class->finalize = gsk_conic_gradient_node_finalize;
+  node_class->draw = gsk_conic_gradient_node_draw;
+  node_class->diff = gsk_conic_gradient_node_diff;
 }
 
 /**
@@ -1020,15 +2003,75 @@ gsk_conic_gradient_node_new (const graphene_rect_t  *bounds,
                              const GskColorStop     *color_stops,
                              gsize                   n_color_stops)
 {
-  GskConicGradientNode *self;
+  GskColorStop2 *stops;
   GskRenderNode *node;
-  gsize i;
 
   g_return_val_if_fail (bounds != NULL, NULL);
   g_return_val_if_fail (center != NULL, NULL);
   g_return_val_if_fail (color_stops != NULL, NULL);
   g_return_val_if_fail (n_color_stops >= 2, NULL);
   g_return_val_if_fail (color_stops[0].offset >= 0, NULL);
+
+  stops = g_newa (GskColorStop2, n_color_stops);
+  for (gsize i = 0; i < n_color_stops; i++)
+    {
+      stops[i].offset = color_stops[i].offset;
+      gdk_color_init_from_rgba (&stops[i].color, &color_stops[i].color);
+    }
+
+  node = gsk_conic_gradient_node_new2 (bounds,
+                                       center, rotation,
+                                       GDK_COLOR_STATE_SRGB,
+                                       GSK_HUE_INTERPOLATION_SHORTER,
+                                       stops, n_color_stops);
+
+  for (gsize i = 0; i < n_color_stops; i++)
+    gdk_color_finish (&stops[i].color);
+
+  return node;
+}
+
+/*< private >
+ * gsk_conic_gradient_node_new2:
+ * @bounds: the bounds of the node
+ * @center: the center of the gradient
+ * @rotation: the rotation of the gradient in degrees
+ * @interpolation: the color state to interpolate in
+ * @hue_interpolation: how to interpolate if @interpolation is polar
+ * @color_stops: (array length=n_color_stops): a pointer to an array of
+ *   `GskColorStop` defining the gradient. The offsets of all color stops
+ *   must be increasing. The first stop's offset must be >= 0 and the last
+ *   stop's offset must be <= 1.
+ * @n_color_stops: the number of elements in @color_stops
+ *
+ * Creates a `GskRenderNode` that draws a conic gradient.
+ *
+ * The conic gradient
+ * starts around @center in the direction of @rotation. A rotation of 0 means
+ * that the gradient points up. Color stops are then added clockwise.
+ *
+ * Returns: (transfer full) (type GskConicGradientNode): A new `GskRenderNode`
+ */
+GskRenderNode *
+gsk_conic_gradient_node_new2 (const graphene_rect_t   *bounds,
+                              const graphene_point_t  *center,
+                              float                    rotation,
+                              GdkColorState           *interpolation,
+                              GskHueInterpolation      hue_interpolation,
+                              const GskColorStop2     *color_stops,
+                              gsize                    n_color_stops)
+{
+  GskConicGradientNode *self;
+  GskRenderNode *node;
+  gsize i;
+  gboolean opaque;
+
+  g_return_val_if_fail (bounds != NULL, NULL);
+  g_return_val_if_fail (center != NULL, NULL);
+  g_return_val_if_fail (color_stops != NULL, NULL);
+  g_return_val_if_fail (n_color_stops >= 2, NULL);
+  g_return_val_if_fail (color_stops[0].offset >= 0, NULL);
+
   for (i = 1; i < n_color_stops; i++)
     g_return_val_if_fail (color_stops[i].offset >= color_stops[i - 1].offset, NULL);
   g_return_val_if_fail (color_stops[n_color_stops - 1].offset <= 1, NULL);
@@ -1037,20 +2080,35 @@ gsk_conic_gradient_node_new (const graphene_rect_t  *bounds,
   node = (GskRenderNode *) self;
   node->offscreen_for_opacity = FALSE;
 
-  graphene_rect_init_from_rect (&node->bounds, bounds);
+  gsk_rect_init_from_rect (&node->bounds, bounds);
+  gsk_rect_normalize (&node->bounds);
   graphene_point_init_from_point (&self->center, center);
 
   self->rotation = rotation;
 
+  opaque = TRUE;
+
   self->n_stops = n_color_stops;
-  self->stops = g_malloc_n (n_color_stops, sizeof (GskColorStop));
-  memcpy (self->stops, color_stops, n_color_stops * sizeof (GskColorStop));
+  self->stops = g_new (GskColorStop2, n_color_stops);
+  for (i = 0; i < n_color_stops; i++)
+    {
+      gdk_color_init_copy (&self->stops[i].color, &color_stops[i].color);
+      self->stops[i].offset = color_stops[i].offset;
+      opaque = opaque && gdk_color_is_opaque (&color_stops[i].color);
+    }
+
+  node->fully_opaque = opaque;
+  node->preferred_depth = gdk_color_state_get_depth (interpolation);
+  node->is_hdr = color_state_is_hdr (interpolation);
 
   self->angle = 90.f - self->rotation;
   self->angle = G_PI * self->angle / 180.f;
   self->angle = fmodf (self->angle, 2.f * G_PI);
   if (self->angle < 0.f)
     self->angle += 2.f * G_PI;
+
+  self->interpolation = gdk_color_state_ref (interpolation);
+  self->hue_interpolation = hue_interpolation;
 
   return node;
 }
@@ -1084,12 +2142,77 @@ const GskColorStop *
 gsk_conic_gradient_node_get_color_stops (const GskRenderNode *node,
                                          gsize               *n_stops)
 {
-  const GskConicGradientNode *self = (const GskConicGradientNode *) node;
+  GskConicGradientNode *self = (GskConicGradientNode *) node;
+  const GskColorStop *stops;
 
   if (n_stops != NULL)
     *n_stops = self->n_stops;
 
+  G_LOCK (rgba);
+
+  if (self->rgba_stops == NULL)
+    {
+      self->rgba_stops = g_new (GskColorStop, self->n_stops);
+      for (gsize i = 0; i < self->n_stops; i++)
+        {
+          self->rgba_stops[i].offset = self->stops[i].offset;
+          gdk_color_to_float (&self->stops[i].color, GDK_COLOR_STATE_SRGB, (float *) &self->rgba_stops[i].color);
+        }
+    }
+
+  stops = self->rgba_stops;
+
+  G_UNLOCK (rgba);
+
+  return stops;
+}
+
+/*< private >
+ * gsk_conic_gradient_node_get_color_stops2:
+ * @node: (type GskConicGradientNode): a `GskRenderNode` for a conic gradient
+ *
+ * Retrieves the color stops in the gradient.
+ *
+ * Returns: (array length=n_stops): the color stops in the gradient
+ */
+const GskColorStop2 *
+gsk_conic_gradient_node_get_color_stops2 (const GskRenderNode *node)
+{
+  const GskConicGradientNode *self = (const GskConicGradientNode *) node;
+
   return self->stops;
+}
+
+/*< private >
+ * gsk_conic_gradient_node_get_interpolation_color_state:
+ * @node: (type GskConicGradientNode): a `GskRenderNode` for a conic gradient
+ *
+ * Retrieves the color state that the gradient is interpolated in.
+ *
+ * Returns: (array length=n_stops): the interpolation color state
+ */
+GdkColorState *
+gsk_conic_gradient_node_get_interpolation_color_state (const GskRenderNode *node)
+{
+  const GskConicGradientNode *self = (const GskConicGradientNode *) node;
+
+  return self->interpolation;
+}
+
+/*< private >
+ * gsk_conic_gradient_node_get_hue_interpolation:
+ * @node: (type GskConicGradientNode): a `GskRenderNode` for a conic gradient
+ *
+ * Retrieves the hue interplation for the gradient.
+ *
+ * Returns: (array length=n_stops): the hue interpolation
+ */
+GskHueInterpolation
+gsk_conic_gradient_node_get_hue_interpolation (const GskRenderNode *node)
+{
+  const GskConicGradientNode *self = (const GskConicGradientNode *) node;
+
+  return self->hue_interpolation;
 }
 
 /**
@@ -1147,7 +2270,8 @@ gsk_conic_gradient_node_get_angle (const GskRenderNode *node)
   return self->angle;
 }
 
-/*** GSK_BORDER_NODE ***/
+/* }}} */
+/* {{{ GSK_BORDER_NODE */
 
 /**
  * GskBorderNode:
@@ -1162,12 +2286,28 @@ struct _GskBorderNode
   bool uniform_color: 1;
   GskRoundedRect outline;
   float border_width[4];
-  GdkRGBA border_color[4];
+  GdkColor border_color[4];
+  GdkRGBA *border_rgba;
 };
 
 static void
+gsk_border_node_finalize (GskRenderNode *node)
+{
+  GskBorderNode *self = (GskBorderNode *) node;
+  GskRenderNodeClass *parent_class = g_type_class_peek (g_type_parent (GSK_TYPE_BORDER_NODE));
+
+  for (int i = 0; i < 4; i++)
+    gdk_color_finish (&self->border_color[i]);
+
+  g_free (self->border_rgba);
+
+  parent_class->finalize (node);
+}
+
+static void
 gsk_border_node_mesh_add_patch (cairo_pattern_t *pattern,
-                                const GdkRGBA   *color,
+                                GdkColorState   *ccs,
+                                const GdkColor  *color,
                                 double           x0,
                                 double           y0,
                                 double           x1,
@@ -1177,21 +2317,26 @@ gsk_border_node_mesh_add_patch (cairo_pattern_t *pattern,
                                 double           x3,
                                 double           y3)
 {
+  float values[4];
+
+  gdk_color_to_float (color, ccs, values);
+
   cairo_mesh_pattern_begin_patch (pattern);
   cairo_mesh_pattern_move_to (pattern, x0, y0);
   cairo_mesh_pattern_line_to (pattern, x1, y1);
   cairo_mesh_pattern_line_to (pattern, x2, y2);
   cairo_mesh_pattern_line_to (pattern, x3, y3);
-  cairo_mesh_pattern_set_corner_color_rgba (pattern, 0, color->red, color->green, color->blue, color->alpha);
-  cairo_mesh_pattern_set_corner_color_rgba (pattern, 1, color->red, color->green, color->blue, color->alpha);
-  cairo_mesh_pattern_set_corner_color_rgba (pattern, 2, color->red, color->green, color->blue, color->alpha);
-  cairo_mesh_pattern_set_corner_color_rgba (pattern, 3, color->red, color->green, color->blue, color->alpha);
+  cairo_mesh_pattern_set_corner_color_rgba (pattern, 0, values[0], values[1], values[2], values[3]);
+  cairo_mesh_pattern_set_corner_color_rgba (pattern, 1, values[0], values[1], values[2], values[3]);
+  cairo_mesh_pattern_set_corner_color_rgba (pattern, 2, values[0], values[1], values[2], values[3]);
+  cairo_mesh_pattern_set_corner_color_rgba (pattern, 3, values[0], values[1], values[2], values[3]);
   cairo_mesh_pattern_end_patch (pattern);
 }
 
 static void
 gsk_border_node_draw (GskRenderNode *node,
-                       cairo_t       *cr)
+                       cairo_t       *cr,
+                       GdkColorState *ccs)
 {
   GskBorderNode *self = (GskBorderNode *) node;
   GskRoundedRect inside;
@@ -1207,11 +2352,11 @@ gsk_border_node_draw (GskRenderNode *node,
   gsk_rounded_rect_path (&self->outline, cr);
   gsk_rounded_rect_path (&inside, cr);
 
-  if (gdk_rgba_equal (&self->border_color[0], &self->border_color[1]) &&
-      gdk_rgba_equal (&self->border_color[0], &self->border_color[2]) &&
-      gdk_rgba_equal (&self->border_color[0], &self->border_color[3]))
+  if (gdk_color_equal (&self->border_color[0], &self->border_color[1]) &&
+      gdk_color_equal (&self->border_color[0], &self->border_color[2]) &&
+      gdk_color_equal (&self->border_color[0], &self->border_color[3]))
     {
-      gdk_cairo_set_source_rgba (cr, &self->border_color[0]);
+      gdk_cairo_set_source_color (cr, ccs, &self->border_color[0]);
     }
   else
     {
@@ -1253,6 +2398,7 @@ gsk_border_node_draw (GskRenderNode *node,
       if (self->border_width[0] > 0)
         {
           gsk_border_node_mesh_add_patch (mesh,
+                                          ccs,
                                           &self->border_color[0],
                                           0, 0,
                                           tl.x, tl.y,
@@ -1264,6 +2410,7 @@ gsk_border_node_draw (GskRenderNode *node,
       if (self->border_width[1] > 0)
         {
           gsk_border_node_mesh_add_patch (mesh,
+                                          ccs,
                                           &self->border_color[1],
                                           bounds->size.width, 0,
                                           br.x, tl.y,
@@ -1275,6 +2422,7 @@ gsk_border_node_draw (GskRenderNode *node,
       if (self->border_width[2] > 0)
         {
           gsk_border_node_mesh_add_patch (mesh,
+                                          ccs,
                                           &self->border_color[2],
                                           0, bounds->size.height,
                                           tl.x, br.y,
@@ -1286,6 +2434,7 @@ gsk_border_node_draw (GskRenderNode *node,
       if (self->border_width[3] > 0)
         {
           gsk_border_node_mesh_add_patch (mesh,
+                                          ccs,
                                           &self->border_color[3],
                                           0, 0,
                                           tl.x, tl.y,
@@ -1302,9 +2451,9 @@ gsk_border_node_draw (GskRenderNode *node,
 }
 
 static void
-gsk_border_node_diff (GskRenderNode  *node1,
-                      GskRenderNode  *node2,
-                      cairo_region_t *region)
+gsk_border_node_diff (GskRenderNode *node1,
+                      GskRenderNode *node2,
+                      GskDiffData   *data)
 {
   GskBorderNode *self1 = (GskBorderNode *) node1;
   GskBorderNode *self2 = (GskBorderNode *) node2;
@@ -1315,13 +2464,13 @@ gsk_border_node_diff (GskRenderNode  *node1,
       uniform2 &&
       self1->border_width[0] == self2->border_width[0] &&
       gsk_rounded_rect_equal (&self1->outline, &self2->outline) &&
-      gdk_rgba_equal (&self1->border_color[0], &self2->border_color[0]))
+      gdk_color_equal (&self1->border_color[0], &self2->border_color[0]))
     return;
 
   /* Different uniformity -> diff impossible */
   if (uniform1 ^ uniform2)
     {
-      gsk_render_node_diff_impossible (node1, node2, region);
+      gsk_render_node_diff_impossible (node1, node2, data);
       return;
     }
 
@@ -1329,14 +2478,27 @@ gsk_border_node_diff (GskRenderNode  *node1,
       self1->border_width[1] == self2->border_width[1] &&
       self1->border_width[2] == self2->border_width[2] &&
       self1->border_width[3] == self2->border_width[3] &&
-      gdk_rgba_equal (&self1->border_color[0], &self2->border_color[0]) &&
-      gdk_rgba_equal (&self1->border_color[1], &self2->border_color[1]) &&
-      gdk_rgba_equal (&self1->border_color[2], &self2->border_color[2]) &&
-      gdk_rgba_equal (&self1->border_color[3], &self2->border_color[3]) &&
+      gdk_color_equal (&self1->border_color[0], &self2->border_color[0]) &&
+      gdk_color_equal (&self1->border_color[1], &self2->border_color[1]) &&
+      gdk_color_equal (&self1->border_color[2], &self2->border_color[2]) &&
+      gdk_color_equal (&self1->border_color[3], &self2->border_color[3]) &&
       gsk_rounded_rect_equal (&self1->outline, &self2->outline))
     return;
 
-  gsk_render_node_diff_impossible (node1, node2, region);
+  gsk_render_node_diff_impossible (node1, node2, data);
+}
+
+static void
+gsk_border_node_class_init (gpointer g_class,
+                            gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_BORDER_NODE;
+
+  node_class->finalize = gsk_border_node_finalize;
+  node_class->draw = gsk_border_node_draw;
+  node_class->diff = gsk_border_node_diff;
 }
 
 /**
@@ -1379,15 +2541,29 @@ gsk_border_node_get_widths (const GskRenderNode *node)
  *
  * Retrieves the colors of the border.
  *
- * Returns: (transfer none): an array of 4 `GdkRGBA` structs
- *     for the top, right, bottom and left color of the border
+ * Returns: (transfer none) (array fixed-size=4): an array of 4 `GdkRGBA`
+ *   structs for the top, right, bottom and left color of the border
  */
 const GdkRGBA *
 gsk_border_node_get_colors (const GskRenderNode *node)
 {
-  const GskBorderNode *self = (const GskBorderNode *) node;
+  GskBorderNode *self = (GskBorderNode *) node;
+  const GdkRGBA *colors;
 
-  return self->border_color;
+  G_LOCK (rgba);
+
+  if (self->border_rgba == NULL)
+    {
+      self->border_rgba = g_new (GdkRGBA, 4);
+      for (int i = 0; i < 4; i++)
+        gdk_color_to_float (&self->border_color[i], GDK_COLOR_STATE_SRGB, (float *) &self->border_rgba[i]);
+    }
+
+  colors = self->border_rgba;
+
+  G_UNLOCK (rgba);
+
+  return colors;
 }
 
 /**
@@ -1410,6 +2586,40 @@ gsk_border_node_new (const GskRoundedRect *outline,
                      const float           border_width[4],
                      const GdkRGBA         border_color[4])
 {
+  GskRenderNode *node;
+  GdkColor color[4];
+
+  for (int i = 0; i < 4; i++)
+    gdk_color_init_from_rgba (&color[i], &border_color[i]);
+
+  node = gsk_border_node_new2 (outline, border_width, color);
+
+  for (int i = 0; i < 4; i++)
+    gdk_color_finish (&color[i]);
+
+  return node;
+}
+
+/*< private >
+ * gsk_border_node_new2:
+ * @outline: a `GskRoundedRect` describing the outline of the border
+ * @border_width: (array fixed-size=4): the stroke width of the border on
+ *     the top, right, bottom and left side respectively.
+ * @border_color: (array fixed-size=4): the color used on the top, right,
+ *     bottom and left side.
+ *
+ * Creates a `GskRenderNode` that will stroke a border rectangle inside the
+ * given @outline.
+ *
+ * The 4 sides of the border can have different widths and colors.
+ *
+ * Returns: (transfer full) (type GskBorderNode): A new `GskRenderNode`
+ */
+GskRenderNode *
+gsk_border_node_new2 (const GskRoundedRect *outline,
+                      const float           border_width[4],
+                      const GdkColor        border_color[4])
+{
   GskBorderNode *self;
   GskRenderNode *node;
 
@@ -1420,10 +2630,13 @@ gsk_border_node_new (const GskRoundedRect *outline,
   self = gsk_render_node_alloc (GSK_BORDER_NODE);
   node = (GskRenderNode *) self;
   node->offscreen_for_opacity = FALSE;
+  node->preferred_depth = GDK_MEMORY_NONE;
 
   gsk_rounded_rect_init_copy (&self->outline, outline);
   memcpy (self->border_width, border_width, sizeof (self->border_width));
   memcpy (self->border_color, border_color, sizeof (self->border_color));
+  for (int i = 0; i < 4; i++)
+    gdk_color_init_copy (&self->border_color[i], &border_color[i]);
 
   if (border_width[0] == border_width[1] &&
       border_width[0] == border_width[2] &&
@@ -1432,19 +2645,35 @@ gsk_border_node_new (const GskRoundedRect *outline,
   else
     self->uniform_width = FALSE;
 
-  if (gdk_rgba_equal (&border_color[0], &border_color[1]) &&
-      gdk_rgba_equal (&border_color[0], &border_color[2]) &&
-      gdk_rgba_equal (&border_color[0], &border_color[3]))
+  if (gdk_color_equal (&border_color[0], &border_color[1]) &&
+      gdk_color_equal (&border_color[0], &border_color[2]) &&
+      gdk_color_equal (&border_color[0], &border_color[3]))
     self->uniform_color = TRUE;
   else
     self->uniform_color = FALSE;
 
-  graphene_rect_init_from_rect (&node->bounds, &self->outline.bounds);
+  gsk_rect_init_from_rect (&node->bounds, &self->outline.bounds);
 
   return node;
 }
 
-/* Private */
+/*< private >
+ * gsk_border_node_get_colors2:
+ * @node: (type GskBorderNode): a `GskRenderNode` for a border
+ *
+ * Retrieves the colors of the border.
+ *
+ * Returns: (transfer none) (array fixed-size=4): an array of 4 `GdkColor`
+ *   structs for the top, right, bottom and left color of the border
+ */
+const GdkColor *
+gsk_border_node_get_colors2 (const GskRenderNode *node)
+{
+  const GskBorderNode *self = (const GskBorderNode *) node;
+
+  return self->border_color;
+}
+
 bool
 gsk_border_node_get_uniform (const GskRenderNode *self)
 {
@@ -1459,7 +2688,8 @@ gsk_border_node_get_uniform_color (const GskRenderNode *self)
   return node->uniform_color;
 }
 
-/*** GSK_TEXTURE_NODE ***/
+/* }}} */
+/* {{{ GSK_TEXTURE_NODE */
 
 /**
  * GskTextureNode:
@@ -1485,21 +2715,95 @@ gsk_texture_node_finalize (GskRenderNode *node)
 }
 
 static void
+gsk_texture_node_draw_oversized (GskRenderNode *node,
+                                 cairo_t       *cr,
+                                 GdkColorState *ccs)
+{
+  GskTextureNode *self = (GskTextureNode *) node;
+  cairo_surface_t *surface;
+  int x, y, width, height;
+  GdkTextureDownloader downloader;
+  GBytes *bytes;
+  const guchar *data;
+  gsize stride;
+
+  width = gdk_texture_get_width (self->texture);
+  height = gdk_texture_get_height (self->texture);
+  gdk_texture_downloader_init (&downloader, self->texture);
+  gdk_texture_downloader_set_format (&downloader, GDK_MEMORY_DEFAULT);
+  bytes = gdk_texture_downloader_download_bytes (&downloader, &stride);
+  gdk_texture_downloader_finish (&downloader);
+  data = g_bytes_get_data (bytes, NULL);
+  gdk_memory_convert_color_state ((guchar *) data,
+                                  stride,
+                                  GDK_MEMORY_DEFAULT,
+                                  GDK_COLOR_STATE_SRGB,
+                                  ccs,
+                                  width, height);
+
+  gsk_cairo_rectangle_pixel_aligned (cr, &node->bounds);
+  cairo_clip (cr);
+
+  cairo_push_group (cr);
+  cairo_set_operator (cr, CAIRO_OPERATOR_ADD);
+  cairo_translate (cr,
+                   node->bounds.origin.x,
+                   node->bounds.origin.y);
+  cairo_scale (cr, 
+               node->bounds.size.width / width,
+               node->bounds.size.height / height);
+
+  for (x = 0; x < width; x += MAX_CAIRO_IMAGE_WIDTH)
+    {
+      int tile_width = MIN (MAX_CAIRO_IMAGE_WIDTH, width - x);
+      for (y = 0; y < height; y += MAX_CAIRO_IMAGE_HEIGHT)
+        {
+          int tile_height = MIN (MAX_CAIRO_IMAGE_HEIGHT, height - y);
+          surface = cairo_image_surface_create_for_data ((guchar *) data + stride * y + 4 * x,
+                                                         CAIRO_FORMAT_ARGB32,
+                                                         tile_width, tile_height,
+                                                         stride);
+
+          cairo_set_source_surface (cr, surface, x, y);
+          cairo_pattern_set_extend (cairo_get_source (cr), CAIRO_EXTEND_PAD);
+          cairo_rectangle (cr, x, y, tile_width, tile_height);
+          cairo_fill (cr);
+
+          cairo_surface_finish (surface);
+          cairo_surface_destroy (surface);
+        }
+    }
+
+  cairo_pop_group_to_source (cr);
+  cairo_paint (cr);
+}
+
+static void
 gsk_texture_node_draw (GskRenderNode *node,
-                       cairo_t       *cr)
+                       cairo_t       *cr,
+                       GdkColorState *ccs)
 {
   GskTextureNode *self = (GskTextureNode *) node;
   cairo_surface_t *surface;
   cairo_pattern_t *pattern;
   cairo_matrix_t matrix;
+  int width, height;
 
-  surface = gdk_texture_download_surface (self->texture);
+  width = gdk_texture_get_width (self->texture);
+  height = gdk_texture_get_height (self->texture);
+  if (width > MAX_CAIRO_IMAGE_WIDTH || height > MAX_CAIRO_IMAGE_HEIGHT)
+    {
+      gsk_texture_node_draw_oversized (node, cr, ccs);
+      return;
+    }
+
+  surface = gdk_texture_download_surface (self->texture, ccs);
   pattern = cairo_pattern_create_for_surface (surface);
   cairo_pattern_set_extend (pattern, CAIRO_EXTEND_PAD);
 
   cairo_matrix_init_scale (&matrix,
-                           gdk_texture_get_width (self->texture) / node->bounds.size.width,
-                           gdk_texture_get_height (self->texture) / node->bounds.size.height);
+                           width / node->bounds.size.width,
+                           height / node->bounds.size.height);
   cairo_matrix_translate (&matrix,
                           -node->bounds.origin.x,
                           -node->bounds.origin.y);
@@ -1509,23 +2813,52 @@ gsk_texture_node_draw (GskRenderNode *node,
   cairo_pattern_destroy (pattern);
   cairo_surface_destroy (surface);
 
-  gsk_cairo_rectangle (cr, &node->bounds);
+  gdk_cairo_rect (cr, &node->bounds);
   cairo_fill (cr);
 }
 
 static void
-gsk_texture_node_diff (GskRenderNode  *node1,
-                       GskRenderNode  *node2,
-                       cairo_region_t *region)
+gsk_texture_node_diff (GskRenderNode *node1,
+                       GskRenderNode *node2,
+                       GskDiffData   *data)
 {
   GskTextureNode *self1 = (GskTextureNode *) node1;
   GskTextureNode *self2 = (GskTextureNode *) node2;
+  cairo_region_t *sub;
 
-  if (graphene_rect_equal (&node1->bounds, &node2->bounds) &&
-      self1->texture == self2->texture)
+  if (!gsk_rect_equal (&node1->bounds, &node2->bounds) ||
+      gdk_texture_get_width (self1->texture) != gdk_texture_get_width (self2->texture) ||
+      gdk_texture_get_height (self1->texture) != gdk_texture_get_height (self2->texture))
+    {
+      gsk_render_node_diff_impossible (node1, node2, data);
+      return;
+    }
+
+  if (self1->texture == self2->texture)
     return;
 
-  gsk_render_node_diff_impossible (node1, node2, region);
+  sub = cairo_region_create ();
+  gdk_texture_diff (self1->texture, self2->texture, sub);
+  region_union_region_affine (data->region,
+                              sub,
+                              node1->bounds.size.width / gdk_texture_get_width (self1->texture),
+                              node1->bounds.size.height / gdk_texture_get_height (self1->texture),
+                              node1->bounds.origin.x,
+                              node1->bounds.origin.y);
+  cairo_region_destroy (sub);
+}
+
+static void
+gsk_texture_node_class_init (gpointer g_class,
+                             gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_TEXTURE_NODE;
+
+  node_class->finalize = gsk_texture_node_finalize;
+  node_class->draw = gsk_texture_node_draw;
+  node_class->diff = gsk_texture_node_diff;
 }
 
 /**
@@ -1552,6 +2885,10 @@ gsk_texture_node_get_texture (const GskRenderNode *node)
  * Creates a `GskRenderNode` that will render the given
  * @texture into the area given by @bounds.
  *
+ * Note that GSK applies linear filtering when textures are
+ * scaled and transformed. See [class@Gsk.TextureScaleNode]
+ * for a way to influence filtering.
+ *
  * Returns: (transfer full) (type GskTextureNode): A new `GskRenderNode`
  */
 GskRenderNode *
@@ -1567,16 +2904,244 @@ gsk_texture_node_new (GdkTexture            *texture,
   self = gsk_render_node_alloc (GSK_TEXTURE_NODE);
   node = (GskRenderNode *) self;
   node->offscreen_for_opacity = FALSE;
+  node->fully_opaque = gdk_memory_format_alpha (gdk_texture_get_format (texture)) == GDK_MEMORY_ALPHA_OPAQUE;
+  node->is_hdr = color_state_is_hdr (gdk_texture_get_color_state (texture));
 
   self->texture = g_object_ref (texture);
-  graphene_rect_init_from_rect (&node->bounds, bounds);
+  gsk_rect_init_from_rect (&node->bounds, bounds);
+  gsk_rect_normalize (&node->bounds);
 
-  node->prefers_high_depth = gdk_memory_format_prefers_high_depth (gdk_texture_get_format (texture));
+  node->preferred_depth = gdk_texture_get_depth (texture);
 
   return node;
 }
 
-/*** GSK_INSET_SHADOW_NODE ***/
+/* }}} */
+/* {{{ GSK_TEXTURE_SCALE_NODE */
+
+/**
+ * GskTextureScaleNode:
+ *
+ * A render node for a `GdkTexture`, with control over scaling.
+ *
+ * Since: 4.10
+ */
+struct _GskTextureScaleNode
+{
+  GskRenderNode render_node;
+
+  GdkTexture *texture;
+  GskScalingFilter filter;
+};
+
+static void
+gsk_texture_scale_node_finalize (GskRenderNode *node)
+{
+  GskTextureScaleNode *self = (GskTextureScaleNode *) node;
+  GskRenderNodeClass *parent_class = g_type_class_peek (g_type_parent (GSK_TYPE_TEXTURE_SCALE_NODE));
+
+  g_clear_object (&self->texture);
+
+  parent_class->finalize (node);
+}
+
+static void
+gsk_texture_scale_node_draw (GskRenderNode *node,
+                             cairo_t       *cr,
+                             GdkColorState *ccs)
+{
+  GskTextureScaleNode *self = (GskTextureScaleNode *) node;
+  cairo_surface_t *surface;
+  cairo_pattern_t *pattern;
+  cairo_matrix_t matrix;
+  cairo_filter_t filters[] = {
+    CAIRO_FILTER_BILINEAR,
+    CAIRO_FILTER_NEAREST,
+    CAIRO_FILTER_GOOD,
+  };
+  cairo_t *cr2;
+  cairo_surface_t *surface2;
+  graphene_rect_t clip_rect;
+
+  /* Make sure we draw the minimum region by using the clip */
+  gdk_cairo_rect (cr, &node->bounds);
+  cairo_clip (cr);
+  _graphene_rect_init_from_clip_extents (&clip_rect, cr);
+  if (clip_rect.size.width <= 0 || clip_rect.size.height <= 0)
+    return;
+
+  surface2 = cairo_image_surface_create (CAIRO_FORMAT_ARGB32,
+                                         (int) ceilf (clip_rect.size.width),
+                                         (int) ceilf (clip_rect.size.height));
+  cairo_surface_set_device_offset (surface2, -clip_rect.origin.x, -clip_rect.origin.y);
+  cr2 = cairo_create (surface2);
+
+  surface = gdk_texture_download_surface (self->texture, ccs);
+  pattern = cairo_pattern_create_for_surface (surface);
+  cairo_pattern_set_extend (pattern, CAIRO_EXTEND_PAD);
+
+  cairo_matrix_init_scale (&matrix,
+                           gdk_texture_get_width (self->texture) / node->bounds.size.width,
+                           gdk_texture_get_height (self->texture) / node->bounds.size.height);
+  cairo_matrix_translate (&matrix, -node->bounds.origin.x, -node->bounds.origin.y);
+  cairo_pattern_set_matrix (pattern, &matrix);
+  cairo_pattern_set_filter (pattern, filters[self->filter]);
+
+  cairo_set_source (cr2, pattern);
+  cairo_pattern_destroy (pattern);
+  cairo_surface_destroy (surface);
+
+  gdk_cairo_rect (cr2, &node->bounds);
+  cairo_fill (cr2);
+
+  cairo_destroy (cr2);
+
+  cairo_save (cr);
+
+  cairo_set_source_surface (cr, surface2, 0, 0);
+  cairo_pattern_set_extend (cairo_get_source (cr), CAIRO_EXTEND_PAD);
+  cairo_surface_destroy (surface2);
+
+  cairo_paint (cr);
+
+  cairo_restore (cr);
+}
+
+static void
+gsk_texture_scale_node_diff (GskRenderNode *node1,
+                             GskRenderNode *node2,
+                             GskDiffData   *data)
+{
+  GskTextureScaleNode *self1 = (GskTextureScaleNode *) node1;
+  GskTextureScaleNode *self2 = (GskTextureScaleNode *) node2;
+  cairo_region_t *sub;
+
+  if (!gsk_rect_equal (&node1->bounds, &node2->bounds) ||
+      self1->filter != self2->filter ||
+      gdk_texture_get_width (self1->texture) != gdk_texture_get_width (self2->texture) ||
+      gdk_texture_get_height (self1->texture) != gdk_texture_get_height (self2->texture))
+    {
+      gsk_render_node_diff_impossible (node1, node2, data);
+      return;
+    }
+
+  if (self1->texture == self2->texture)
+    return;
+
+  sub = cairo_region_create ();
+  gdk_texture_diff (self1->texture, self2->texture, sub);
+  region_union_region_affine (data->region,
+                              sub,
+                              node1->bounds.size.width / gdk_texture_get_width (self1->texture),
+                              node1->bounds.size.height / gdk_texture_get_height (self1->texture),
+                              node1->bounds.origin.x,
+                              node1->bounds.origin.y);
+  cairo_region_destroy (sub);
+}
+
+static void
+gsk_texture_scale_node_class_init (gpointer g_class,
+                                   gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_TEXTURE_SCALE_NODE;
+
+  node_class->finalize = gsk_texture_scale_node_finalize;
+  node_class->draw = gsk_texture_scale_node_draw;
+  node_class->diff = gsk_texture_scale_node_diff;
+}
+
+/**
+ * gsk_texture_scale_node_get_texture:
+ * @node: (type GskTextureScaleNode): a `GskRenderNode` of type %GSK_TEXTURE_SCALE_NODE
+ *
+ * Retrieves the `GdkTexture` used when creating this `GskRenderNode`.
+ *
+ * Returns: (transfer none): the `GdkTexture`
+ *
+ * Since: 4.10
+ */
+GdkTexture *
+gsk_texture_scale_node_get_texture (const GskRenderNode *node)
+{
+  const GskTextureScaleNode *self = (const GskTextureScaleNode *) node;
+
+  return self->texture;
+}
+
+/**
+ * gsk_texture_scale_node_get_filter:
+ * @node: (type GskTextureScaleNode): a `GskRenderNode` of type %GSK_TEXTURE_SCALE_NODE
+ *
+ * Retrieves the `GskScalingFilter` used when creating this `GskRenderNode`.
+ *
+ * Returns: (transfer none): the `GskScalingFilter`
+ *
+ * Since: 4.10
+ */
+GskScalingFilter
+gsk_texture_scale_node_get_filter (const GskRenderNode *node)
+{
+  const GskTextureScaleNode *self = (const GskTextureScaleNode *) node;
+
+  return self->filter;
+}
+
+/**
+ * gsk_texture_scale_node_new:
+ * @texture: the texture to scale
+ * @bounds: the size of the texture to scale to
+ * @filter: how to scale the texture
+ *
+ * Creates a node that scales the texture to the size given by the
+ * bounds using the filter and then places it at the bounds' position.
+ *
+ * Note that further scaling and other transformations which are
+ * applied to the node will apply linear filtering to the resulting
+ * texture, as usual.
+ *
+ * This node is intended for tight control over scaling applied
+ * to a texture, such as in image editors and requires the
+ * application to be aware of the whole render tree as further
+ * transforms may be applied that conflict with the desired effect
+ * of this node.
+ *
+ * Returns: (transfer full) (type GskTextureScaleNode): A new `GskRenderNode`
+ *
+ * Since: 4.10
+ */
+GskRenderNode *
+gsk_texture_scale_node_new (GdkTexture            *texture,
+                            const graphene_rect_t *bounds,
+                            GskScalingFilter       filter)
+{
+  GskTextureScaleNode *self;
+  GskRenderNode *node;
+
+  g_return_val_if_fail (GDK_IS_TEXTURE (texture), NULL);
+  g_return_val_if_fail (bounds != NULL, NULL);
+
+  self = gsk_render_node_alloc (GSK_TEXTURE_SCALE_NODE);
+  node = (GskRenderNode *) self;
+  node->offscreen_for_opacity = FALSE;
+  node->fully_opaque = gdk_memory_format_alpha (gdk_texture_get_format (texture)) == GDK_MEMORY_ALPHA_OPAQUE &&
+    bounds->size.width == floor (bounds->size.width) &&
+    bounds->size.height == floor (bounds->size.height);
+  node->is_hdr = color_state_is_hdr (gdk_texture_get_color_state (texture));
+
+  self->texture = g_object_ref (texture);
+  gsk_rect_init_from_rect (&node->bounds, bounds);
+  gsk_rect_normalize (&node->bounds);
+  self->filter = filter;
+
+  node->preferred_depth = gdk_texture_get_depth (texture);
+
+  return node;
+}
+
+/* }}} */
+/* {{{ GSK_INSET_SHADOW_NODE */
 
 /**
  * GskInsetShadowNode:
@@ -1588,12 +3153,22 @@ struct _GskInsetShadowNode
   GskRenderNode render_node;
 
   GskRoundedRect outline;
-  GdkRGBA color;
-  float dx;
-  float dy;
+  GdkColor color;
+  graphene_point_t offset;
   float spread;
   float blur_radius;
 };
+
+static void
+gsk_inset_shadow_node_finalize (GskRenderNode *node)
+{
+  GskInsetShadowNode *self = (GskInsetShadowNode *) node;
+  GskRenderNodeClass *parent_class = g_type_class_peek (g_type_parent (GSK_TYPE_INSET_SHADOW_NODE));
+
+  gdk_color_finish (&self->color);
+
+  parent_class->finalize (node);
+}
 
 static gboolean
 has_empty_clip (cairo_t *cr)
@@ -1601,16 +3176,17 @@ has_empty_clip (cairo_t *cr)
   double x1, y1, x2, y2;
 
   cairo_clip_extents (cr, &x1, &y1, &x2, &y2);
-  return x1 == x2 && y1 == y2;
+  return x1 >= x2 || y1 >= y2;
 }
 
 static void
 draw_shadow (cairo_t              *cr,
+             GdkColorState        *ccs,
              gboolean              inset,
              const GskRoundedRect *box,
              const GskRoundedRect *clip_box,
              float                 radius,
-             const GdkRGBA        *color,
+             const GdkColor       *color,
              GskBlurFlags          blur_flags)
 {
   cairo_t *shadow_cr;
@@ -1618,17 +3194,17 @@ draw_shadow (cairo_t              *cr,
   if (has_empty_clip (cr))
     return;
 
-  gdk_cairo_set_source_rgba (cr, color);
+  gdk_cairo_set_source_color (cr, ccs, color);
   shadow_cr = gsk_cairo_blur_start_drawing (cr, radius, blur_flags);
 
   cairo_set_fill_rule (shadow_cr, CAIRO_FILL_RULE_EVEN_ODD);
   gsk_rounded_rect_path (box, shadow_cr);
   if (inset)
-    gsk_cairo_rectangle (shadow_cr, &clip_box->bounds);
+    gdk_cairo_rect (shadow_cr, &clip_box->bounds);
 
   cairo_fill (shadow_cr);
 
-  gsk_cairo_blur_finish_drawing (shadow_cr, radius, color, blur_flags);
+  gsk_cairo_blur_finish_drawing (shadow_cr, ccs, radius, color, blur_flags);
 }
 
 typedef struct {
@@ -1663,11 +3239,12 @@ corner_mask_equal (CornerMask *mask1,
 
 static void
 draw_shadow_corner (cairo_t               *cr,
+                    GdkColorState         *ccs,
                     gboolean               inset,
                     const GskRoundedRect  *box,
                     const GskRoundedRect  *clip_box,
                     float                  radius,
-                    const GdkRGBA         *color,
+                    const GdkColor        *color,
                     GskCorner              corner,
                     cairo_rectangle_int_t *drawn_rect)
 {
@@ -1745,7 +3322,7 @@ draw_shadow_corner (cairo_t               *cr,
     {
       /* Fall back to generic path if inset or if the corner radius
          runs into each other */
-      draw_shadow (cr, inset, box, clip_box, radius, color, GSK_BLUR_X | GSK_BLUR_Y);
+      draw_shadow (cr, ccs, inset, box, clip_box, radius, color, GSK_BLUR_X | GSK_BLUR_Y);
       return;
     }
 
@@ -1791,7 +3368,7 @@ draw_shadow_corner (cairo_t               *cr,
       g_hash_table_insert (corner_mask_cache, g_memdup2 (&key, sizeof (key)), mask);
     }
 
-  gdk_cairo_set_source_rgba (cr, color);
+  gdk_cairo_set_source_color (cr, ccs, color);
   pattern = cairo_pattern_create_for_surface (mask);
   cairo_matrix_init_identity (&matrix);
   cairo_matrix_scale (&matrix, sx, sy);
@@ -1803,11 +3380,12 @@ draw_shadow_corner (cairo_t               *cr,
 
 static void
 draw_shadow_side (cairo_t               *cr,
+                  GdkColorState         *ccs,
                   gboolean               inset,
                   const GskRoundedRect  *box,
                   const GskRoundedRect  *clip_box,
                   float                  radius,
-                  const GdkRGBA         *color,
+                  const GdkColor        *color,
                   Side                   side,
                   cairo_rectangle_int_t *drawn_rect)
 {
@@ -1858,7 +3436,7 @@ draw_shadow_side (cairo_t               *cr,
 
   cairo_rectangle (cr, x1, y1, x2 - x1, y2 - y1);
   cairo_clip (cr);
-  draw_shadow (cr, inset, box, clip_box, radius, color, blur_flags);
+  draw_shadow (cr, ccs, inset, box, clip_box, radius, color, blur_flags);
 }
 
 static gboolean
@@ -1874,20 +3452,21 @@ needs_blur (double radius)
 
 static void
 gsk_inset_shadow_node_draw (GskRenderNode *node,
-                            cairo_t       *cr)
+                            cairo_t       *cr,
+                            GdkColorState *ccs)
 {
   GskInsetShadowNode *self = (GskInsetShadowNode *) node;
   GskRoundedRect box, clip_box;
   int clip_radius;
-  double x1c, y1c, x2c, y2c;
+  graphene_rect_t clip_rect;
   double blur_radius;
 
   /* We don't need to draw invisible shadows */
-  if (gdk_rgba_is_clear (&self->color))
+  if (gdk_color_is_clear (&self->color))
     return;
 
-  cairo_clip_extents (cr, &x1c, &y1c, &x2c, &y2c);
-  if (!gsk_rounded_rect_intersects_rect (&self->outline, &GRAPHENE_RECT_INIT (x1c, y1c, x2c - x1c, y2c - y1c)))
+  _graphene_rect_init_from_clip_extents (&clip_rect, cr);
+  if (!gsk_rounded_rect_intersects_rect (&self->outline, &clip_rect))
     return;
 
   blur_radius = self->blur_radius / 2;
@@ -1900,14 +3479,16 @@ gsk_inset_shadow_node_draw (GskRenderNode *node,
   cairo_clip (cr);
 
   gsk_rounded_rect_init_copy (&box, &self->outline);
-  gsk_rounded_rect_offset (&box, self->dx, self->dy);
+  gsk_rounded_rect_offset (&box, self->offset.x, self->offset.y);
   gsk_rounded_rect_shrink (&box, self->spread, self->spread, self->spread, self->spread);
 
   gsk_rounded_rect_init_copy (&clip_box, &self->outline);
   gsk_rounded_rect_shrink (&clip_box, -clip_radius, -clip_radius, -clip_radius, -clip_radius);
 
   if (!needs_blur (blur_radius))
-    draw_shadow (cr, TRUE, &box, &clip_box, blur_radius, &self->color, GSK_BLUR_NONE);
+    {
+      draw_shadow (cr, ccs, TRUE, &box, &clip_box, blur_radius, &self->color, GSK_BLUR_NONE);
+    }
   else
     {
       cairo_region_t *remaining;
@@ -1925,10 +3506,7 @@ gsk_inset_shadow_node_draw (GskRenderNode *node,
        * We could remove the part of "box" where the blur doesn't
        * reach, but computing that is a bit tricky since the
        * rounded corners are on the "inside" of it. */
-      r.x = floor (clip_box.bounds.origin.x);
-      r.y = floor (clip_box.bounds.origin.y);
-      r.width = ceil (clip_box.bounds.origin.x + clip_box.bounds.size.width) - r.x;
-      r.height = ceil (clip_box.bounds.origin.y + clip_box.bounds.size.height) - r.y;
+      gsk_rect_to_cairo_grow (&clip_box.bounds, &r);
       remaining = cairo_region_create_rectangle (&r);
 
       /* First do the corners of box */
@@ -1938,7 +3516,7 @@ gsk_inset_shadow_node_draw (GskRenderNode *node,
           /* Always clip with remaining to ensure we never draw any area twice */
           gdk_cairo_region (cr, remaining);
           cairo_clip (cr);
-          draw_shadow_corner (cr, TRUE, &box, &clip_box, blur_radius, &self->color, i, &r);
+          draw_shadow_corner (cr, ccs, TRUE, &box, &clip_box, blur_radius, &self->color, i, &r);
           cairo_restore (cr);
 
           /* We drew the region, remove it from remaining */
@@ -1952,7 +3530,7 @@ gsk_inset_shadow_node_draw (GskRenderNode *node,
           /* Always clip with remaining to ensure we never draw any area twice */
           gdk_cairo_region (cr, remaining);
           cairo_clip (cr);
-          draw_shadow_side (cr, TRUE, &box, &clip_box, blur_radius, &self->color, i, &r);
+          draw_shadow_side (cr, ccs, TRUE, &box, &clip_box, blur_radius, &self->color, i, &r);
           cairo_restore (cr);
 
           /* We drew the region, remove it from remaining */
@@ -1964,7 +3542,7 @@ gsk_inset_shadow_node_draw (GskRenderNode *node,
       cairo_save (cr);
       gdk_cairo_region (cr, remaining);
       cairo_clip (cr);
-      draw_shadow (cr, TRUE, &box, &clip_box, blur_radius, &self->color, GSK_BLUR_NONE);
+      draw_shadow (cr, ccs, TRUE, &box, &clip_box, blur_radius, &self->color, GSK_BLUR_NONE);
       cairo_restore (cr);
 
       cairo_region_destroy (remaining);
@@ -1974,22 +3552,34 @@ gsk_inset_shadow_node_draw (GskRenderNode *node,
 }
 
 static void
-gsk_inset_shadow_node_diff (GskRenderNode  *node1,
-                            GskRenderNode  *node2,
-                            cairo_region_t *region)
+gsk_inset_shadow_node_diff (GskRenderNode *node1,
+                            GskRenderNode *node2,
+                            GskDiffData   *data)
 {
   GskInsetShadowNode *self1 = (GskInsetShadowNode *) node1;
   GskInsetShadowNode *self2 = (GskInsetShadowNode *) node2;
 
   if (gsk_rounded_rect_equal (&self1->outline, &self2->outline) &&
-      gdk_rgba_equal (&self1->color, &self2->color) &&
-      self1->dx == self2->dx &&
-      self1->dy == self2->dy &&
+      gdk_color_equal (&self1->color, &self2->color) &&
+      graphene_point_equal (&self1->offset, &self2->offset) &&
       self1->spread == self2->spread &&
       self1->blur_radius == self2->blur_radius)
     return;
 
-  gsk_render_node_diff_impossible (node1, node2, region);
+  gsk_render_node_diff_impossible (node1, node2, data);
+}
+
+static void
+gsk_inset_shadow_node_class_init (gpointer g_class,
+                                  gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_INSET_SHADOW_NODE;
+
+  node_class->finalize = gsk_inset_shadow_node_finalize;
+  node_class->draw = gsk_inset_shadow_node_draw;
+  node_class->diff = gsk_inset_shadow_node_diff;
 }
 
 /**
@@ -2014,24 +3604,59 @@ gsk_inset_shadow_node_new (const GskRoundedRect *outline,
                            float                 spread,
                            float                 blur_radius)
 {
+  GdkColor color2;
+  GskRenderNode *node;
+
+  gdk_color_init_from_rgba (&color2, color);
+  node = gsk_inset_shadow_node_new2 (outline,
+                                     &color2,
+                                     &GRAPHENE_POINT_INIT (dx, dy),
+                                     spread, blur_radius);
+  gdk_color_finish (&color2);
+
+  return node;
+}
+
+/*< private >
+ * gsk_inset_shadow_node_new2:
+ * @outline: outline of the region containing the shadow
+ * @color: color of the shadow
+ * @offset: offset of shadow
+ * @spread: how far the shadow spreads towards the inside
+ * @blur_radius: how much blur to apply to the shadow
+ *
+ * Creates a `GskRenderNode` that will render an inset shadow
+ * into the box given by @outline.
+ *
+ * Returns: (transfer full) (type GskInsetShadowNode): A new `GskRenderNode`
+ */
+GskRenderNode *
+gsk_inset_shadow_node_new2 (const GskRoundedRect   *outline,
+                            const GdkColor         *color,
+                            const graphene_point_t *offset,
+                            float                   spread,
+                            float                   blur_radius)
+{
   GskInsetShadowNode *self;
   GskRenderNode *node;
 
   g_return_val_if_fail (outline != NULL, NULL);
   g_return_val_if_fail (color != NULL, NULL);
+  g_return_val_if_fail (offset != NULL, NULL);
+  g_return_val_if_fail (blur_radius >= 0, NULL);
 
   self = gsk_render_node_alloc (GSK_INSET_SHADOW_NODE);
   node = (GskRenderNode *) self;
   node->offscreen_for_opacity = FALSE;
+  node->preferred_depth = GDK_MEMORY_NONE;
 
   gsk_rounded_rect_init_copy (&self->outline, outline);
-  self->color = *color;
-  self->dx = dx;
-  self->dy = dy;
+  gdk_color_init_copy (&self->color, color);
+  self->offset = *offset;
   self->spread = spread;
   self->blur_radius = blur_radius;
 
-  graphene_rect_init_from_rect (&node->bounds, &self->outline.bounds);
+  gsk_rect_init_from_rect (&node->bounds, &self->outline.bounds);
 
   return node;
 }
@@ -2058,10 +3683,30 @@ gsk_inset_shadow_node_get_outline (const GskRenderNode *node)
  *
  * Retrieves the color of the inset shadow.
  *
+ * The value returned by this function will not be correct
+ * if the render node was created for a non-sRGB color.
+ *
  * Returns: (transfer none): the color of the shadow
  */
 const GdkRGBA *
 gsk_inset_shadow_node_get_color (const GskRenderNode *node)
+{
+  const GskInsetShadowNode *self = (const GskInsetShadowNode *) node;
+
+  /* NOTE: This is only correct for nodes with sRGB colors */
+  return (const GdkRGBA *) &self->color.values;
+}
+
+/*< private >
+ * gsk_inset_shadow_node_get_color2:
+ * @node: (type GskInsetShadowNode): a `GskRenderNode`
+ *
+ * Retrieves the color of the given @node.
+ *
+ * Returns: (transfer none): the color of the node
+ */
+const GdkColor *
+gsk_inset_shadow_node_get_color2 (const GskRenderNode *node)
 {
   const GskInsetShadowNode *self = (const GskInsetShadowNode *) node;
 
@@ -2081,7 +3726,7 @@ gsk_inset_shadow_node_get_dx (const GskRenderNode *node)
 {
   const GskInsetShadowNode *self = (const GskInsetShadowNode *) node;
 
-  return self->dx;
+  return self->offset.x;
 }
 
 /**
@@ -2097,7 +3742,23 @@ gsk_inset_shadow_node_get_dy (const GskRenderNode *node)
 {
   const GskInsetShadowNode *self = (const GskInsetShadowNode *) node;
 
-  return self->dy;
+  return self->offset.y;
+}
+
+/**
+ * gsk_inset_shadow_node_get_offset:
+ * @node: (type GskInsetShadowNode): a `GskRenderNode` for an inset shadow
+ *
+ * Retrieves the offset of the inset shadow.
+ *
+ * Returns: an offset, in pixels
+ **/
+const graphene_point_t *
+gsk_inset_shadow_node_get_offset (const GskRenderNode *node)
+{
+  const GskInsetShadowNode *self = (const GskInsetShadowNode *) node;
+
+  return &self->offset;
 }
 
 /**
@@ -2132,7 +3793,8 @@ gsk_inset_shadow_node_get_blur_radius (const GskRenderNode *node)
   return self->blur_radius;
 }
 
-/*** GSK_OUTSET_SHADOW_NODE ***/
+/* }}} */
+/* {{{ GSK_OUTSET_SHADOW_NODE */
 
 /**
  * GskOutsetShadowNode:
@@ -2144,12 +3806,22 @@ struct _GskOutsetShadowNode
   GskRenderNode render_node;
 
   GskRoundedRect outline;
-  GdkRGBA color;
-  float dx;
-  float dy;
+  GdkColor color;
+  graphene_point_t offset;
   float spread;
   float blur_radius;
 };
+
+static void
+gsk_outset_shadow_node_finalize (GskRenderNode *node)
+{
+  GskInsetShadowNode *self = (GskInsetShadowNode *) node;
+  GskRenderNodeClass *parent_class = g_type_class_peek (g_type_parent (GSK_TYPE_OUTSET_SHADOW_NODE));
+
+  gdk_color_finish (&self->color);
+
+  parent_class->finalize (node);
+}
 
 static void
 gsk_outset_shadow_get_extents (GskOutsetShadowNode *self,
@@ -2160,30 +3832,31 @@ gsk_outset_shadow_get_extents (GskOutsetShadowNode *self,
 {
   float clip_radius;
 
-  clip_radius = gsk_cairo_blur_compute_pixels (self->blur_radius / 2.0);
-  *top = MAX (0, clip_radius + self->spread - self->dy);
-  *right = MAX (0, ceil (clip_radius + self->spread + self->dx));
-  *bottom = MAX (0, ceil (clip_radius + self->spread + self->dy));
-  *left = MAX (0, ceil (clip_radius + self->spread - self->dx));
+  clip_radius = gsk_cairo_blur_compute_pixels (ceil (self->blur_radius / 2.0));
+  *top = MAX (0, ceil (clip_radius + self->spread - self->offset.y));
+  *right = MAX (0, ceil (clip_radius + self->spread + self->offset.x));
+  *bottom = MAX (0, ceil (clip_radius + self->spread + self->offset.y));
+  *left = MAX (0, ceil (clip_radius + self->spread - self->offset.x));
 }
 
 static void
 gsk_outset_shadow_node_draw (GskRenderNode *node,
-                             cairo_t       *cr)
+                             cairo_t       *cr,
+                             GdkColorState *ccs)
 {
   GskOutsetShadowNode *self = (GskOutsetShadowNode *) node;
   GskRoundedRect box, clip_box;
   int clip_radius;
-  double x1c, y1c, x2c, y2c;
+  graphene_rect_t clip_rect;
   float top, right, bottom, left;
   double blur_radius;
 
   /* We don't need to draw invisible shadows */
-  if (gdk_rgba_is_clear (&self->color))
+  if (gdk_color_is_clear (&self->color))
     return;
 
-  cairo_clip_extents (cr, &x1c, &y1c, &x2c, &y2c);
-  if (gsk_rounded_rect_contains_rect (&self->outline, &GRAPHENE_RECT_INIT (x1c, y1c, x2c - x1c, y2c - y1c)))
+  _graphene_rect_init_from_clip_extents (&clip_rect, cr);
+  if (!gsk_rounded_rect_intersects_rect (&self->outline, &clip_rect))
     return;
 
   blur_radius = self->blur_radius / 2;
@@ -2198,16 +3871,18 @@ gsk_outset_shadow_node_draw (GskRenderNode *node,
 
   cairo_set_fill_rule (cr, CAIRO_FILL_RULE_EVEN_ODD);
   gsk_rounded_rect_path (&self->outline, cr);
-  gsk_cairo_rectangle (cr, &clip_box.bounds);
+  gdk_cairo_rect (cr, &clip_box.bounds);
 
   cairo_clip (cr);
 
   gsk_rounded_rect_init_copy (&box, &self->outline);
-  gsk_rounded_rect_offset (&box, self->dx, self->dy);
+  gsk_rounded_rect_offset (&box, self->offset.x, self->offset.y);
   gsk_rounded_rect_shrink (&box, -self->spread, -self->spread, -self->spread, -self->spread);
 
   if (!needs_blur (blur_radius))
-    draw_shadow (cr, FALSE, &box, &clip_box, blur_radius, &self->color, GSK_BLUR_NONE);
+    {
+      draw_shadow (cr, ccs, FALSE, &box, &clip_box, blur_radius, &self->color, GSK_BLUR_NONE);
+    }
   else
     {
       int i;
@@ -2237,7 +3912,7 @@ gsk_outset_shadow_node_draw (GskRenderNode *node,
           /* Always clip with remaining to ensure we never draw any area twice */
           gdk_cairo_region (cr, remaining);
           cairo_clip (cr);
-          draw_shadow_corner (cr, FALSE, &box, &clip_box, blur_radius, &self->color, i, &r);
+          draw_shadow_corner (cr, ccs, FALSE, &box, &clip_box, blur_radius, &self->color, i, &r);
           cairo_restore (cr);
 
           /* We drew the region, remove it from remaining */
@@ -2251,7 +3926,7 @@ gsk_outset_shadow_node_draw (GskRenderNode *node,
           /* Always clip with remaining to ensure we never draw any area twice */
           gdk_cairo_region (cr, remaining);
           cairo_clip (cr);
-          draw_shadow_side (cr, FALSE, &box, &clip_box, blur_radius, &self->color, i, &r);
+          draw_shadow_side (cr, ccs, FALSE, &box, &clip_box, blur_radius, &self->color, i, &r);
           cairo_restore (cr);
 
           /* We drew the region, remove it from remaining */
@@ -2263,7 +3938,7 @@ gsk_outset_shadow_node_draw (GskRenderNode *node,
       cairo_save (cr);
       gdk_cairo_region (cr, remaining);
       cairo_clip (cr);
-      draw_shadow (cr, FALSE, &box, &clip_box, blur_radius, &self->color, GSK_BLUR_NONE);
+      draw_shadow (cr, ccs, FALSE, &box, &clip_box, blur_radius, &self->color, GSK_BLUR_NONE);
       cairo_restore (cr);
 
       cairo_region_destroy (remaining);
@@ -2273,22 +3948,34 @@ gsk_outset_shadow_node_draw (GskRenderNode *node,
 }
 
 static void
-gsk_outset_shadow_node_diff (GskRenderNode  *node1,
-                             GskRenderNode  *node2,
-                             cairo_region_t *region)
+gsk_outset_shadow_node_diff (GskRenderNode *node1,
+                             GskRenderNode *node2,
+                             GskDiffData   *data)
 {
   GskOutsetShadowNode *self1 = (GskOutsetShadowNode *) node1;
   GskOutsetShadowNode *self2 = (GskOutsetShadowNode *) node2;
 
   if (gsk_rounded_rect_equal (&self1->outline, &self2->outline) &&
-      gdk_rgba_equal (&self1->color, &self2->color) &&
-      self1->dx == self2->dx &&
-      self1->dy == self2->dy &&
+      gdk_color_equal (&self1->color, &self2->color) &&
+      graphene_point_equal (&self1->offset, &self2->offset) &&
       self1->spread == self2->spread &&
       self1->blur_radius == self2->blur_radius)
     return;
 
-  gsk_render_node_diff_impossible (node1, node2, region);
+  gsk_render_node_diff_impossible (node1, node2, data);
+}
+
+static void
+gsk_outset_shadow_node_class_init (gpointer g_class,
+                                   gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_OUTSET_SHADOW_NODE;
+
+  node_class->finalize = gsk_outset_shadow_node_finalize;
+  node_class->draw = gsk_outset_shadow_node_draw;
+  node_class->diff = gsk_outset_shadow_node_diff;
 }
 
 /**
@@ -2313,27 +4000,61 @@ gsk_outset_shadow_node_new (const GskRoundedRect *outline,
                             float                 spread,
                             float                 blur_radius)
 {
+  GdkColor color2;
+  GskRenderNode *node;
+
+  gdk_color_init_from_rgba (&color2, color);
+  node = gsk_outset_shadow_node_new2 (outline,
+                                      &color2,
+                                      &GRAPHENE_POINT_INIT (dx, dy),
+                                      spread, blur_radius);
+  gdk_color_finish (&color2);
+
+  return node;
+}
+
+/*< private >
+ * gsk_outset_shadow_node_new2:
+ * @outline: outline of the region surrounded by shadow
+ * @color: color of the shadow
+ * @offset: offset of shadow
+ * @spread: how far the shadow spreads towards the inside
+ * @blur_radius: how much blur to apply to the shadow
+ *
+ * Creates a `GskRenderNode` that will render an outset shadow
+ * around the box given by @outline.
+ *
+ * Returns: (transfer full) (type GskOutsetShadowNode): A new `GskRenderNode`
+ */
+GskRenderNode *
+gsk_outset_shadow_node_new2 (const GskRoundedRect   *outline,
+                             const GdkColor         *color,
+                             const graphene_point_t *offset,
+                             float                   spread,
+                             float                   blur_radius)
+{
   GskOutsetShadowNode *self;
   GskRenderNode *node;
   float top, right, bottom, left;
 
   g_return_val_if_fail (outline != NULL, NULL);
   g_return_val_if_fail (color != NULL, NULL);
+  g_return_val_if_fail (blur_radius >= 0, NULL);
 
   self = gsk_render_node_alloc (GSK_OUTSET_SHADOW_NODE);
   node = (GskRenderNode *) self;
   node->offscreen_for_opacity = FALSE;
+  node->preferred_depth = GDK_MEMORY_NONE;
 
   gsk_rounded_rect_init_copy (&self->outline, outline);
-  self->color = *color;
-  self->dx = dx;
-  self->dy = dy;
+  gdk_color_init_copy (&self->color, color);
+  self->offset = *offset;
   self->spread = spread;
   self->blur_radius = blur_radius;
 
   gsk_outset_shadow_get_extents (self, &top, &right, &bottom, &left);
 
-  graphene_rect_init_from_rect (&node->bounds, &self->outline.bounds);
+  gsk_rect_init_from_rect (&node->bounds, &self->outline.bounds);
   node->bounds.origin.x -= left;
   node->bounds.origin.y -= top;
   node->bounds.size.width += left + right;
@@ -2364,10 +4085,30 @@ gsk_outset_shadow_node_get_outline (const GskRenderNode *node)
  *
  * Retrieves the color of the outset shadow.
  *
+ * The value returned by this function will not be correct
+ * if the render node was created for a non-sRGB color.
+ *
  * Returns: (transfer none): a color
  */
 const GdkRGBA *
 gsk_outset_shadow_node_get_color (const GskRenderNode *node)
+{
+  const GskOutsetShadowNode *self = (const GskOutsetShadowNode *) node;
+
+  /* NOTE: This is only correct for nodes with sRGB colors */
+  return (const GdkRGBA *) &self->color.values;
+}
+
+/*< private >
+ * gsk_color_node_get_color2:
+ * @node: (type GskOutsetShadowNode): a `GskRenderNode`
+ *
+ * Retrieves the color of the given @node.
+ *
+ * Returns: (transfer none): the color of the node
+ */
+const GdkColor *
+gsk_outset_shadow_node_get_color2 (const GskRenderNode *node)
 {
   const GskOutsetShadowNode *self = (const GskOutsetShadowNode *) node;
 
@@ -2387,7 +4128,7 @@ gsk_outset_shadow_node_get_dx (const GskRenderNode *node)
 {
   const GskOutsetShadowNode *self = (const GskOutsetShadowNode *) node;
 
-  return self->dx;
+  return self->offset.x;
 }
 
 /**
@@ -2403,7 +4144,23 @@ gsk_outset_shadow_node_get_dy (const GskRenderNode *node)
 {
   const GskOutsetShadowNode *self = (const GskOutsetShadowNode *) node;
 
-  return self->dy;
+  return self->offset.y;
+}
+
+/**
+ * gsk_outset_shadow_node_get_offset:
+ * @node: (type GskOutsetShadowNode): a `GskRenderNode` for an outset shadow
+ *
+ * Retrieves the offset of the outset shadow.
+ *
+ * Returns: an offset, in pixels
+ **/
+const graphene_point_t *
+gsk_outset_shadow_node_get_offset (const GskRenderNode *node)
+{
+  const GskOutsetShadowNode *self = (const GskOutsetShadowNode *) node;
+
+  return &self->offset;
 }
 
 /**
@@ -2438,7 +4195,8 @@ gsk_outset_shadow_node_get_blur_radius (const GskRenderNode *node)
   return self->blur_radius;
 }
 
-/*** GSK_CAIRO_NODE ***/
+/* }}} */
+/* {{{ GSK_CAIRO_NODE */
 
 /**
  * GskCairoNode:
@@ -2466,15 +4224,47 @@ gsk_cairo_node_finalize (GskRenderNode *node)
 
 static void
 gsk_cairo_node_draw (GskRenderNode *node,
-                     cairo_t       *cr)
+                     cairo_t       *cr,
+                     GdkColorState *ccs)
 {
   GskCairoNode *self = (GskCairoNode *) node;
 
   if (self->surface == NULL)
     return;
 
-  cairo_set_source_surface (cr, self->surface, 0, 0);
-  cairo_paint (cr);
+  if (gdk_color_state_equal (ccs, GDK_COLOR_STATE_SRGB))
+    {
+      cairo_set_source_surface (cr, self->surface, 0, 0);
+      cairo_paint (cr);
+    }
+  else
+    {
+      cairo_save (cr);
+      gdk_cairo_rect (cr, &node->bounds);
+      cairo_clip (cr);
+      cairo_push_group (cr);
+
+      cairo_set_source_surface (cr, self->surface, 0, 0);
+      cairo_paint (cr);
+      gdk_cairo_surface_convert_color_state (cairo_get_group_target (cr),
+                                             GDK_COLOR_STATE_SRGB,
+                                             ccs);
+      cairo_pop_group_to_source (cr);
+      cairo_paint (cr);
+      cairo_restore (cr);
+    }
+}
+
+static void
+gsk_cairo_node_class_init (gpointer g_class,
+                           gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_CAIRO_NODE;
+
+  node_class->finalize = gsk_cairo_node_finalize;
+  node_class->draw = gsk_cairo_node_draw;
 }
 
 /**
@@ -2517,8 +4307,10 @@ gsk_cairo_node_new (const graphene_rect_t *bounds)
   self = gsk_render_node_alloc (GSK_CAIRO_NODE);
   node = (GskRenderNode *) self;
   node->offscreen_for_opacity = FALSE;
+  node->preferred_depth = gdk_color_state_get_depth (GDK_COLOR_STATE_SRGB);
 
-  graphene_rect_init_from_rect (&node->bounds, bounds);
+  gsk_rect_init_from_rect (&node->bounds, bounds);
+  gsk_rect_normalize (&node->bounds);
 
   return node;
 }
@@ -2570,13 +4362,14 @@ gsk_cairo_node_get_draw_context (GskRenderNode *node)
       res = cairo_create (self->surface);
     }
 
-  gsk_cairo_rectangle (res, &node->bounds);
+  gdk_cairo_rect (res, &node->bounds);
   cairo_clip (res);
 
   return res;
 }
 
-/**** GSK_CONTAINER_NODE ***/
+/* }}} */
+/* {{{ GSK_CONTAINER_NODE */
 
 /**
  * GskContainerNode:
@@ -2588,6 +4381,7 @@ struct _GskContainerNode
   GskRenderNode render_node;
 
   gboolean disjoint;
+  graphene_rect_t opaque; /* Can be 0 0 0 0 to mean no opacity */
   guint n_children;
   GskRenderNode **children;
 };
@@ -2608,14 +4402,15 @@ gsk_container_node_finalize (GskRenderNode *node)
 
 static void
 gsk_container_node_draw (GskRenderNode *node,
-                         cairo_t       *cr)
+                         cairo_t       *cr,
+                         GdkColorState *ccs)
 {
   GskContainerNode *container = (GskContainerNode *) node;
   guint i;
 
   for (i = 0; i < container->n_children; i++)
     {
-      gsk_render_node_draw (container->children[i], cr);
+      gsk_render_node_draw_ccs (container->children[i], cr, ccs);
     }
 }
 
@@ -2626,25 +4421,26 @@ gsk_container_node_compare_func (gconstpointer elem1, gconstpointer elem2, gpoin
 }
 
 static GskDiffResult
-gsk_container_node_keep_func (gconstpointer elem1, gconstpointer elem2, gpointer data)
+gsk_container_node_keep_func (gconstpointer elem1, gconstpointer elem2, gpointer user_data)
 {
+  GskDiffData *data = user_data;
   gsk_render_node_diff ((GskRenderNode *) elem1, (GskRenderNode *) elem2, data);
-  if (cairo_region_num_rectangles (data) > MAX_RECTS_IN_DIFF)
+  if (cairo_region_num_rectangles (data->region) > MAX_RECTS_IN_DIFF)
     return GSK_DIFF_ABORTED;
 
   return GSK_DIFF_OK;
 }
 
 static GskDiffResult
-gsk_container_node_change_func (gconstpointer elem, gsize idx, gpointer data)
+gsk_container_node_change_func (gconstpointer elem, gsize idx, gpointer user_data)
 {
   const GskRenderNode *node = elem;
-  cairo_region_t *region = data;
+  GskDiffData *data = user_data;
   cairo_rectangle_int_t rect;
 
-  rectangle_init_from_graphene (&rect, &node->bounds);
-  cairo_region_union_rectangle (region, &rect);
-  if (cairo_region_num_rectangles (region) > MAX_RECTS_IN_DIFF)
+  gsk_rect_to_cairo_grow (&node->bounds, &rect);
+  cairo_region_union_rectangle (data->region, &rect);
+  if (cairo_region_num_rectangles (data->region) > MAX_RECTS_IN_DIFF)
     return GSK_DIFF_ABORTED;
 
   return GSK_DIFF_OK;
@@ -2672,18 +4468,18 @@ gsk_render_node_diff_multiple (GskRenderNode **nodes1,
                                gsize           n_nodes1,
                                GskRenderNode **nodes2,
                                gsize           n_nodes2,
-                               cairo_region_t *region)
+                               GskDiffData    *data)
 {
   return gsk_diff ((gconstpointer *) nodes1, n_nodes1,
                    (gconstpointer *) nodes2, n_nodes2,
                    gsk_container_node_get_diff_settings (),
-                   region) == GSK_DIFF_OK;
+                   data) == GSK_DIFF_OK;
 }
 
 void
-gsk_container_node_diff_with (GskRenderNode   *container,
-                              GskRenderNode   *other,
-                              cairo_region_t  *region)
+gsk_container_node_diff_with (GskRenderNode *container,
+                              GskRenderNode *other,
+                              GskDiffData   *data)
 {
   GskContainerNode *self = (GskContainerNode *) container;
 
@@ -2691,16 +4487,16 @@ gsk_container_node_diff_with (GskRenderNode   *container,
                                      self->n_children,
                                      &other,
                                      1,
-                                     region))
+                                     data))
     return;
 
-  gsk_render_node_diff_impossible (container, other, region);
+  gsk_render_node_diff_impossible (container, other, data);
 }
 
 static void
-gsk_container_node_diff (GskRenderNode  *node1,
-                         GskRenderNode  *node2,
-                         cairo_region_t *region)
+gsk_container_node_diff (GskRenderNode *node1,
+                         GskRenderNode *node2,
+                         GskDiffData   *data)
 {
   GskContainerNode *self1 = (GskContainerNode *) node1;
   GskContainerNode *self2 = (GskContainerNode *) node2;
@@ -2709,10 +4505,37 @@ gsk_container_node_diff (GskRenderNode  *node1,
                                      self1->n_children,
                                      self2->children,
                                      self2->n_children,
-                                     region))
+                                     data))
     return;
 
-  gsk_render_node_diff_impossible (node1, node2, region);
+  gsk_render_node_diff_impossible (node1, node2, data);
+}
+
+static gboolean
+gsk_container_node_get_opaque_rect (GskRenderNode   *node,
+                                    graphene_rect_t *opaque)
+{
+  GskContainerNode *self = (GskContainerNode *) node;
+
+  if (self->opaque.size.width <= 0 && self->opaque.size.height <= 0)
+    return FALSE;
+
+  *opaque = self->opaque;
+  return TRUE;
+}
+
+static void
+gsk_container_node_class_init (gpointer g_class,
+                               gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_CONTAINER_NODE;
+
+  node_class->finalize = gsk_container_node_finalize;
+  node_class->draw = gsk_container_node_draw;
+  node_class->diff = gsk_container_node_diff;
+  node_class->get_opaque_rect = gsk_container_node_get_opaque_rect;
 }
 
 /**
@@ -2741,30 +4564,49 @@ gsk_container_node_new (GskRenderNode **children,
 
   if (n_children == 0)
     {
-      graphene_rect_init_from_rect (&node->bounds, graphene_rect_zero ());
+      gsk_rect_init_from_rect (&node->bounds, graphene_rect_zero ());
+      node->preferred_depth = GDK_MEMORY_NONE;
     }
   else
     {
-      graphene_rect_t bounds;
+      graphene_rect_t child_opaque;
+      gboolean have_opaque;
+      gboolean is_hdr;
 
       self->children = g_malloc_n (n_children, sizeof (GskRenderNode *));
 
       self->children[0] = gsk_render_node_ref (children[0]);
-      graphene_rect_init_from_rect (&bounds, &(children[0]->bounds));
-      node->prefers_high_depth = gsk_render_node_prefers_high_depth (children[0]);
+      node->offscreen_for_opacity = children[0]->offscreen_for_opacity;
+      node->preferred_depth = children[0]->preferred_depth;
+      gsk_rect_init_from_rect (&node->bounds, &(children[0]->bounds));
+      have_opaque = gsk_render_node_get_opaque_rect (self->children[0], &self->opaque);
+      is_hdr = gsk_render_node_is_hdr (self->children[0]);
 
       for (guint i = 1; i < n_children; i++)
         {
           self->children[i] = gsk_render_node_ref (children[i]);
-          self->disjoint &= !graphene_rect_intersection (&bounds, &(children[i]->bounds), NULL);
-          graphene_rect_union (&bounds, &(children[i]->bounds), &bounds);
-          node->prefers_high_depth |= gsk_render_node_prefers_high_depth (children[i]);
-          node->offscreen_for_opacity |= children[i]->offscreen_for_opacity;
+          self->disjoint = self->disjoint && !gsk_rect_intersects (&node->bounds, &(children[i]->bounds));
+          graphene_rect_union (&node->bounds, &(children[i]->bounds), &node->bounds);
+          node->preferred_depth = gdk_memory_depth_merge (node->preferred_depth, children[i]->preferred_depth);
+          node->offscreen_for_opacity = node->offscreen_for_opacity || children[i]->offscreen_for_opacity;
+          if (gsk_render_node_get_opaque_rect (self->children[i], &child_opaque))
+            {
+              if (have_opaque)
+                gsk_rect_coverage (&self->opaque, &child_opaque, &self->opaque);
+              else
+                {
+                  self->opaque = child_opaque;
+                  have_opaque = TRUE;
+                }
+            }
+
+          is_hdr |= gsk_render_node_is_hdr (self->children[i]);
         }
 
-      graphene_rect_init_from_rect (&node->bounds, &bounds);
-      node->offscreen_for_opacity |= !self->disjoint;
-    }
+      node->offscreen_for_opacity = node->offscreen_for_opacity || !self->disjoint;
+      node->fully_opaque = have_opaque && graphene_rect_equal (&node->bounds, &self->opaque);
+      node->is_hdr = is_hdr;
+   }
 
   return node;
 }
@@ -2835,7 +4677,8 @@ gsk_container_node_is_disjoint (const GskRenderNode *node)
   return self->disjoint;
 }
 
-/*** GSK_TRANSFORM_NODE ***/
+/* }}} */
+/* {{{ GSK_TRANSFORM_NODE */
 
 /**
  * GskTransformNode:
@@ -2865,7 +4708,8 @@ gsk_transform_node_finalize (GskRenderNode *node)
 
 static void
 gsk_transform_node_draw (GskRenderNode *node,
-                         cairo_t       *cr)
+                         cairo_t       *cr,
+                         GdkColorState *ccs)
 {
   GskTransformNode *self = (GskTransformNode *) node;
   float xx, yx, xy, yy, dx, dy;
@@ -2873,31 +4717,28 @@ gsk_transform_node_draw (GskRenderNode *node,
 
   if (gsk_transform_get_category (self->transform) < GSK_TRANSFORM_CATEGORY_2D)
     {
-      cairo_set_source_rgb (cr, 255 / 255., 105 / 255., 180 / 255.);
-      gsk_cairo_rectangle (cr, &node->bounds);
+      GdkRGBA pink = { 255 / 255., 105 / 255., 180 / 255., 1.0 };
+      gdk_cairo_set_source_rgba_ccs (cr, ccs, &pink);
+      gdk_cairo_rect (cr, &node->bounds);
       cairo_fill (cr);
       return;
     }
 
   gsk_transform_to_2d (self->transform, &xx, &yx, &xy, &yy, &dx, &dy);
   cairo_matrix_init (&ctm, xx, yx, xy, yy, dx, dy);
-  GSK_DEBUG (CAIRO, "CTM = { .xx = %g, .yx = %g, .xy = %g, .yy = %g, .x0 = %g, .y0 = %g }",
-                    ctm.xx, ctm.yx,
-                    ctm.xy, ctm.yy,
-                    ctm.x0, ctm.y0);
   if (xx * yy == xy * yx)
     {
       /* broken matrix here. This can happen during transitions
        * (like when flipping an axis at the point where scale == 0)
        * and just means that nothing should be drawn.
-       * But Cairo thows lots of ugly errors instead of silently
-       * going on. So We silently go on.
+       * But Cairo throws lots of ugly errors instead of silently
+       * going on. So we silently go on.
        */
       return;
     }
   cairo_transform (cr, &ctm);
 
-  gsk_render_node_draw (self->child, cr);
+  gsk_render_node_draw_ccs (self->child, cr, ccs);
 }
 
 static gboolean
@@ -2914,16 +4755,16 @@ gsk_transform_node_can_diff (const GskRenderNode *node1,
 }
 
 static void
-gsk_transform_node_diff (GskRenderNode  *node1,
-                         GskRenderNode  *node2,
-                         cairo_region_t *region)
+gsk_transform_node_diff (GskRenderNode *node1,
+                         GskRenderNode *node2,
+                         GskDiffData   *data)
 {
   GskTransformNode *self1 = (GskTransformNode *) node1;
   GskTransformNode *self2 = (GskTransformNode *) node2;
 
   if (!gsk_transform_equal (self1->transform, self2->transform))
     {
-      gsk_render_node_diff_impossible (node1, node2, region);
+      gsk_render_node_diff_impossible (node1, node2, data);
       return;
     }
 
@@ -2933,7 +4774,7 @@ gsk_transform_node_diff (GskRenderNode  *node1,
   switch (gsk_transform_get_category (self1->transform))
     {
     case GSK_TRANSFORM_CATEGORY_IDENTITY:
-      gsk_render_node_diff (self1->child, self2->child, region);
+      gsk_render_node_diff (self1->child, self2->child, data);
       break;
 
     case GSK_TRANSFORM_CATEGORY_2D_TRANSLATE:
@@ -2942,7 +4783,7 @@ gsk_transform_node_diff (GskRenderNode  *node1,
         float dx, dy;
         gsk_transform_to_translate (self1->transform, &dx, &dy);
         sub = cairo_region_create ();
-        gsk_render_node_diff (self1->child, self2->child, sub);
+        gsk_render_node_diff (self1->child, self2->child, &(GskDiffData) { sub, data->surface });
         cairo_region_translate (sub, floorf (dx), floorf (dy));
         if (floorf (dx) != dx)
           {
@@ -2958,7 +4799,19 @@ gsk_transform_node_diff (GskRenderNode  *node1,
             cairo_region_union (sub, tmp);
             cairo_region_destroy (tmp);
           }
-        cairo_region_union (region, sub);
+        cairo_region_union (data->region, sub);
+        cairo_region_destroy (sub);
+      }
+      break;
+
+    case GSK_TRANSFORM_CATEGORY_2D_AFFINE:
+      {
+        cairo_region_t *sub;
+        float scale_x, scale_y, dx, dy;
+        gsk_transform_to_affine (self1->transform, &scale_x, &scale_y, &dx, &dy);
+        sub = cairo_region_create ();
+        gsk_render_node_diff (self1->child, self2->child, &(GskDiffData) { sub, data->surface });
+        region_union_region_affine (data->region, sub, scale_x, scale_y, dx, dy);
         cairo_region_destroy (sub);
       }
       break;
@@ -2967,11 +4820,44 @@ gsk_transform_node_diff (GskRenderNode  *node1,
     case GSK_TRANSFORM_CATEGORY_ANY:
     case GSK_TRANSFORM_CATEGORY_3D:
     case GSK_TRANSFORM_CATEGORY_2D:
-    case GSK_TRANSFORM_CATEGORY_2D_AFFINE:
     default:
-      gsk_render_node_diff_impossible (node1, node2, region);
+      gsk_render_node_diff_impossible (node1, node2, data);
       break;
     }
+}
+
+static gboolean
+gsk_transform_node_get_opaque_rect (GskRenderNode   *node,
+                                    graphene_rect_t *opaque)
+{
+  GskTransformNode *self = (GskTransformNode *) node;
+  graphene_rect_t child_opaque;
+
+  if (gsk_transform_get_fine_category (self->transform) < GSK_FINE_TRANSFORM_CATEGORY_2D_DIHEDRAL)
+    return FALSE;
+
+  if (!gsk_render_node_get_opaque_rect (self->child, &child_opaque))
+    return FALSE;
+
+  gsk_transform_transform_bounds (self->transform,
+                                  &child_opaque,
+                                  opaque);
+  return TRUE;
+}
+
+static void
+gsk_transform_node_class_init (gpointer g_class,
+                               gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_TRANSFORM_NODE;
+
+  node_class->finalize = gsk_transform_node_finalize;
+  node_class->draw = gsk_transform_node_draw;
+  node_class->can_diff = gsk_transform_node_can_diff;
+  node_class->diff = gsk_transform_node_diff;
+  node_class->get_opaque_rect = gsk_transform_node_get_opaque_rect;
 }
 
 /**
@@ -2990,18 +4876,22 @@ gsk_transform_node_new (GskRenderNode *child,
 {
   GskTransformNode *self;
   GskRenderNode *node;
+  GskTransformCategory category;
 
   g_return_val_if_fail (GSK_IS_RENDER_NODE (child), NULL);
   g_return_val_if_fail (transform != NULL, NULL);
 
+  category = gsk_transform_get_category (transform);
+
   self = gsk_render_node_alloc (GSK_TRANSFORM_NODE);
   node = (GskRenderNode *) self;
   node->offscreen_for_opacity = child->offscreen_for_opacity;
+  node->fully_opaque = child->fully_opaque && category >= GSK_TRANSFORM_CATEGORY_2D_AFFINE;
 
   self->child = gsk_render_node_ref (child);
   self->transform = gsk_transform_ref (transform);
 
-  if (gsk_transform_get_category (transform) >= GSK_TRANSFORM_CATEGORY_2D_TRANSLATE)
+  if (category >= GSK_TRANSFORM_CATEGORY_2D_TRANSLATE)
     gsk_transform_to_translate (transform, &self->dx, &self->dy);
   else
     self->dx = self->dy = 0;
@@ -3010,7 +4900,8 @@ gsk_transform_node_new (GskRenderNode *child,
                                   &child->bounds,
                                   &node->bounds);
 
-  node->prefers_high_depth = gsk_render_node_prefers_high_depth (child);
+  node->preferred_depth = gsk_render_node_get_preferred_depth (child);
+  node->is_hdr = gsk_render_node_is_hdr (child);
 
   return node;
 }
@@ -3058,7 +4949,8 @@ gsk_transform_node_get_translate (const GskRenderNode *node,
   *dy = self->dy;
 }
 
-/*** GSK_OPACITY_NODE ***/
+/* }}} */
+/* {{{ GSK_OPACITY_NODE */
 
 /**
  * GskOpacityNode:
@@ -3086,38 +4978,51 @@ gsk_opacity_node_finalize (GskRenderNode *node)
 
 static void
 gsk_opacity_node_draw (GskRenderNode *node,
-                       cairo_t       *cr)
+                       cairo_t       *cr,
+                       GdkColorState *ccs)
 {
   GskOpacityNode *self = (GskOpacityNode *) node;
 
-  cairo_save (cr);
-
   /* clip so the push_group() creates a smaller surface */
-  gsk_cairo_rectangle (cr, &node->bounds);
+  gsk_cairo_rectangle_pixel_aligned (cr, &node->bounds);
   cairo_clip (cr);
+
+  if (has_empty_clip (cr))
+    return;
 
   cairo_push_group (cr);
 
-  gsk_render_node_draw (self->child, cr);
+  gsk_render_node_draw_ccs (self->child, cr, ccs);
 
   cairo_pop_group_to_source (cr);
   cairo_paint_with_alpha (cr, self->opacity);
-
-  cairo_restore (cr);
 }
 
 static void
-gsk_opacity_node_diff (GskRenderNode  *node1,
-                       GskRenderNode  *node2,
-                       cairo_region_t *region)
+gsk_opacity_node_diff (GskRenderNode *node1,
+                       GskRenderNode *node2,
+                       GskDiffData   *data)
 {
   GskOpacityNode *self1 = (GskOpacityNode *) node1;
   GskOpacityNode *self2 = (GskOpacityNode *) node2;
 
   if (self1->opacity == self2->opacity)
-    gsk_render_node_diff (self1->child, self2->child, region);
+    gsk_render_node_diff (self1->child, self2->child, data);
   else
-    gsk_render_node_diff_impossible (node1, node2, region);
+    gsk_render_node_diff_impossible (node1, node2, data);
+}
+
+static void
+gsk_opacity_node_class_init (gpointer g_class,
+                             gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_OPACITY_NODE;
+
+  node_class->finalize = gsk_opacity_node_finalize;
+  node_class->draw = gsk_opacity_node_draw;
+  node_class->diff = gsk_opacity_node_diff;
 }
 
 /**
@@ -3146,9 +5051,10 @@ gsk_opacity_node_new (GskRenderNode *child,
   self->child = gsk_render_node_ref (child);
   self->opacity = CLAMP (opacity, 0.0, 1.0);
 
-  graphene_rect_init_from_rect (&node->bounds, &child->bounds);
+  gsk_rect_init_from_rect (&node->bounds, &child->bounds);
 
-  node->prefers_high_depth = gsk_render_node_prefers_high_depth (child);
+  node->preferred_depth = gsk_render_node_get_preferred_depth (child);
+  node->is_hdr = gsk_render_node_is_hdr (child);
 
   return node;
 }
@@ -3185,7 +5091,8 @@ gsk_opacity_node_get_opacity (const GskRenderNode *node)
   return self->opacity;
 }
 
-/*** GSK_COLOR_MATRIX_NODE ***/
+/* }}} */
+/* {{{ GSK_COLOR_MATRIX_NODE */
 
 /**
  * GskColorMatrixNode:
@@ -3213,29 +5120,17 @@ gsk_color_matrix_node_finalize (GskRenderNode *node)
 }
 
 static void
-gsk_color_matrix_node_draw (GskRenderNode *node,
-                            cairo_t       *cr)
+apply_color_matrix_to_pattern (cairo_pattern_t         *pattern,
+                               const graphene_matrix_t *color_matrix,
+                               const graphene_vec4_t   *color_offset)
 {
-  GskColorMatrixNode *self = (GskColorMatrixNode *) node;
-  cairo_pattern_t *pattern;
   cairo_surface_t *surface, *image_surface;
-  graphene_vec4_t pixel;
-  guint32* pixel_data;
   guchar *data;
   gsize x, y, width, height, stride;
   float alpha;
+  graphene_vec4_t pixel;
+  guint32* pixel_data;
 
-  cairo_save (cr);
-
-  /* clip so the push_group() creates a smaller surface */
-  gsk_cairo_rectangle (cr, &node->bounds);
-  cairo_clip (cr);
-
-  cairo_push_group (cr);
-
-  gsk_render_node_draw (self->child, cr);
-
-  pattern = cairo_pop_group (cr);
   cairo_pattern_get_surface (pattern, &surface);
   image_surface = cairo_surface_map_to_image (surface, NULL);
 
@@ -3262,12 +5157,13 @@ gsk_color_matrix_node_draw (GskRenderNode *node,
                                   ((pixel_data[x] >>  8) & 0xFF) / (255.0 * alpha),
                                   ( pixel_data[x]        & 0xFF) / (255.0 * alpha),
                                   alpha);
-              graphene_matrix_transform_vec4 (&self->color_matrix, &pixel, &pixel);
+              graphene_matrix_transform_vec4 (color_matrix, &pixel, &pixel);
             }
 
-          graphene_vec4_add (&pixel, &self->color_offset, &pixel);
+          graphene_vec4_add (&pixel, color_offset, &pixel);
 
           alpha = graphene_vec4_get_w (&pixel);
+
           if (alpha > 0.0)
             {
               alpha = MIN (alpha, 1.0);
@@ -3286,18 +5182,42 @@ gsk_color_matrix_node_draw (GskRenderNode *node,
 
   cairo_surface_mark_dirty (image_surface);
   cairo_surface_unmap_image (surface, image_surface);
+  /* https://gitlab.freedesktop.org/cairo/cairo/-/merge_requests/487 */
+  cairo_surface_mark_dirty (surface);
+}
+
+static void
+gsk_color_matrix_node_draw (GskRenderNode *node,
+                            cairo_t       *cr,
+                            GdkColorState *ccs)
+{
+  GskColorMatrixNode *self = (GskColorMatrixNode *) node;
+  cairo_pattern_t *pattern;
+
+  /* clip so the push_group() creates a smaller surface */
+  gdk_cairo_rect (cr, &node->bounds);
+  cairo_clip (cr);
+
+  if (has_empty_clip (cr))
+    return;
+
+  cairo_push_group (cr);
+
+  gsk_render_node_draw_ccs (self->child, cr, ccs);
+
+  pattern = cairo_pop_group (cr);
+  apply_color_matrix_to_pattern (pattern, &self->color_matrix, &self->color_offset);
 
   cairo_set_source (cr, pattern);
   cairo_paint (cr);
 
-  cairo_restore (cr);
   cairo_pattern_destroy (pattern);
 }
 
 static void
-gsk_color_matrix_node_diff (GskRenderNode  *node1,
-                            GskRenderNode  *node2,
-                            cairo_region_t *region)
+gsk_color_matrix_node_diff (GskRenderNode *node1,
+                            GskRenderNode *node2,
+                            GskDiffData   *data)
 {
   GskColorMatrixNode *self1 = (GskColorMatrixNode *) node1;
   GskColorMatrixNode *self2 = (GskColorMatrixNode *) node2;
@@ -3308,12 +5228,25 @@ gsk_color_matrix_node_diff (GskRenderNode  *node1,
   if (!graphene_matrix_equal_fast (&self1->color_matrix, &self2->color_matrix))
     goto nope;
 
-  gsk_render_node_diff (self1->child, self2->child, region);
+  gsk_render_node_diff (self1->child, self2->child, data);
   return;
 
 nope:
-  gsk_render_node_diff_impossible (node1, node2, region);
+  gsk_render_node_diff_impossible (node1, node2, data);
   return;
+}
+
+static void
+gsk_color_matrix_node_class_init (gpointer g_class,
+                                  gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_COLOR_MATRIX_NODE;
+
+  node_class->finalize = gsk_color_matrix_node_finalize;
+  node_class->draw = gsk_color_matrix_node_draw;
+  node_class->diff = gsk_color_matrix_node_diff;
 }
 
 /**
@@ -3325,11 +5258,12 @@ nope:
  * Creates a `GskRenderNode` that will drawn the @child with
  * @color_matrix.
  *
- * In particular, the node will transform the operation
+ * In particular, the node will transform colors by applying
  *
- *     pixel = color_matrix * pixel + color_offset
+ *     pixel = transpose(color_matrix) * pixel + color_offset
  *
- * for every pixel.
+ * for every pixel. The transformation operates on unpremultiplied
+ * colors, with color components ordered R, G, B, A.
  *
  * Returns: (transfer full) (type GskColorMatrixNode): A new `GskRenderNode`
  */
@@ -3351,9 +5285,10 @@ gsk_color_matrix_node_new (GskRenderNode           *child,
   graphene_matrix_init_from_matrix (&self->color_matrix, color_matrix);
   graphene_vec4_init_from_vec4 (&self->color_offset, color_offset);
 
-  graphene_rect_init_from_rect (&node->bounds, &child->bounds);
+  gsk_rect_init_from_rect (&node->bounds, &child->bounds);
 
-  node->prefers_high_depth = gsk_render_node_prefers_high_depth (child);
+  node->preferred_depth = gsk_render_node_get_preferred_depth (child);
+  node->is_hdr = gsk_render_node_is_hdr (child);
 
   return node;
 }
@@ -3406,7 +5341,8 @@ gsk_color_matrix_node_get_color_offset (const GskRenderNode *node)
   return &self->color_offset;
 }
 
-/*** GSK_REPEAT_NODE ***/
+/* }}} */
+/* {{{ GSK_REPEAT_NODE */
 
 /**
  * GskRepeatNode:
@@ -3433,40 +5369,188 @@ gsk_repeat_node_finalize (GskRenderNode *node)
 }
 
 static void
-gsk_repeat_node_draw (GskRenderNode *node,
-                      cairo_t       *cr)
+gsk_repeat_node_draw_tiled (cairo_t                *cr,
+                            GdkColorState          *ccs,
+                            const graphene_rect_t  *rect,
+                            float                   x,
+                            float                   y,
+                            GskRenderNode          *child,
+                            const graphene_rect_t  *child_bounds)
 {
-  GskRepeatNode *self = (GskRepeatNode *) node;
   cairo_pattern_t *pattern;
-  cairo_surface_t *surface;
-  cairo_t *surface_cr;
+  cairo_matrix_t matrix;
 
-  surface = cairo_surface_create_similar (cairo_get_target (cr),
-                                          CAIRO_CONTENT_COLOR_ALPHA,
-                                          ceilf (self->child_bounds.size.width),
-                                          ceilf (self->child_bounds.size.height));
-  surface_cr = cairo_create (surface);
-  cairo_translate (surface_cr,
-                   - self->child_bounds.origin.x,
-                   - self->child_bounds.origin.y);
-  gsk_render_node_draw (self->child, surface_cr);
-  cairo_destroy (surface_cr);
+  cairo_save (cr);
+  /* reset the clip so we get an unclipped pattern for repeating */
+  cairo_reset_clip (cr);
+  cairo_translate (cr,
+                   x * child_bounds->size.width,
+                   y * child_bounds->size.height);
+  gdk_cairo_rect (cr, child_bounds);
+  cairo_clip (cr);
 
-  pattern = cairo_pattern_create_for_surface (surface);
+  cairo_push_group (cr);
+  gsk_render_node_draw_ccs (child, cr, ccs);
+  pattern = cairo_pop_group (cr);
+  cairo_restore (cr);
+
   cairo_pattern_set_extend (pattern, CAIRO_EXTEND_REPEAT);
-  cairo_pattern_set_matrix (pattern,
-                            &(cairo_matrix_t) {
-                                .xx = 1.0,
-                                .yy = 1.0,
-                                .x0 = - self->child_bounds.origin.x,
-                                .y0 = - self->child_bounds.origin.y
-                            });
+  cairo_pattern_get_matrix (pattern, &matrix);
+  cairo_matrix_translate (&matrix,
+                          - x * child_bounds->size.width,
+                          - y * child_bounds->size.height);
+  cairo_pattern_set_matrix (pattern, &matrix);
   cairo_set_source (cr, pattern);
   cairo_pattern_destroy (pattern);
-  cairo_surface_destroy (surface);
 
-  gsk_cairo_rectangle (cr, &node->bounds);
+  gdk_cairo_rect (cr, rect);
   cairo_fill (cr);
+}
+
+static void
+gsk_repeat_node_draw (GskRenderNode *node,
+                      cairo_t       *cr,
+                      GdkColorState *ccs)
+{
+  GskRepeatNode *self = (GskRepeatNode *) node;
+  graphene_rect_t clip_bounds;
+  float tile_left, tile_right, tile_top, tile_bottom;
+
+  gsk_cairo_rectangle_pixel_aligned (cr, &node->bounds);
+  cairo_clip (cr);
+  _graphene_rect_init_from_clip_extents (&clip_bounds, cr);
+
+  tile_left = (clip_bounds.origin.x - self->child_bounds.origin.x) / self->child_bounds.size.width;
+  tile_right = (clip_bounds.origin.x + clip_bounds.size.width - self->child_bounds.origin.x) / self->child_bounds.size.width;
+  tile_top = (clip_bounds.origin.y - self->child_bounds.origin.y) / self->child_bounds.size.height;
+  tile_bottom = (clip_bounds.origin.y + clip_bounds.size.height - self->child_bounds.origin.y) / self->child_bounds.size.height;
+
+  /* the 1st check tests that a tile fully fits into the bounds,
+   * the 2nd check is to catch the case where it fits exactly */
+  if (ceilf (tile_left) < floorf (tile_right) &&
+      clip_bounds.size.width > self->child_bounds.size.width)
+    {
+      if (ceilf (tile_top) < floorf (tile_bottom) &&
+          clip_bounds.size.height > self->child_bounds.size.height)
+        {
+          /* tile in both directions */
+          gsk_repeat_node_draw_tiled (cr,
+                                      ccs,
+                                      &clip_bounds,
+                                      ceilf (tile_left),
+                                      ceilf (tile_top),
+                                      self->child,
+                                      &self->child_bounds);
+        }
+      else
+        {
+          /* tile horizontally, repeat vertically */
+          float y;
+          for (y = floorf (tile_top); y < ceilf (tile_bottom); y++)
+            {
+              float start_y = MAX (clip_bounds.origin.y,
+                                   self->child_bounds.origin.y + y * self->child_bounds.size.height);
+              float end_y = MAX (clip_bounds.origin.y + clip_bounds.size.height,
+                                 self->child_bounds.origin.y + (y + 1) * self->child_bounds.size.height);
+              gsk_repeat_node_draw_tiled (cr,
+                                          ccs,
+                                          &GRAPHENE_RECT_INIT (
+                                              clip_bounds.origin.x,
+                                              start_y,
+                                              clip_bounds.size.width,
+                                              end_y - start_y
+                                          ),
+                                          ceilf (tile_left),
+                                          y,
+                                          self->child,
+                                          &self->child_bounds);
+            }
+        }
+    }
+  else if (ceilf (tile_top) < floorf (tile_bottom) &&
+           clip_bounds.size.height > self->child_bounds.size.height)
+    {
+      /* repeat horizontally, tile vertically */
+      float x;
+      for (x = floorf (tile_left); x < ceilf (tile_right); x++)
+        {
+          float start_x = MAX (clip_bounds.origin.x,
+                               self->child_bounds.origin.x + x * self->child_bounds.size.width);
+          float end_x = MAX (clip_bounds.origin.x + clip_bounds.size.width,
+                             self->child_bounds.origin.x + (x + 1) * self->child_bounds.size.width);
+          gsk_repeat_node_draw_tiled (cr,
+                                      ccs,
+                                      &GRAPHENE_RECT_INIT (
+                                          start_x,
+                                          clip_bounds.origin.y,
+                                          end_x - start_x,
+                                          clip_bounds.size.height
+                                      ),
+                                      x,
+                                      ceilf (tile_top),
+                                      self->child,
+                                      &self->child_bounds);
+        }
+    }
+  else
+    {
+      /* repeat in both directions */
+      float x, y;
+
+      for (x = floorf (tile_left); x < ceilf (tile_right); x++)
+        {
+          for (y = floorf (tile_top); y < ceilf (tile_bottom); y++)
+            {
+              cairo_save (cr);
+              cairo_translate (cr,
+                               x * self->child_bounds.size.width,
+                               y * self->child_bounds.size.height);
+              gdk_cairo_rect (cr, &self->child_bounds);
+              cairo_clip (cr);
+              gsk_render_node_draw_ccs (self->child, cr, ccs);
+              cairo_restore (cr);
+            }
+        }
+    }
+}
+
+static void
+gsk_repeat_node_diff (GskRenderNode *node1,
+                      GskRenderNode *node2,
+                      GskDiffData   *data)
+{
+  GskRepeatNode *self1 = (GskRepeatNode *) node1;
+  GskRepeatNode *self2 = (GskRepeatNode *) node2;
+
+  if (gsk_rect_equal (&node1->bounds, &node2->bounds) &&
+      gsk_rect_equal (&self1->child_bounds, &self2->child_bounds))
+    {
+      cairo_region_t *sub;
+
+      sub = cairo_region_create();
+      gsk_render_node_diff (self1->child, self2->child, &(GskDiffData) { sub, data->surface });
+      if (cairo_region_is_empty (sub))
+        {
+          cairo_region_destroy (sub);
+          return;
+        }
+      cairo_region_destroy (sub);
+    }
+
+  gsk_render_node_diff_impossible (node1, node2, data);
+}
+
+static void
+gsk_repeat_node_class_init (gpointer g_class,
+                            gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_REPEAT_NODE;
+
+  node_class->finalize = gsk_repeat_node_finalize;
+  node_class->draw = gsk_repeat_node_draw;
+  node_class->diff = gsk_repeat_node_diff;
 }
 
 /**
@@ -3496,16 +5580,26 @@ gsk_repeat_node_new (const graphene_rect_t *bounds,
   node = (GskRenderNode *) self;
   node->offscreen_for_opacity = TRUE;
 
-  graphene_rect_init_from_rect (&node->bounds, bounds);
+  gsk_rect_init_from_rect (&node->bounds, bounds);
+  gsk_rect_normalize (&node->bounds);
 
   self->child = gsk_render_node_ref (child);
 
   if (child_bounds)
-    graphene_rect_init_from_rect (&self->child_bounds, child_bounds);
+    {
+      gsk_rect_init_from_rect (&self->child_bounds, child_bounds);
+      gsk_rect_normalize (&self->child_bounds);
+    }
   else
-    graphene_rect_init_from_rect (&self->child_bounds, &child->bounds);
+    {
+      gsk_rect_init_from_rect (&self->child_bounds, &child->bounds);
+    }
 
-  node->prefers_high_depth = gsk_render_node_prefers_high_depth (child);
+  node->preferred_depth = gsk_render_node_get_preferred_depth (child);
+  node->is_hdr = gsk_render_node_is_hdr (child);
+  node->fully_opaque = child->fully_opaque &&
+                       gsk_rect_contains_rect (&child->bounds, &self->child_bounds) &&
+                       !gsk_rect_is_empty (&self->child_bounds);
 
   return node;
 }
@@ -3542,7 +5636,8 @@ gsk_repeat_node_get_child_bounds (const GskRenderNode *node)
   return &self->child_bounds;
 }
 
-/*** GSK_CLIP_NODE ***/
+/* }}} */
+/* {{{ GSK_CLIP_NODE */
 
 /**
  * GskClipNode:
@@ -3570,44 +5665,72 @@ gsk_clip_node_finalize (GskRenderNode *node)
 
 static void
 gsk_clip_node_draw (GskRenderNode *node,
-                    cairo_t       *cr)
+                    cairo_t       *cr,
+                    GdkColorState *ccs)
 {
   GskClipNode *self = (GskClipNode *) node;
 
   cairo_save (cr);
 
-  gsk_cairo_rectangle (cr, &self->clip);
+  gdk_cairo_rect (cr, &self->clip);
   cairo_clip (cr);
 
-  gsk_render_node_draw (self->child, cr);
+  gsk_render_node_draw_ccs (self->child, cr, ccs);
 
   cairo_restore (cr);
 }
 
 static void
-gsk_clip_node_diff (GskRenderNode  *node1,
-                    GskRenderNode  *node2,
-                    cairo_region_t *region)
+gsk_clip_node_diff (GskRenderNode *node1,
+                    GskRenderNode *node2,
+                    GskDiffData   *data)
 {
   GskClipNode *self1 = (GskClipNode *) node1;
   GskClipNode *self2 = (GskClipNode *) node2;
 
-  if (graphene_rect_equal (&self1->clip, &self2->clip))
+  if (gsk_rect_equal (&self1->clip, &self2->clip))
     {
       cairo_region_t *sub;
       cairo_rectangle_int_t clip_rect;
 
       sub = cairo_region_create();
-      gsk_render_node_diff (self1->child, self2->child, sub);
-      rectangle_init_from_graphene (&clip_rect, &self1->clip);
+      gsk_render_node_diff (self1->child, self2->child, &(GskDiffData) { sub, data->surface });
+      gsk_rect_to_cairo_grow (&self1->clip, &clip_rect);
       cairo_region_intersect_rectangle (sub, &clip_rect);
-      cairo_region_union (region, sub);
+      cairo_region_union (data->region, sub);
       cairo_region_destroy (sub);
     }
   else
     {
-      gsk_render_node_diff_impossible (node1, node2, region);
+      gsk_render_node_diff_impossible (node1, node2, data);
     }
+}
+ 
+static gboolean
+gsk_clip_node_get_opaque_rect (GskRenderNode   *node,
+                               graphene_rect_t *opaque)
+{
+  GskClipNode *self = (GskClipNode *) node;
+  graphene_rect_t child_opaque;
+
+  if (!gsk_render_node_get_opaque_rect (self->child, &child_opaque))
+    return FALSE;
+
+  return graphene_rect_intersection (&self->clip, &child_opaque, opaque);
+}
+
+static void
+gsk_clip_node_class_init (gpointer g_class,
+                          gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_CLIP_NODE;
+
+  node_class->finalize = gsk_clip_node_finalize;
+  node_class->draw = gsk_clip_node_draw;
+  node_class->diff = gsk_clip_node_diff;
+  node_class->get_opaque_rect = gsk_clip_node_get_opaque_rect;
 }
 
 /**
@@ -3633,13 +5756,17 @@ gsk_clip_node_new (GskRenderNode         *child,
   self = gsk_render_node_alloc (GSK_CLIP_NODE);
   node = (GskRenderNode *) self;
   node->offscreen_for_opacity = child->offscreen_for_opacity;
+  /* because of the intersection when computing bounds */
+  node->fully_opaque = child->fully_opaque;
 
   self->child = gsk_render_node_ref (child);
-  graphene_rect_normalize_r (clip, &self->clip);
+  gsk_rect_init_from_rect (&self->clip, clip);
+  gsk_rect_normalize (&self->clip);
 
-  graphene_rect_intersection (&self->clip, &child->bounds, &node->bounds);
+  gsk_rect_intersection (&self->clip, &child->bounds, &node->bounds);
 
-  node->prefers_high_depth = gsk_render_node_prefers_high_depth (child);
+  node->preferred_depth = gsk_render_node_get_preferred_depth (child);
+  node->is_hdr = gsk_render_node_is_hdr (child);
 
   return node;
 }
@@ -3676,7 +5803,8 @@ gsk_clip_node_get_clip (const GskRenderNode *node)
   return &self->clip;
 }
 
-/*** GSK_ROUNDED_CLIP_NODE ***/
+/* }}} */
+/* {{{ GSK_ROUNDED_CLIP_NODE */
 
 /**
  * GskRoundedClipNode:
@@ -3704,7 +5832,8 @@ gsk_rounded_clip_node_finalize (GskRenderNode *node)
 
 static void
 gsk_rounded_clip_node_draw (GskRenderNode *node,
-                            cairo_t       *cr)
+                            cairo_t       *cr,
+                            GdkColorState *ccs)
 {
   GskRoundedClipNode *self = (GskRoundedClipNode *) node;
 
@@ -3713,15 +5842,15 @@ gsk_rounded_clip_node_draw (GskRenderNode *node,
   gsk_rounded_rect_path (&self->clip, cr);
   cairo_clip (cr);
 
-  gsk_render_node_draw (self->child, cr);
+  gsk_render_node_draw_ccs (self->child, cr, ccs);
 
   cairo_restore (cr);
 }
 
 static void
-gsk_rounded_clip_node_diff (GskRenderNode  *node1,
-                            GskRenderNode  *node2,
-                            cairo_region_t *region)
+gsk_rounded_clip_node_diff (GskRenderNode *node1,
+                            GskRenderNode *node2,
+                            GskDiffData   *data)
 {
   GskRoundedClipNode *self1 = (GskRoundedClipNode *) node1;
   GskRoundedClipNode *self2 = (GskRoundedClipNode *) node2;
@@ -3732,16 +5861,63 @@ gsk_rounded_clip_node_diff (GskRenderNode  *node1,
       cairo_rectangle_int_t clip_rect;
 
       sub = cairo_region_create();
-      gsk_render_node_diff (self1->child, self2->child, sub);
-      rectangle_init_from_graphene (&clip_rect, &self1->clip.bounds);
+      gsk_render_node_diff (self1->child, self2->child, &(GskDiffData) { sub, data->surface });
+      gsk_rect_to_cairo_grow (&self1->clip.bounds, &clip_rect);
       cairo_region_intersect_rectangle (sub, &clip_rect);
-      cairo_region_union (region, sub);
+      cairo_region_union (data->region, sub);
       cairo_region_destroy (sub);
     }
   else
     {
-      gsk_render_node_diff_impossible (node1, node2, region);
+      gsk_render_node_diff_impossible (node1, node2, data);
     }
+}
+
+static gboolean
+gsk_rounded_clip_node_get_opaque_rect (GskRenderNode   *node,
+                                       graphene_rect_t *opaque)
+{
+  GskRoundedClipNode *self = (GskRoundedClipNode *) node;
+  graphene_rect_t child_opaque, wide_opaque, high_opaque;
+  double start, end;
+
+  if (!gsk_render_node_get_opaque_rect (self->child, &child_opaque))
+    return FALSE;
+
+  wide_opaque = self->clip.bounds;
+  start = MAX(self->clip.corner[GSK_CORNER_TOP_LEFT].height, self->clip.corner[GSK_CORNER_TOP_RIGHT].height);
+  end = MAX(self->clip.corner[GSK_CORNER_BOTTOM_LEFT].height, self->clip.corner[GSK_CORNER_BOTTOM_RIGHT].height);
+  wide_opaque.size.height -= MIN (wide_opaque.size.height, start + end);
+  wide_opaque.origin.y += start;
+  graphene_rect_intersection (&wide_opaque, &child_opaque, &wide_opaque);
+
+  high_opaque = self->clip.bounds;
+  start = MAX(self->clip.corner[GSK_CORNER_TOP_LEFT].width, self->clip.corner[GSK_CORNER_BOTTOM_LEFT].width);
+  end = MAX(self->clip.corner[GSK_CORNER_TOP_RIGHT].width, self->clip.corner[GSK_CORNER_BOTTOM_RIGHT].width);
+  high_opaque.size.width -= MIN (high_opaque.size.width, start + end);
+  high_opaque.origin.x += start;
+  graphene_rect_intersection (&high_opaque, &child_opaque, &high_opaque);
+
+  if (wide_opaque.size.width * wide_opaque.size.height > high_opaque.size.width * high_opaque.size.height)
+    *opaque = wide_opaque;
+  else
+    *opaque = high_opaque;
+
+  return TRUE;
+}
+
+static void
+gsk_rounded_clip_node_class_init (gpointer g_class,
+                                  gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_ROUNDED_CLIP_NODE;
+
+  node_class->finalize = gsk_rounded_clip_node_finalize;
+  node_class->draw = gsk_rounded_clip_node_draw;
+  node_class->diff = gsk_rounded_clip_node_diff;
+  node_class->get_opaque_rect = gsk_rounded_clip_node_get_opaque_rect;
 }
 
 /**
@@ -3771,9 +5947,10 @@ gsk_rounded_clip_node_new (GskRenderNode         *child,
   self->child = gsk_render_node_ref (child);
   gsk_rounded_rect_init_copy (&self->clip, clip);
 
-  graphene_rect_intersection (&self->clip.bounds, &child->bounds, &node->bounds);
+  gsk_rect_intersection (&self->clip.bounds, &child->bounds, &node->bounds);
 
-  node->prefers_high_depth = gsk_render_node_prefers_high_depth (child);
+  node->preferred_depth = gsk_render_node_get_preferred_depth (child);
+  node->is_hdr = gsk_render_node_is_hdr (child);
 
   return node;
 }
@@ -3810,7 +5987,428 @@ gsk_rounded_clip_node_get_clip (const GskRenderNode *node)
   return &self->clip;
 }
 
-/*** GSK_SHADOW_NODE ***/
+/* }}} */
+/* {{{ GSK_FILL_NODE */
+
+/**
+ * GskFillNode:
+ *
+ * A render node filling the area given by [struct@Gsk.Path]
+ * and [enum@Gsk.FillRule] with the child node.
+ *
+ * Since: 4.14
+ */
+
+struct _GskFillNode
+{
+  GskRenderNode render_node;
+
+  GskRenderNode *child;
+  GskPath *path;
+  GskFillRule fill_rule;
+};
+
+static void
+gsk_fill_node_finalize (GskRenderNode *node)
+{
+  GskFillNode *self = (GskFillNode *) node;
+  GskRenderNodeClass *parent_class = g_type_class_peek (g_type_parent (GSK_TYPE_FILL_NODE));
+
+  gsk_render_node_unref (self->child);
+  gsk_path_unref (self->path);
+
+  parent_class->finalize (node);
+}
+
+static void
+gsk_fill_node_draw (GskRenderNode *node,
+                    cairo_t       *cr,
+                    GdkColorState *ccs)
+{
+  GskFillNode *self = (GskFillNode *) node;
+
+  switch (self->fill_rule)
+  {
+    case GSK_FILL_RULE_WINDING:
+      cairo_set_fill_rule (cr, CAIRO_FILL_RULE_WINDING);
+      break;
+    case GSK_FILL_RULE_EVEN_ODD:
+      cairo_set_fill_rule (cr, CAIRO_FILL_RULE_EVEN_ODD);
+      break;
+    default:
+      g_assert_not_reached ();
+      break;
+  }
+  gsk_path_to_cairo (self->path, cr);
+  if (gsk_render_node_get_node_type (self->child) == GSK_COLOR_NODE &&
+      gsk_rect_contains_rect (&self->child->bounds, &node->bounds))
+    {
+      gdk_cairo_set_source_rgba_ccs (cr, ccs, gsk_color_node_get_color (self->child));
+      cairo_fill (cr);
+    }
+  else
+    {
+      cairo_clip (cr);
+      gsk_render_node_draw_ccs (self->child, cr, ccs);
+    }
+}
+
+static void
+gsk_fill_node_diff (GskRenderNode *node1,
+                    GskRenderNode *node2,
+                    GskDiffData   *data)
+{
+  GskFillNode *self1 = (GskFillNode *) node1;
+  GskFillNode *self2 = (GskFillNode *) node2;
+
+  if (self1->path == self2->path)
+    {
+      cairo_region_t *sub;
+      cairo_rectangle_int_t clip_rect;
+
+      sub = cairo_region_create();
+      gsk_render_node_diff (self1->child, self2->child, &(GskDiffData) { sub, data->surface });
+      gsk_rect_to_cairo_grow (&node1->bounds, &clip_rect);
+      cairo_region_intersect_rectangle (sub, &clip_rect);
+      cairo_region_union (data->region, sub);
+      cairo_region_destroy (sub);
+    }
+  else
+    {
+      gsk_render_node_diff_impossible (node1, node2, data);
+    }
+}
+
+static void
+gsk_fill_node_class_init (gpointer g_class,
+                          gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_FILL_NODE;
+
+  node_class->finalize = gsk_fill_node_finalize;
+  node_class->draw = gsk_fill_node_draw;
+  node_class->diff = gsk_fill_node_diff;
+}
+
+/**
+ * gsk_fill_node_new:
+ * @child: The node to fill the area with
+ * @path: The path describing the area to fill
+ * @fill_rule: The fill rule to use
+ *
+ * Creates a `GskRenderNode` that will fill the @child in the area
+ * given by @path and @fill_rule.
+ *
+ * Returns: (transfer none) (type GskFillNode): A new `GskRenderNode`
+ *
+ * Since: 4.14
+ */
+GskRenderNode *
+gsk_fill_node_new (GskRenderNode *child,
+                   GskPath       *path,
+                   GskFillRule    fill_rule)
+{
+  GskFillNode *self;
+  GskRenderNode *node;
+  graphene_rect_t path_bounds;
+
+  g_return_val_if_fail (GSK_IS_RENDER_NODE (child), NULL);
+  g_return_val_if_fail (path != NULL, NULL);
+
+  self = gsk_render_node_alloc (GSK_FILL_NODE);
+  node = (GskRenderNode *) self;
+  node->offscreen_for_opacity = child->offscreen_for_opacity;
+  node->preferred_depth = gsk_render_node_get_preferred_depth (child);
+  node->is_hdr = gsk_render_node_is_hdr (child);
+
+  self->child = gsk_render_node_ref (child);
+  self->path = gsk_path_ref (path);
+  self->fill_rule = fill_rule;
+
+  if (gsk_path_get_bounds (path, &path_bounds))
+    gsk_rect_intersection (&path_bounds, &child->bounds, &node->bounds);
+  else
+    gsk_rect_init (&node->bounds, 0.f, 0.f, 0.f, 0.f);
+
+  return node;
+}
+
+/**
+ * gsk_fill_node_get_child:
+ * @node: (type GskFillNode): a fill `GskRenderNode`
+ *
+ * Gets the child node that is getting drawn by the given @node.
+ *
+ * Returns: (transfer none): The child that is getting drawn
+ *
+ * Since: 4.14
+ */
+GskRenderNode *
+gsk_fill_node_get_child (const GskRenderNode *node)
+{
+  const GskFillNode *self = (const GskFillNode *) node;
+
+  g_return_val_if_fail (GSK_IS_RENDER_NODE_TYPE (node, GSK_FILL_NODE), NULL);
+
+  return self->child;
+}
+
+/**
+ * gsk_fill_node_get_path:
+ * @node: (type GskFillNode): a fill `GskRenderNode`
+ *
+ * Retrieves the path used to describe the area filled with the contents of
+ * the @node.
+ *
+ * Returns: (transfer none): a `GskPath`
+ *
+ * Since: 4.14
+ */
+GskPath *
+gsk_fill_node_get_path (const GskRenderNode *node)
+{
+  const GskFillNode *self = (const GskFillNode *) node;
+
+  g_return_val_if_fail (GSK_IS_RENDER_NODE_TYPE (node, GSK_FILL_NODE), NULL);
+
+  return self->path;
+}
+
+/**
+ * gsk_fill_node_get_fill_rule:
+ * @node: (type GskFillNode): a fill `GskRenderNode`
+ *
+ * Retrieves the fill rule used to determine how the path is filled.
+ *
+ * Returns: a `GskFillRule`
+ *
+ * Since: 4.14
+ */
+GskFillRule
+gsk_fill_node_get_fill_rule (const GskRenderNode *node)
+{
+  const GskFillNode *self = (const GskFillNode *) node;
+
+  g_return_val_if_fail (GSK_IS_RENDER_NODE_TYPE (node, GSK_FILL_NODE), GSK_FILL_RULE_WINDING);
+
+  return self->fill_rule;
+}
+
+/* }}} */
+/* {{{ GSK_STROKE_NODE */
+
+/**
+ * GskStrokeNode:
+ *
+ * A render node that will fill the area determined by stroking the the given
+ * [struct@Gsk.Path] using the [struct@Gsk.Stroke] attributes.
+ *
+ * Since: 4.14
+ */
+
+struct _GskStrokeNode
+{
+  GskRenderNode render_node;
+
+  GskRenderNode *child;
+  GskPath *path;
+  GskStroke stroke;
+};
+
+static void
+gsk_stroke_node_finalize (GskRenderNode *node)
+{
+  GskStrokeNode *self = (GskStrokeNode *) node;
+  GskRenderNodeClass *parent_class = g_type_class_peek (g_type_parent (GSK_TYPE_STROKE_NODE));
+
+  gsk_render_node_unref (self->child);
+  gsk_path_unref (self->path);
+  gsk_stroke_clear (&self->stroke);
+
+  parent_class->finalize (node);
+}
+
+static void
+gsk_stroke_node_draw (GskRenderNode *node,
+                      cairo_t       *cr,
+                      GdkColorState *ccs)
+{
+  GskStrokeNode *self = (GskStrokeNode *) node;
+
+  if (gsk_render_node_get_node_type (self->child) == GSK_COLOR_NODE &&
+      gsk_rect_contains_rect (&self->child->bounds, &node->bounds))
+    {
+      gdk_cairo_set_source_rgba_ccs (cr, ccs, gsk_color_node_get_color (self->child));
+    }
+  else
+    {
+      gsk_cairo_rectangle_pixel_aligned (cr, &self->child->bounds);
+      cairo_clip (cr);
+      if (has_empty_clip (cr))
+        return;
+
+      cairo_push_group (cr);
+      gsk_render_node_draw_ccs (self->child, cr, ccs);
+      cairo_pop_group_to_source (cr);
+    }
+
+  gsk_stroke_to_cairo (&self->stroke, cr);
+
+  gsk_path_to_cairo (self->path, cr);
+  cairo_stroke (cr);
+}
+
+static void
+gsk_stroke_node_diff (GskRenderNode *node1,
+                      GskRenderNode *node2,
+                      GskDiffData   *data)
+{
+  GskStrokeNode *self1 = (GskStrokeNode *) node1;
+  GskStrokeNode *self2 = (GskStrokeNode *) node2;
+
+  if (self1->path == self2->path &&
+      gsk_stroke_equal (&self1->stroke, &self2->stroke))
+    {
+      cairo_region_t *sub;
+      cairo_rectangle_int_t clip_rect;
+
+      sub = cairo_region_create();
+      gsk_render_node_diff (self1->child, self2->child, &(GskDiffData) { sub, data->surface });
+      gsk_rect_to_cairo_grow (&node1->bounds, &clip_rect);
+      cairo_region_intersect_rectangle (sub, &clip_rect);
+      cairo_region_union (data->region, sub);
+      cairo_region_destroy (sub);
+    }
+  else
+    {
+      gsk_render_node_diff_impossible (node1, node2, data);
+    }
+}
+
+static void
+gsk_stroke_node_class_init (gpointer g_class,
+                            gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_STROKE_NODE;
+
+  node_class->finalize = gsk_stroke_node_finalize;
+  node_class->draw = gsk_stroke_node_draw;
+  node_class->diff = gsk_stroke_node_diff;
+}
+
+/**
+ * gsk_stroke_node_new:
+ * @child: The node to stroke the area with
+ * @path: (transfer none): The path describing the area to stroke
+ * @stroke: (transfer none): The stroke attributes to use
+ *
+ * Creates a #GskRenderNode that will fill the outline generated by stroking
+ * the given @path using the attributes defined in @stroke.
+ *
+ * The area is filled with @child.
+ *
+ * Returns: (transfer none) (type GskStrokeNode): A new #GskRenderNode
+ *
+ * Since: 4.14
+ */
+GskRenderNode *
+gsk_stroke_node_new (GskRenderNode   *child,
+                     GskPath         *path,
+                     const GskStroke *stroke)
+{
+  GskStrokeNode *self;
+  GskRenderNode *node;
+  graphene_rect_t stroke_bounds;
+
+  g_return_val_if_fail (GSK_IS_RENDER_NODE (child), NULL);
+  g_return_val_if_fail (path != NULL, NULL);
+  g_return_val_if_fail (stroke != NULL, NULL);
+
+  self = gsk_render_node_alloc (GSK_STROKE_NODE);
+  node = (GskRenderNode *) self;
+  node->offscreen_for_opacity = child->offscreen_for_opacity;
+  node->preferred_depth = gsk_render_node_get_preferred_depth (child);
+  node->is_hdr = gsk_render_node_is_hdr (child);
+
+  self->child = gsk_render_node_ref (child);
+  self->path = gsk_path_ref (path);
+  self->stroke = GSK_STROKE_INIT_COPY (stroke);
+
+  if (gsk_path_get_stroke_bounds (self->path, &self->stroke, &stroke_bounds))
+    gsk_rect_intersection (&stroke_bounds, &child->bounds, &node->bounds);
+  else
+    gsk_rect_init (&node->bounds, 0.f, 0.f, 0.f, 0.f);
+
+  return node;
+}
+
+/**
+ * gsk_stroke_node_get_child:
+ * @node: (type GskStrokeNode): a stroke #GskRenderNode
+ *
+ * Gets the child node that is getting drawn by the given @node.
+ *
+ * Returns: (transfer none): The child that is getting drawn
+ *
+ * Since: 4.14
+ */
+GskRenderNode *
+gsk_stroke_node_get_child (const GskRenderNode *node)
+{
+  const GskStrokeNode *self = (const GskStrokeNode *) node;
+
+  g_return_val_if_fail (GSK_IS_RENDER_NODE_TYPE (node, GSK_STROKE_NODE), NULL);
+
+  return self->child;
+}
+
+/**
+ * gsk_stroke_node_get_path:
+ * @node: (type GskStrokeNode): a stroke #GskRenderNode
+ *
+ * Retrieves the path that will be stroked with the contents of
+ * the @node.
+ *
+ * Returns: (transfer none): a #GskPath
+ *
+ * Since: 4.14
+ */
+GskPath *
+gsk_stroke_node_get_path (const GskRenderNode *node)
+{
+  const GskStrokeNode *self = (const GskStrokeNode *) node;
+
+  g_return_val_if_fail (GSK_IS_RENDER_NODE_TYPE (node, GSK_STROKE_NODE), NULL);
+
+  return self->path;
+}
+
+/**
+ * gsk_stroke_node_get_stroke:
+ * @node: (type GskStrokeNode): a stroke #GskRenderNode
+ *
+ * Retrieves the stroke attributes used in this @node.
+ *
+ * Returns: a #GskStroke
+ *
+ * Since: 4.14
+ */
+const GskStroke *
+gsk_stroke_node_get_stroke (const GskRenderNode *node)
+{
+  const GskStrokeNode *self = (const GskStrokeNode *) node;
+
+  g_return_val_if_fail (GSK_IS_RENDER_NODE_TYPE (node, GSK_STROKE_NODE), NULL);
+
+  return &self->stroke;
+}
+
+/* }}} */
+/* {{{ GSK_SHADOW_NODE */
 
 /**
  * GskShadowNode:
@@ -3824,7 +6422,9 @@ struct _GskShadowNode
   GskRenderNode *child;
 
   gsize n_shadows;
-  GskShadow *shadows;
+  GskShadow2 *shadows;
+
+  GskShadow *rgba_shadows;
 };
 
 static void
@@ -3834,57 +6434,64 @@ gsk_shadow_node_finalize (GskRenderNode *node)
   GskRenderNodeClass *parent_class = g_type_class_peek (g_type_parent (GSK_TYPE_SHADOW_NODE));
 
   gsk_render_node_unref (self->child);
+
+  for (gsize i = 0; i < self->n_shadows; i++)
+    gdk_color_finish (&self->shadows[i].color);
   g_free (self->shadows);
+
+  g_free (self->rgba_shadows);
 
   parent_class->finalize (node);
 }
 
 static void
 gsk_shadow_node_draw (GskRenderNode *node,
-                      cairo_t       *cr)
+                      cairo_t       *cr,
+                      GdkColorState *ccs)
 {
   GskShadowNode *self = (GskShadowNode *) node;
-  cairo_pattern_t *pattern;
   gsize i;
 
-  cairo_save (cr);
-  /* clip so the push_group() creates a small surface */
-  gsk_cairo_rectangle (cr, &self->child->bounds);
+  /* clip so the blur area stays small */
+  gsk_cairo_rectangle_pixel_aligned (cr, &node->bounds);
   cairo_clip (cr);
-  cairo_push_group (cr);
-  gsk_render_node_draw (self->child, cr);
-  pattern = cairo_pop_group (cr);
-  cairo_restore (cr);
+  if (has_empty_clip (cr))
+    return;
 
   for (i = 0; i < self->n_shadows; i++)
     {
-      GskShadow *shadow = &self->shadows[i];
+      GskShadow2 *shadow = &self->shadows[i];
+      cairo_pattern_t *pattern;
 
       /* We don't need to draw invisible shadows */
-      if (gdk_rgba_is_clear (&shadow->color))
+      if (gdk_color_is_clear (&shadow->color))
         continue;
 
       cairo_save (cr);
-      gdk_cairo_set_source_rgba (cr, &shadow->color);
-      cr = gsk_cairo_blur_start_drawing (cr, shadow->radius, GSK_BLUR_X | GSK_BLUR_Y);
+      cr = gsk_cairo_blur_start_drawing (cr, 0.5 * shadow->radius, GSK_BLUR_X | GSK_BLUR_Y);
 
-      cairo_translate (cr, shadow->dx, shadow->dy);
+      cairo_save (cr);
+      cairo_translate (cr, shadow->offset.x, shadow->offset.y);
+      cairo_push_group (cr);
+      gsk_render_node_draw_ccs (self->child, cr, ccs);
+      pattern = cairo_pop_group (cr);
+      cairo_reset_clip (cr);
+      gdk_cairo_set_source_color (cr, ccs, &shadow->color);
       cairo_mask (cr, pattern);
+      cairo_pattern_destroy (pattern);
+      cairo_restore (cr);
 
-      cr = gsk_cairo_blur_finish_drawing (cr, shadow->radius, &shadow->color, GSK_BLUR_X | GSK_BLUR_Y);
+      cr = gsk_cairo_blur_finish_drawing (cr, ccs, 0.5 * shadow->radius, &shadow->color, GSK_BLUR_X | GSK_BLUR_Y);
       cairo_restore (cr);
     }
 
-  cairo_set_source (cr, pattern);
-  cairo_paint (cr);
-
-  cairo_pattern_destroy (pattern);
+  gsk_render_node_draw_ccs (self->child, cr, ccs);
 }
 
 static void
-gsk_shadow_node_diff (GskRenderNode  *node1,
-                      GskRenderNode  *node2,
-                      cairo_region_t *region)
+gsk_shadow_node_diff (GskRenderNode *node1,
+                      GskRenderNode *node2,
+                      GskDiffData   *data)
 {
   GskShadowNode *self1 = (GskShadowNode *) node1;
   GskShadowNode *self2 = (GskShadowNode *) node2;
@@ -3895,34 +6502,33 @@ gsk_shadow_node_diff (GskRenderNode  *node1,
 
   if (self1->n_shadows != self2->n_shadows)
     {
-      gsk_render_node_diff_impossible (node1, node2, region);
+      gsk_render_node_diff_impossible (node1, node2, data);
       return;
     }
 
   for (i = 0; i < self1->n_shadows; i++)
     {
-      GskShadow *shadow1 = &self1->shadows[i];
-      GskShadow *shadow2 = &self2->shadows[i];
+      GskShadow2 *shadow1 = &self1->shadows[i];
+      GskShadow2 *shadow2 = &self2->shadows[i];
       float clip_radius;
 
-      if (!gdk_rgba_equal (&shadow1->color, &shadow2->color) ||
-          shadow1->dx != shadow2->dx ||
-          shadow1->dy != shadow2->dy ||
+      if (!gdk_color_equal (&shadow1->color, &shadow2->color) ||
+          !graphene_point_equal (&shadow1->offset, &shadow2->offset) ||
           shadow1->radius != shadow2->radius)
         {
-          gsk_render_node_diff_impossible (node1, node2, region);
+          gsk_render_node_diff_impossible (node1, node2, data);
           return;
         }
 
       clip_radius = gsk_cairo_blur_compute_pixels (shadow1->radius / 2.0);
-      top = MAX (top, ceil (clip_radius - shadow1->dy));
-      right = MAX (right, ceil (clip_radius + shadow1->dx));
-      bottom = MAX (bottom, ceil (clip_radius + shadow1->dy));
-      left = MAX (left, ceil (clip_radius - shadow1->dx));
+      top = MAX (top, ceil (clip_radius - shadow1->offset.y));
+      right = MAX (right, ceil (clip_radius + shadow1->offset.x));
+      bottom = MAX (bottom, ceil (clip_radius + shadow1->offset.y));
+      left = MAX (left, ceil (clip_radius - shadow1->offset.x));
     }
 
   sub = cairo_region_create ();
-  gsk_render_node_diff (self1->child, self2->child, sub);
+  gsk_render_node_diff (self1->child, self2->child, &(GskDiffData) { sub, data->surface });
 
   n = cairo_region_num_rectangles (sub);
   for (i = 0; i < n; i++)
@@ -3932,7 +6538,7 @@ gsk_shadow_node_diff (GskRenderNode  *node1,
       rect.y -= top;
       rect.width += left + right;
       rect.height += top + bottom;
-      cairo_region_union_rectangle (region, &rect);
+      cairo_region_union_rectangle (data->region, &rect);
     }
   cairo_region_destroy (sub);
 }
@@ -3944,21 +6550,34 @@ gsk_shadow_node_get_bounds (GskShadowNode *self,
   float top = 0, right = 0, bottom = 0, left = 0;
   gsize i;
 
-  graphene_rect_init_from_rect (bounds, &self->child->bounds);
+  gsk_rect_init_from_rect (bounds, &self->child->bounds);
 
   for (i = 0; i < self->n_shadows; i++)
     {
       float clip_radius = gsk_cairo_blur_compute_pixels (self->shadows[i].radius / 2.0);
-      top = MAX (top, clip_radius - self->shadows[i].dy);
-      right = MAX (right, clip_radius + self->shadows[i].dx);
-      bottom = MAX (bottom, clip_radius + self->shadows[i].dy);
-      left = MAX (left, clip_radius - self->shadows[i].dx);
+      top = MAX (top, clip_radius - self->shadows[i].offset.y);
+      right = MAX (right, clip_radius + self->shadows[i].offset.x);
+      bottom = MAX (bottom, clip_radius + self->shadows[i].offset.y);
+      left = MAX (left, clip_radius - self->shadows[i].offset.x);
     }
 
   bounds->origin.x -= left;
   bounds->origin.y -= top;
   bounds->size.width += left + right;
   bounds->size.height += top + bottom;
+}
+
+static void
+gsk_shadow_node_class_init (gpointer g_class,
+                            gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_SHADOW_NODE;
+
+  node_class->finalize = gsk_shadow_node_finalize;
+  node_class->draw = gsk_shadow_node_draw;
+  node_class->diff = gsk_shadow_node_diff;
 }
 
 /**
@@ -3977,8 +6596,50 @@ gsk_shadow_node_new (GskRenderNode   *child,
                      const GskShadow *shadows,
                      gsize            n_shadows)
 {
+  GskShadow2 *shadows2;
+  GskRenderNode *node;
+
+  g_return_val_if_fail (GSK_IS_RENDER_NODE (child), NULL);
+  g_return_val_if_fail (shadows != NULL, NULL);
+  g_return_val_if_fail (n_shadows > 0, NULL);
+
+  shadows2 = g_new (GskShadow2, n_shadows);
+  for (gsize i = 0; i < n_shadows; i++)
+    {
+      gdk_color_init_from_rgba (&shadows2[i].color, &shadows[i].color);
+      graphene_point_init (&shadows2[i].offset, shadows[i].dx, shadows[i].dy);
+      shadows2[i].radius = shadows[i].radius;
+    }
+
+  node = gsk_shadow_node_new2 (child, shadows2, n_shadows);
+
+  for (gsize i = 0; i < n_shadows; i++)
+    gdk_color_finish (&shadows2[i].color);
+  g_free (shadows2);
+
+  return node;
+}
+
+/*< private >
+ * gsk_shadow_node_new2:
+ * @child: The node to draw
+ * @shadows: (array length=n_shadows): The shadows to apply
+ * @n_shadows: number of entries in the @shadows array
+ *
+ * Creates a `GskRenderNode` that will draw a @child with the given
+ * @shadows below it.
+ *
+ * Returns: (transfer full) (type GskShadowNode): A new `GskRenderNode`
+ */
+GskRenderNode *
+gsk_shadow_node_new2 (GskRenderNode    *child,
+                      const GskShadow2 *shadows,
+                      gsize             n_shadows)
+{
   GskShadowNode *self;
   GskRenderNode *node;
+  gsize i;
+  gboolean is_hdr;
 
   g_return_val_if_fail (GSK_IS_RENDER_NODE (child), NULL);
   g_return_val_if_fail (shadows != NULL, NULL);
@@ -3986,16 +6647,26 @@ gsk_shadow_node_new (GskRenderNode   *child,
 
   self = gsk_render_node_alloc (GSK_SHADOW_NODE);
   node = (GskRenderNode *) self;
-  node->offscreen_for_opacity = child->offscreen_for_opacity;
+  node->offscreen_for_opacity = TRUE;
 
   self->child = gsk_render_node_ref (child);
   self->n_shadows = n_shadows;
-  self->shadows = g_malloc_n (n_shadows, sizeof (GskShadow));
-  memcpy (self->shadows, shadows, n_shadows * sizeof (GskShadow));
+  self->shadows = g_new (GskShadow2, n_shadows);
+
+  is_hdr = gsk_render_node_is_hdr (child);
+
+  for (i = 0; i < n_shadows; i++)
+    {
+      gdk_color_init_copy (&self->shadows[i].color, &shadows[i].color);
+      graphene_point_init_from_point (&self->shadows[i].offset, &shadows[i].offset);
+      self->shadows[i].radius = shadows[i].radius;
+      is_hdr = is_hdr || color_state_is_hdr (shadows[i].color.color_state);
+    }
+
+  node->preferred_depth = gsk_render_node_get_preferred_depth (child);
+  node->is_hdr = is_hdr;
 
   gsk_shadow_node_get_bounds (self, &node->bounds);
-
-  node->prefers_high_depth = gsk_render_node_prefers_high_depth (child);
 
   return node;
 }
@@ -4029,6 +6700,45 @@ const GskShadow *
 gsk_shadow_node_get_shadow (const GskRenderNode *node,
                             gsize                i)
 {
+  GskShadowNode *self = (GskShadowNode *) node;
+  const GskShadow *shadow;
+
+  G_LOCK (rgba);
+
+  if (self->rgba_shadows == NULL)
+    {
+      self->rgba_shadows = g_new (GskShadow, self->n_shadows);
+      for (gsize j = 0; j < self->n_shadows; j++)
+        {
+          gdk_color_to_float (&self->shadows[j].color,
+                              GDK_COLOR_STATE_SRGB,
+                              (float *) &self->rgba_shadows[j].color);
+          self->rgba_shadows[j].dx = self->shadows[j].offset.x;
+          self->rgba_shadows[j].dy = self->shadows[j].offset.y;
+          self->rgba_shadows[j].radius = self->shadows[j].radius;
+        }
+    }
+
+  shadow = &self->rgba_shadows[i];
+
+  G_UNLOCK (rgba);
+
+  return shadow;
+}
+
+/*< private >
+ * gsk_shadow_node_get_shadow2:
+ * @node: (type GskShadowNode): a shadow `GskRenderNode`
+ * @i: the given index
+ *
+ * Retrieves the shadow data at the given index @i.
+ *
+ * Returns: (transfer none): the shadow data
+ */
+const GskShadow2 *
+gsk_shadow_node_get_shadow2 (const GskRenderNode *node,
+                             gsize                i)
+{
   const GskShadowNode *self = (const GskShadowNode *) node;
 
   return &self->shadows[i];
@@ -4050,7 +6760,8 @@ gsk_shadow_node_get_n_shadows (const GskRenderNode *node)
   return self->n_shadows;
 }
 
-/*** GSK_BLEND_NODE ***/
+/* }}} */
+/* {{{ GSK_BLEND_NODE */
 
 /**
  * GskBlendNode:
@@ -4122,15 +6833,22 @@ gsk_blend_node_finalize (GskRenderNode *node)
 
 static void
 gsk_blend_node_draw (GskRenderNode *node,
-                     cairo_t       *cr)
+                     cairo_t       *cr,
+                     GdkColorState *ccs)
 {
   GskBlendNode *self = (GskBlendNode *) node;
 
-  cairo_push_group (cr);
-  gsk_render_node_draw (self->bottom, cr);
+  if (has_empty_clip (cr))
+    return;
+
+  if (!gdk_color_state_equal (ccs, GDK_COLOR_STATE_SRGB))
+    g_warning ("blend node in non-srgb colorstate isn't implemented yet.");
 
   cairo_push_group (cr);
-  gsk_render_node_draw (self->top, cr);
+  gsk_render_node_draw_ccs (self->bottom, cr, ccs);
+
+  cairo_push_group (cr);
+  gsk_render_node_draw_ccs (self->top, cr, ccs);
 
   cairo_pop_group_to_source (cr);
   cairo_set_operator (cr, gsk_blend_mode_to_cairo_operator (self->blend_mode));
@@ -4141,22 +6859,35 @@ gsk_blend_node_draw (GskRenderNode *node,
 }
 
 static void
-gsk_blend_node_diff (GskRenderNode  *node1,
-                     GskRenderNode  *node2,
-                     cairo_region_t *region)
+gsk_blend_node_diff (GskRenderNode *node1,
+                     GskRenderNode *node2,
+                     GskDiffData   *data)
 {
   GskBlendNode *self1 = (GskBlendNode *) node1;
   GskBlendNode *self2 = (GskBlendNode *) node2;
 
   if (self1->blend_mode == self2->blend_mode)
     {
-      gsk_render_node_diff (self1->top, self2->top, region);
-      gsk_render_node_diff (self1->bottom, self2->bottom, region);
+      gsk_render_node_diff (self1->top, self2->top, data);
+      gsk_render_node_diff (self1->bottom, self2->bottom, data);
     }
   else
     {
-      gsk_render_node_diff_impossible (node1, node2, region);
+      gsk_render_node_diff_impossible (node1, node2, data);
     }
+}
+
+static void
+gsk_blend_node_class_init (gpointer g_class,
+                           gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_BLEND_NODE;
+
+  node_class->finalize = gsk_blend_node_finalize;
+  node_class->draw = gsk_blend_node_draw;
+  node_class->diff = gsk_blend_node_diff;
 }
 
 /**
@@ -4191,7 +6922,10 @@ gsk_blend_node_new (GskRenderNode *bottom,
 
   graphene_rect_union (&bottom->bounds, &top->bounds, &node->bounds);
 
-  node->prefers_high_depth = gsk_render_node_prefers_high_depth (bottom) || gsk_render_node_prefers_high_depth (top);
+  node->preferred_depth = gdk_memory_depth_merge (gsk_render_node_get_preferred_depth (bottom),
+                                                  gsk_render_node_get_preferred_depth (top));
+  node->is_hdr = gsk_render_node_is_hdr (bottom) ||
+                 gsk_render_node_is_hdr (top);
 
   return node;
 }
@@ -4244,7 +6978,8 @@ gsk_blend_node_get_blend_mode (const GskRenderNode *node)
   return self->blend_mode;
 }
 
-/*** GSK_CROSS_FADE_NODE ***/
+/* }}} */
+/* {{{ GSK_CROSS_FADE_NODE */
 
 /**
  * GskCrossFadeNode:
@@ -4274,15 +7009,19 @@ gsk_cross_fade_node_finalize (GskRenderNode *node)
 
 static void
 gsk_cross_fade_node_draw (GskRenderNode *node,
-                          cairo_t       *cr)
+                          cairo_t       *cr,
+                          GdkColorState *ccs)
 {
   GskCrossFadeNode *self = (GskCrossFadeNode *) node;
 
-  cairo_push_group_with_content (cr, CAIRO_CONTENT_COLOR_ALPHA);
-  gsk_render_node_draw (self->start, cr);
+  if (has_empty_clip (cr))
+    return;
 
   cairo_push_group_with_content (cr, CAIRO_CONTENT_COLOR_ALPHA);
-  gsk_render_node_draw (self->end, cr);
+  gsk_render_node_draw_ccs (self->start, cr, ccs);
+
+  cairo_push_group_with_content (cr, CAIRO_CONTENT_COLOR_ALPHA);
+  gsk_render_node_draw_ccs (self->end, cr, ccs);
 
   cairo_pop_group_to_source (cr);
   cairo_set_operator (cr, CAIRO_OPERATOR_SOURCE);
@@ -4293,21 +7032,49 @@ gsk_cross_fade_node_draw (GskRenderNode *node,
 }
 
 static void
-gsk_cross_fade_node_diff (GskRenderNode  *node1,
-                          GskRenderNode  *node2,
-                          cairo_region_t *region)
+gsk_cross_fade_node_diff (GskRenderNode *node1,
+                          GskRenderNode *node2,
+                          GskDiffData   *data)
 {
   GskCrossFadeNode *self1 = (GskCrossFadeNode *) node1;
   GskCrossFadeNode *self2 = (GskCrossFadeNode *) node2;
 
   if (self1->progress == self2->progress)
     {
-      gsk_render_node_diff (self1->start, self2->start, region);
-      gsk_render_node_diff (self1->end, self2->end, region);
+      gsk_render_node_diff (self1->start, self2->start, data);
+      gsk_render_node_diff (self1->end, self2->end, data);
       return;
     }
 
-  gsk_render_node_diff_impossible (node1, node2, region);
+  gsk_render_node_diff_impossible (node1, node2, data);
+}
+
+static gboolean
+gsk_cross_fade_node_get_opaque_rect (GskRenderNode   *node,
+                                     graphene_rect_t *opaque)
+{
+  GskCrossFadeNode *self = (GskCrossFadeNode *) node;
+  graphene_rect_t start_opaque, end_opaque;
+
+  if (!gsk_render_node_get_opaque_rect (self->start, &start_opaque) ||
+      !gsk_render_node_get_opaque_rect (self->end, &end_opaque))
+    return FALSE;
+
+  return graphene_rect_intersection (&start_opaque, &end_opaque, opaque);
+}
+
+static void
+gsk_cross_fade_node_class_init (gpointer g_class,
+                                gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_CROSS_FADE_NODE;
+
+  node_class->finalize = gsk_cross_fade_node_finalize;
+  node_class->draw = gsk_cross_fade_node_draw;
+  node_class->diff = gsk_cross_fade_node_diff;
+  node_class->get_opaque_rect = gsk_cross_fade_node_get_opaque_rect;
 }
 
 /**
@@ -4335,6 +7102,8 @@ gsk_cross_fade_node_new (GskRenderNode *start,
   self = gsk_render_node_alloc (GSK_CROSS_FADE_NODE);
   node = (GskRenderNode *) self;
   node->offscreen_for_opacity = TRUE;
+  node->fully_opaque = start->fully_opaque && end->fully_opaque &&
+    gsk_rect_equal (&start->bounds, &end->bounds);
 
   self->start = gsk_render_node_ref (start);
   self->end = gsk_render_node_ref (end);
@@ -4342,7 +7111,10 @@ gsk_cross_fade_node_new (GskRenderNode *start,
 
   graphene_rect_union (&start->bounds, &end->bounds, &node->bounds);
 
-  node->prefers_high_depth = gsk_render_node_prefers_high_depth (start) || gsk_render_node_prefers_high_depth (end);
+  node->preferred_depth = gdk_memory_depth_merge (gsk_render_node_get_preferred_depth (start),
+                                                  gsk_render_node_get_preferred_depth (end));
+  node->is_hdr = gsk_render_node_is_hdr (start) ||
+                 gsk_render_node_is_hdr (end);
 
   return node;
 }
@@ -4395,7 +7167,8 @@ gsk_cross_fade_node_get_progress (const GskRenderNode *node)
   return self->progress;
 }
 
-/*** GSK_TEXT_NODE ***/
+/* }}} */
+/* {{{ GSK_TEXT_NODE */
 
 /**
  * GskTextNode:
@@ -4406,10 +7179,12 @@ struct _GskTextNode
 {
   GskRenderNode render_node;
 
+  PangoFontMap *fontmap;
   PangoFont *font;
   gboolean has_color_glyphs;
+  cairo_hint_style_t hint_style;
 
-  GdkRGBA color;
+  GdkColor color;
   graphene_point_t offset;
 
   guint num_glyphs;
@@ -4423,14 +7198,17 @@ gsk_text_node_finalize (GskRenderNode *node)
   GskRenderNodeClass *parent_class = g_type_class_peek (g_type_parent (GSK_TYPE_TEXT_NODE));
 
   g_object_unref (self->font);
+  g_object_unref (self->fontmap);
   g_free (self->glyphs);
+  gdk_color_finish (&self->color);
 
   parent_class->finalize (node);
 }
 
 static void
 gsk_text_node_draw (GskRenderNode *node,
-                    cairo_t       *cr)
+                    cairo_t       *cr,
+                    GdkColorState *ccs)
 {
   GskTextNode *self = (GskTextNode *) node;
   PangoGlyphString glyphs;
@@ -4441,23 +7219,31 @@ gsk_text_node_draw (GskRenderNode *node,
 
   cairo_save (cr);
 
-  gdk_cairo_set_source_rgba (cr, &self->color);
-  cairo_translate (cr, self->offset.x, self->offset.y);
-  pango_cairo_show_glyph_string (cr, self->font, &glyphs);
+  if (!gdk_color_state_equal (ccs, GDK_COLOR_STATE_SRGB) &&
+      self->has_color_glyphs)
+    {
+      g_warning ("whoopsie, color glyphs and we're not in sRGB");
+    }
+  else
+    {
+      gdk_cairo_set_source_color (cr, ccs, &self->color);
+      cairo_translate (cr, self->offset.x, self->offset.y);
+      pango_cairo_show_glyph_string (cr, self->font, &glyphs);
+    }
 
   cairo_restore (cr);
 }
 
 static void
-gsk_text_node_diff (GskRenderNode  *node1,
-                    GskRenderNode  *node2,
-                    cairo_region_t *region)
+gsk_text_node_diff (GskRenderNode *node1,
+                    GskRenderNode *node2,
+                    GskDiffData   *data)
 {
   GskTextNode *self1 = (GskTextNode *) node1;
   GskTextNode *self2 = (GskTextNode *) node2;
 
   if (self1->font == self2->font &&
-      gdk_rgba_equal (&self1->color, &self2->color) &&
+      gdk_color_equal (&self1->color, &self2->color) &&
       graphene_point_equal (&self1->offset, &self2->offset) &&
       self1->num_glyphs == self2->num_glyphs)
     {
@@ -4476,14 +7262,33 @@ gsk_text_node_diff (GskRenderNode  *node1,
               info1->attr.is_color == info2->attr.is_color)
             continue;
 
-          gsk_render_node_diff_impossible (node1, node2, region);
+          gsk_render_node_diff_impossible (node1, node2, data);
           return;
         }
 
       return;
     }
 
-  gsk_render_node_diff_impossible (node1, node2, region);
+  gsk_render_node_diff_impossible (node1, node2, data);
+}
+
+static void
+gsk_text_node_class_init (gpointer g_class,
+                          gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_TEXT_NODE;
+
+  node_class->finalize = gsk_text_node_finalize;
+  node_class->draw = gsk_text_node_draw;
+  node_class->diff = gsk_text_node_diff;
+}
+
+static inline float
+pango_units_to_float (int i)
+{
+  return (float) i / PANGO_SCALE;
 }
 
 /**
@@ -4506,27 +7311,71 @@ gsk_text_node_new (PangoFont              *font,
                    const GdkRGBA          *color,
                    const graphene_point_t *offset)
 {
+  GdkColor color2;
+  GskRenderNode *node;
+
+  gdk_color_init_from_rgba (&color2, color);
+  node = gsk_text_node_new2 (font, glyphs, &color2, offset);
+  gdk_color_finish (&color2);
+
+  return node;
+}
+
+/*< private >
+ * gsk_text_node_new2:
+ * @font: the `PangoFont` containing the glyphs
+ * @glyphs: the `PangoGlyphString` to render
+ * @color: the foreground color to render with
+ * @offset: offset of the baseline
+ *
+ * Creates a render node that renders the given glyphs.
+ *
+ * Note that @color may not be used if the font contains
+ * color glyphs.
+ *
+ * Returns: (nullable) (transfer full) (type GskTextNode): a new `GskRenderNode`
+ */
+GskRenderNode *
+gsk_text_node_new2 (PangoFont              *font,
+                    PangoGlyphString       *glyphs,
+                    const GdkColor         *color,
+                    const graphene_point_t *offset)
+{
   GskTextNode *self;
   GskRenderNode *node;
   PangoRectangle ink_rect;
   PangoGlyphInfo *glyph_infos;
   int n;
 
-  pango_glyph_string_extents (glyphs, font, &ink_rect, NULL);
-  pango_extents_to_pixels (&ink_rect, NULL);
+  gsk_get_glyph_string_extents (glyphs, font, &ink_rect);
 
   /* Don't create nodes with empty bounds */
   if (ink_rect.width == 0 || ink_rect.height == 0)
     return NULL;
 
+  /* Hack. As long as we shift glyphs when rendering, we risk ink leakage and clipping,
+   * so add some slop here. Note that this is not technically correct, the rendering can
+   * happen in scaled context, compared to this.
+   *
+   * See: https://gitlab.gnome.org/GNOME/gtk/-/issues/7400
+   */
+  ink_rect.x -= 1 * PANGO_SCALE;
+  ink_rect.y -= 1 * PANGO_SCALE;
+  ink_rect.width += 2 * PANGO_SCALE;
+  ink_rect.height += 2 * PANGO_SCALE;
+
   self = gsk_render_node_alloc (GSK_TEXT_NODE);
   node = (GskRenderNode *) self;
   node->offscreen_for_opacity = FALSE;
+  node->preferred_depth = GDK_MEMORY_NONE;
+  node->is_hdr = color_state_is_hdr (color->color_state);
 
+  self->fontmap = g_object_ref (pango_font_get_font_map (font));
   self->font = g_object_ref (font);
-  self->color = *color;
+  gdk_color_init_copy (&self->color, color);
   self->offset = *offset;
   self->has_color_glyphs = FALSE;
+  self->hint_style = gsk_font_get_hint_style (font);
 
   glyph_infos = g_malloc_n (glyphs->num_glyphs, sizeof (PangoGlyphInfo));
 
@@ -4548,14 +7397,15 @@ gsk_text_node_new (PangoFont              *font,
   self->glyphs = glyph_infos;
   self->num_glyphs = n;
 
-  graphene_rect_init (&node->bounds,
-                      offset->x + ink_rect.x - 1,
-                      offset->y + ink_rect.y - 1,
-                      ink_rect.width + 2,
-                      ink_rect.height + 2);
+  gsk_rect_init (&node->bounds,
+                 offset->x + pango_units_to_float (ink_rect.x),
+                 offset->y + pango_units_to_float (ink_rect.y),
+                 pango_units_to_float (ink_rect.width),
+                 pango_units_to_float (ink_rect.height));
 
   return node;
 }
+
 
 /**
  * gsk_text_node_get_color:
@@ -4563,12 +7413,32 @@ gsk_text_node_new (PangoFont              *font,
  *
  * Retrieves the color used by the text @node.
  *
+ * The value returned by this function will not be correct
+ * if the render node was created for a non-sRGB color.
+ *
  * Returns: (transfer none): the text color
  */
 const GdkRGBA *
 gsk_text_node_get_color (const GskRenderNode *node)
 {
   const GskTextNode *self = (const GskTextNode *) node;
+
+  /* NOTE: This is only correct for nodes with sRGB colors */
+  return (const GdkRGBA *) &self->color;
+}
+
+/*< private >
+ * gsk_text_node_get_color2:
+ * @node: (type GskTextNode): a `GskRenderNode`
+ *
+ * Retrieves the color of the given @node.
+ *
+ * Returns: (transfer none): the color of the node
+ */
+const GdkColor *
+gsk_text_node_get_color2 (const GskRenderNode *node)
+{
+  GskTextNode *self = (GskTextNode *) node;
 
   return &self->color;
 }
@@ -4587,6 +7457,14 @@ gsk_text_node_get_font (const GskRenderNode *node)
   const GskTextNode *self = (const GskTextNode *) node;
 
   return self->font;
+}
+
+cairo_hint_style_t
+gsk_text_node_get_font_hint_style (const GskRenderNode *node)
+{
+  const GskTextNode *self = (const GskTextNode *) node;
+
+  return self->hint_style;
 }
 
 /**
@@ -4660,7 +7538,8 @@ gsk_text_node_get_offset (const GskRenderNode *node)
   return &self->offset;
 }
 
-/*** GSK_BLUR_NODE ***/
+/* }}} */
+/* {{{ GSK_BLUR_NODE */
 
 /**
  * GskBlurNode:
@@ -4818,6 +7697,8 @@ blur_image_surface (cairo_surface_t *surface, int radius, int iterations)
   cairo_surface_t *tmp;
   int width, height;
 
+  g_assert (radius >= 0);
+
   width = cairo_image_surface_get_width (surface);
   height = cairo_image_surface_get_height (surface);
   tmp = cairo_image_surface_create (CAIRO_FORMAT_ARGB32, width, height);
@@ -4836,44 +7717,52 @@ blur_image_surface (cairo_surface_t *surface, int radius, int iterations)
 
 static void
 gsk_blur_node_draw (GskRenderNode *node,
-                    cairo_t       *cr)
+                    cairo_t       *cr,
+                    GdkColorState *ccs)
 {
   GskBlurNode *self = (GskBlurNode *) node;
-  cairo_pattern_t *pattern;
   cairo_surface_t *surface;
-  cairo_surface_t *image_surface;
+  cairo_t *cr2;
+  graphene_rect_t blur_bounds;
+  double clip_radius;
 
-  cairo_save (cr);
+  clip_radius = gsk_cairo_blur_compute_pixels (0.5 * self->radius);
 
-  /* clip so the push_group() creates a smaller surface */
-  gsk_cairo_rectangle (cr, &node->bounds);
-  cairo_clip (cr);
+  /* We need to extend the clip by the blur radius
+   * so we can blur pixels in that region */
+  _graphene_rect_init_from_clip_extents (&blur_bounds, cr);
+  graphene_rect_inset (&blur_bounds, - clip_radius, - clip_radius);
+  if (!gsk_rect_intersection (&blur_bounds, &node->bounds, &blur_bounds))
+    return;
 
-  cairo_push_group (cr);
+  surface = cairo_surface_create_similar_image (cairo_get_target (cr),
+                                                CAIRO_FORMAT_ARGB32,
+                                                ceil (blur_bounds.size.width),
+                                                ceil (blur_bounds.size.height));
+  cairo_surface_set_device_offset (surface,
+                                   - blur_bounds.origin.x,
+                                   - blur_bounds.origin.y);
 
-  gsk_render_node_draw (self->child, cr);
+  cr2 = cairo_create (surface);
+  gsk_render_node_draw_ccs (self->child, cr2, ccs);
+  cairo_destroy (cr2);
 
-  pattern = cairo_pop_group (cr);
-  cairo_pattern_get_surface (pattern, &surface);
-  image_surface = cairo_surface_map_to_image (surface, NULL);
-  blur_image_surface (image_surface, (int)self->radius, 3);
+  blur_image_surface (surface, (int) ceil (0.5 * self->radius), 3);
   cairo_surface_mark_dirty (surface);
-  cairo_surface_unmap_image (surface, image_surface);
 
-  cairo_set_source (cr, pattern);
+  cairo_set_source_surface (cr, surface, 0, 0);
   cairo_rectangle (cr,
                    node->bounds.origin.x, node->bounds.origin.y,
                    node->bounds.size.width, node->bounds.size.height);
   cairo_fill (cr);
 
-  cairo_restore (cr);
-  cairo_pattern_destroy (pattern);
+  cairo_surface_destroy (surface);
 }
 
 static void
-gsk_blur_node_diff (GskRenderNode  *node1,
-                    GskRenderNode  *node2,
-                    cairo_region_t *region)
+gsk_blur_node_diff (GskRenderNode *node1,
+                    GskRenderNode *node2,
+                    GskDiffData   *data)
 {
   GskBlurNode *self1 = (GskBlurNode *) node1;
   GskBlurNode *self2 = (GskBlurNode *) node2;
@@ -4886,7 +7775,7 @@ gsk_blur_node_diff (GskRenderNode  *node1,
 
       clip_radius = ceil (gsk_cairo_blur_compute_pixels (self1->radius / 2.0));
       sub = cairo_region_create ();
-      gsk_render_node_diff (self1->child, self2->child, sub);
+      gsk_render_node_diff (self1->child, self2->child, &(GskDiffData) { sub, data->surface });
 
       n = cairo_region_num_rectangles (sub);
       for (i = 0; i < n; i++)
@@ -4896,14 +7785,27 @@ gsk_blur_node_diff (GskRenderNode  *node1,
           rect.y -= clip_radius;
           rect.width += 2 * clip_radius;
           rect.height += 2 * clip_radius;
-          cairo_region_union_rectangle (region, &rect);
+          cairo_region_union_rectangle (data->region, &rect);
         }
       cairo_region_destroy (sub);
     }
   else
     {
-      gsk_render_node_diff_impossible (node1, node2, region);
+      gsk_render_node_diff_impossible (node1, node2, data);
     }
+}
+
+static void
+gsk_blur_node_class_init (gpointer g_class,
+                          gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_BLUR_NODE;
+
+  node_class->finalize = gsk_blur_node_finalize;
+  node_class->draw = gsk_blur_node_draw;
+  node_class->diff = gsk_blur_node_diff;
 }
 
 /**
@@ -4935,12 +7837,11 @@ gsk_blur_node_new (GskRenderNode *child,
 
   clip_radius = gsk_cairo_blur_compute_pixels (radius / 2.0);
 
-  graphene_rect_init_from_rect (&node->bounds, &child->bounds);
-  graphene_rect_inset (&self->render_node.bounds,
-                       - clip_radius,
-                       - clip_radius);
+  gsk_rect_init_from_rect (&node->bounds, &child->bounds);
+  graphene_rect_inset (&self->render_node.bounds, - clip_radius, - clip_radius);
 
-  node->prefers_high_depth = gsk_render_node_prefers_high_depth (child);
+  node->preferred_depth = gsk_render_node_get_preferred_depth (child);
+  node->is_hdr = gsk_render_node_is_hdr (child);
 
   return node;
 }
@@ -4977,7 +7878,269 @@ gsk_blur_node_get_radius (const GskRenderNode *node)
   return self->radius;
 }
 
-/*** GSK_DEBUG_NODE ***/
+/* }}} */
+/* {{{ GSK_MASK_NODE */
+
+/**
+ * GskMaskNode:
+ *
+ * A render node masking one child node with another.
+ *
+ * Since: 4.10
+ */
+typedef struct _GskMaskNode GskMaskNode;
+
+struct _GskMaskNode
+{
+  GskRenderNode render_node;
+
+  GskRenderNode *mask;
+  GskRenderNode *source;
+  GskMaskMode mask_mode;
+};
+
+static void
+gsk_mask_node_finalize (GskRenderNode *node)
+{
+  GskMaskNode *self = (GskMaskNode *) node;
+  GskRenderNodeClass *parent_class = g_type_class_peek (g_type_parent (GSK_TYPE_MASK_NODE));
+
+  gsk_render_node_unref (self->source);
+  gsk_render_node_unref (self->mask);
+
+  parent_class->finalize (node);
+}
+
+static void
+apply_luminance_to_pattern (cairo_pattern_t *pattern,
+                            gboolean         invert_luminance)
+{
+  cairo_surface_t *surface, *image_surface;
+  guchar *data;
+  gsize x, y, width, height, stride;
+  guint red, green, blue, alpha, luminance;
+  guint32* pixel_data;
+
+  cairo_pattern_get_surface (pattern, &surface);
+  image_surface = cairo_surface_map_to_image (surface, NULL);
+
+  data = cairo_image_surface_get_data (image_surface);
+  width = cairo_image_surface_get_width (image_surface);
+  height = cairo_image_surface_get_height (image_surface);
+  stride = cairo_image_surface_get_stride (image_surface);
+
+  for (y = 0; y < height; y++)
+    {
+      pixel_data = (guint32 *) data;
+      for (x = 0; x < width; x++)
+        {
+          alpha = (pixel_data[x] >> 24) & 0xFF;
+          red   = (pixel_data[x] >> 16) & 0xFF;
+          green = (pixel_data[x] >>  8) & 0xFF;
+          blue  = (pixel_data[x] >>  0) & 0xFF;
+
+          luminance = 2126 * red + 7152 * green + 722 * blue;
+          if (invert_luminance)
+            luminance = 10000 * alpha - luminance;
+          luminance = (luminance + 5000) / 10000;
+
+          pixel_data[x] = luminance * 0x1010101;
+        }
+      data += stride;
+    }
+
+  cairo_surface_mark_dirty (image_surface);
+  cairo_surface_unmap_image (surface, image_surface);
+  /* https://gitlab.freedesktop.org/cairo/cairo/-/merge_requests/487 */
+  cairo_surface_mark_dirty (surface);
+}
+
+static void
+gsk_mask_node_draw (GskRenderNode *node,
+                    cairo_t       *cr,
+                    GdkColorState *ccs)
+{
+  GskMaskNode *self = (GskMaskNode *) node;
+  cairo_pattern_t *mask_pattern;
+  graphene_matrix_t color_matrix;
+  graphene_vec4_t color_offset;
+
+  /* clip so the push_group() creates a smaller surface */
+  gsk_cairo_rectangle_pixel_aligned (cr, &node->bounds);
+  cairo_clip (cr);
+
+  if (has_empty_clip (cr))
+    return;
+
+  cairo_push_group (cr);
+  gsk_render_node_draw_ccs (self->source, cr, ccs);
+  cairo_pop_group_to_source (cr);
+
+  cairo_push_group (cr);
+  gsk_render_node_draw_ccs (self->mask, cr, ccs);
+  mask_pattern = cairo_pop_group (cr);
+
+  switch (self->mask_mode)
+    {
+    case GSK_MASK_MODE_ALPHA:
+      break;
+    case GSK_MASK_MODE_INVERTED_ALPHA:
+      graphene_matrix_init_from_float (&color_matrix, (float[]){  0,  0,  0,  0,
+                                                                  0,  0,  0,  0,
+                                                                  0,  0,  0,  0,
+                                                                 -1, -1, -1, -1 });
+      graphene_vec4_init (&color_offset, 1, 1, 1, 1);
+      apply_color_matrix_to_pattern (mask_pattern, &color_matrix, &color_offset);
+      break;
+    case GSK_MASK_MODE_LUMINANCE:
+      apply_luminance_to_pattern (mask_pattern, FALSE);
+      break;
+    case GSK_MASK_MODE_INVERTED_LUMINANCE:
+      apply_luminance_to_pattern (mask_pattern, TRUE);
+      break;
+    default:
+      g_assert_not_reached ();
+    }
+
+  cairo_mask (cr, mask_pattern);
+
+  cairo_pattern_destroy (mask_pattern);
+}
+
+static void
+gsk_mask_node_diff (GskRenderNode *node1,
+                    GskRenderNode *node2,
+                    GskDiffData   *data)
+{
+  GskMaskNode *self1 = (GskMaskNode *) node1;
+  GskMaskNode *self2 = (GskMaskNode *) node2;
+
+  if (self1->mask_mode != self2->mask_mode)
+    {
+      gsk_render_node_diff_impossible (node1, node2, data);
+      return;
+    }
+
+  gsk_render_node_diff (self1->source, self2->source, data);
+  gsk_render_node_diff (self1->mask, self2->mask, data);
+}
+
+static void
+gsk_mask_node_class_init (gpointer g_class,
+                          gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_MASK_NODE;
+
+  node_class->finalize = gsk_mask_node_finalize;
+  node_class->draw = gsk_mask_node_draw;
+  node_class->diff = gsk_mask_node_diff;
+}
+
+/**
+ * gsk_mask_node_new:
+ * @source: The source node to be drawn
+ * @mask: The node to be used as mask
+ * @mask_mode: The mask mode to use
+ *
+ * Creates a `GskRenderNode` that will mask a given node by another.
+ *
+ * The @mask_mode determines how the 'mask values' are derived from
+ * the colors of the @mask. Applying the mask consists of multiplying
+ * the 'mask value' with the alpha of the source.
+ *
+ * Returns: (transfer full) (type GskMaskNode): A new `GskRenderNode`
+ *
+ * Since: 4.10
+ */
+GskRenderNode *
+gsk_mask_node_new (GskRenderNode *source,
+                   GskRenderNode *mask,
+                   GskMaskMode    mask_mode)
+{
+  GskMaskNode *self;
+
+  g_return_val_if_fail (GSK_IS_RENDER_NODE (source), NULL);
+  g_return_val_if_fail (GSK_IS_RENDER_NODE (mask), NULL);
+
+  self = gsk_render_node_alloc (GSK_MASK_NODE);
+  self->source = gsk_render_node_ref (source);
+  self->mask = gsk_render_node_ref (mask);
+  self->mask_mode = mask_mode;
+
+  if (mask_mode == GSK_MASK_MODE_INVERTED_ALPHA)
+    self->render_node.bounds = source->bounds;
+  else if (!gsk_rect_intersection (&source->bounds, &mask->bounds, &self->render_node.bounds))
+    self->render_node.bounds = *graphene_rect_zero ();
+
+  self->render_node.preferred_depth = gsk_render_node_get_preferred_depth (source);
+  self->render_node.is_hdr = gsk_render_node_is_hdr (source) ||
+                             gsk_render_node_is_hdr (mask);
+
+  return &self->render_node;
+}
+
+/**
+ * gsk_mask_node_get_source:
+ * @node: (type GskMaskNode): a mask `GskRenderNode`
+ *
+ * Retrieves the source `GskRenderNode` child of the @node.
+ *
+ * Returns: (transfer none): the source child node
+ *
+ * Since: 4.10
+ */
+GskRenderNode *
+gsk_mask_node_get_source (const GskRenderNode *node)
+{
+  const GskMaskNode *self = (const GskMaskNode *) node;
+
+  g_return_val_if_fail (GSK_IS_RENDER_NODE_TYPE (node, GSK_MASK_NODE), NULL);
+
+  return self->source;
+}
+
+/**
+ * gsk_mask_node_get_mask:
+ * @node: (type GskMaskNode): a mask `GskRenderNode`
+ *
+ * Retrieves the mask `GskRenderNode` child of the @node.
+ *
+ * Returns: (transfer none): the mask child node
+ *
+ * Since: 4.10
+ */
+GskRenderNode *
+gsk_mask_node_get_mask (const GskRenderNode *node)
+{
+  const GskMaskNode *self = (const GskMaskNode *) node;
+
+  g_return_val_if_fail (GSK_IS_RENDER_NODE_TYPE (node, GSK_MASK_NODE), NULL);
+
+  return self->mask;
+}
+
+/**
+ * gsk_mask_node_get_mask_mode:
+ * @node: (type GskMaskNode): a blending `GskRenderNode`
+ *
+ * Retrieves the mask mode used by @node.
+ *
+ * Returns: the mask mode
+ *
+ * Since: 4.10
+ */
+GskMaskMode
+gsk_mask_node_get_mask_mode (const GskRenderNode *node)
+{
+  const GskMaskNode *self = (const GskMaskNode *) node;
+
+  return self->mask_mode;
+}
+
+/* }}} */
+/* {{{ GSK_DEBUG_NODE */
 
 /**
  * GskDebugNode:
@@ -5007,11 +8170,12 @@ gsk_debug_node_finalize (GskRenderNode *node)
 
 static void
 gsk_debug_node_draw (GskRenderNode *node,
-                      cairo_t       *cr)
+                     cairo_t       *cr,
+                     GdkColorState *ccs)
 {
   GskDebugNode *self = (GskDebugNode *) node;
 
-  gsk_render_node_draw (self->child, cr);
+  gsk_render_node_draw_ccs (self->child, cr, ccs);
 }
 
 static gboolean
@@ -5025,14 +8189,38 @@ gsk_debug_node_can_diff (const GskRenderNode *node1,
 }
 
 static void
-gsk_debug_node_diff (GskRenderNode  *node1,
-                     GskRenderNode  *node2,
-                     cairo_region_t *region)
+gsk_debug_node_diff (GskRenderNode *node1,
+                     GskRenderNode *node2,
+                     GskDiffData   *data)
 {
   GskDebugNode *self1 = (GskDebugNode *) node1;
   GskDebugNode *self2 = (GskDebugNode *) node2;
 
-  gsk_render_node_diff (self1->child, self2->child, region);
+  gsk_render_node_diff (self1->child, self2->child, data);
+}
+
+static gboolean
+gsk_debug_node_get_opaque_rect (GskRenderNode   *node,
+                                graphene_rect_t *out_opaque)
+{
+  GskDebugNode *self = (GskDebugNode *) node;
+
+  return gsk_render_node_get_opaque_rect (self->child, out_opaque);
+}
+
+static void
+gsk_debug_node_class_init (gpointer g_class,
+                           gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_DEBUG_NODE;
+
+  node_class->finalize = gsk_debug_node_finalize;
+  node_class->draw = gsk_debug_node_draw;
+  node_class->can_diff = gsk_debug_node_can_diff;
+  node_class->diff = gsk_debug_node_diff;
+  node_class->get_opaque_rect = gsk_debug_node_get_opaque_rect;
 }
 
 /**
@@ -5059,13 +8247,15 @@ gsk_debug_node_new (GskRenderNode *child,
   self = gsk_render_node_alloc (GSK_DEBUG_NODE);
   node = (GskRenderNode *) self;
   node->offscreen_for_opacity = child->offscreen_for_opacity;
+  node->fully_opaque = child->fully_opaque;
 
   self->child = gsk_render_node_ref (child);
   self->message = message;
 
-  graphene_rect_init_from_rect (&node->bounds, &child->bounds);
+  gsk_rect_init_from_rect (&node->bounds, &child->bounds);
 
-  node->prefers_high_depth = gsk_render_node_prefers_high_depth (child);
+  node->preferred_depth = gsk_render_node_get_preferred_depth (child);
+  self->render_node.is_hdr = gsk_render_node_is_hdr (child);
 
   return node;
 }
@@ -5102,8 +8292,10 @@ gsk_debug_node_get_message (const GskRenderNode *node)
   return self->message;
 }
 
-/*** GSK_GL_SHADER_NODE ***/
+/* }}} */
+/* {{{ GSK_GL_SHADER_NODE */
 
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
 /**
  * GskGLShaderNode:
  *
@@ -5138,37 +8330,53 @@ gsk_gl_shader_node_finalize (GskRenderNode *node)
 
 static void
 gsk_gl_shader_node_draw (GskRenderNode *node,
-                         cairo_t       *cr)
+                         cairo_t       *cr,
+                         GdkColorState *ccs)
 {
-  cairo_set_source_rgb (cr, 255 / 255., 105 / 255., 180 / 255.);
-  gsk_cairo_rectangle (cr, &node->bounds);
+  GdkRGBA pink = { 255 / 255., 105 / 255., 180 / 255., 1.0 };
+
+  gdk_cairo_set_source_rgba_ccs (cr, ccs, &pink);
+  gdk_cairo_rect (cr, &node->bounds);
   cairo_fill (cr);
 }
 
 static void
-gsk_gl_shader_node_diff (GskRenderNode  *node1,
-                         GskRenderNode  *node2,
-                         cairo_region_t *region)
+gsk_gl_shader_node_diff (GskRenderNode *node1,
+                         GskRenderNode *node2,
+                         GskDiffData   *data)
 {
   GskGLShaderNode *self1 = (GskGLShaderNode *) node1;
   GskGLShaderNode *self2 = (GskGLShaderNode *) node2;
 
-  if (graphene_rect_equal (&node1->bounds, &node2->bounds) &&
+  if (gsk_rect_equal (&node1->bounds, &node2->bounds) &&
       self1->shader == self2->shader &&
       g_bytes_compare (self1->args, self2->args) == 0 &&
       self1->n_children == self2->n_children)
     {
       cairo_region_t *child_region = cairo_region_create();
       for (guint i = 0; i < self1->n_children; i++)
-        gsk_render_node_diff (self1->children[i], self2->children[i], child_region);
+        gsk_render_node_diff (self1->children[i], self2->children[i], &(GskDiffData) { child_region, data->surface });
       if (!cairo_region_is_empty (child_region))
-        gsk_render_node_diff_impossible (node1, node2, region);
+        gsk_render_node_diff_impossible (node1, node2, data);
       cairo_region_destroy (child_region);
     }
   else
     {
-      gsk_render_node_diff_impossible (node1, node2, region);
+      gsk_render_node_diff_impossible (node1, node2, data);
     }
+}
+
+static void
+gsk_gl_shader_node_class_init (gpointer g_class,
+                               gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_GL_SHADER_NODE;
+
+  node_class->finalize = gsk_gl_shader_node_finalize;
+  node_class->draw = gsk_gl_shader_node_draw;
+  node_class->diff = gsk_gl_shader_node_diff;
 }
 
 /**
@@ -5178,7 +8386,7 @@ gsk_gl_shader_node_diff (GskRenderNode  *node1,
  * @args: Arguments for the uniforms
  * @children: (nullable) (array length=n_children): array of child nodes,
  *   these will be rendered to textures and used as input.
- * @n_children: Length of @children (currenly the GL backend supports
+ * @n_children: Length of @children (currently the GL backend supports
  *   up to 4 children)
  *
  * Creates a `GskRenderNode` that will render the given @shader into the
@@ -5200,6 +8408,10 @@ gsk_gl_shader_node_diff (GskRenderNode  *node1,
  * renderer before using it.
  *
  * Returns: (transfer full) (type GskGLShaderNode): A new `GskRenderNode`
+ *
+ * Deprecated: 4.16: GTK's new Vulkan-focused rendering
+ *   does not support this feature. Use [GtkGLArea](../gtk4/class.GLArea.html)
+ *   for OpenGL rendering.
  */
 GskRenderNode *
 gsk_gl_shader_node_new (GskGLShader           *shader,
@@ -5221,8 +8433,11 @@ gsk_gl_shader_node_new (GskGLShader           *shader,
   self = gsk_render_node_alloc (GSK_GL_SHADER_NODE);
   node = (GskRenderNode *) self;
   node->offscreen_for_opacity = TRUE;
+  node->preferred_depth = gdk_color_state_get_depth (GDK_COLOR_STATE_SRGB);
 
-  graphene_rect_init_from_rect (&node->bounds, bounds);
+  gsk_rect_init_from_rect (&node->bounds, bounds);
+  gsk_rect_normalize (&node->bounds);
+
   self->shader = g_object_ref (shader);
 
   self->args = g_bytes_ref (args);
@@ -5234,7 +8449,8 @@ gsk_gl_shader_node_new (GskGLShader           *shader,
       for (guint i = 0; i < n_children; i++)
         {
           self->children[i] = gsk_render_node_ref (children[i]);
-          node->prefers_high_depth |= gsk_render_node_prefers_high_depth (children[i]);
+          node->preferred_depth = gdk_memory_depth_merge (node->preferred_depth,
+                                                          gsk_render_node_get_preferred_depth (children[i]));
         }
     }
 
@@ -5248,6 +8464,10 @@ gsk_gl_shader_node_new (GskGLShader           *shader,
  * Returns the number of children
  *
  * Returns: The number of children
+ *
+ * Deprecated: 4.16: GTK's new Vulkan-focused rendering
+ *   does not support this feature. Use [GtkGLArea](../gtk4/class.GLArea.html)
+ *   for OpenGL rendering.
  */
 guint
 gsk_gl_shader_node_get_n_children (const GskRenderNode *node)
@@ -5265,6 +8485,10 @@ gsk_gl_shader_node_get_n_children (const GskRenderNode *node)
  * Gets one of the children.
  *
  * Returns: (transfer none): the @idx'th child of @node
+ *
+ * Deprecated: 4.16: GTK's new Vulkan-focused rendering
+ *   does not support this feature. Use [GtkGLArea](../gtk4/class.GLArea.html)
+ *   for OpenGL rendering.
  */
 GskRenderNode *
 gsk_gl_shader_node_get_child (const GskRenderNode *node,
@@ -5298,6 +8522,10 @@ gsk_gl_shader_node_get_shader (const GskRenderNode *node)
  * Gets args for the node.
  *
  * Returns: (transfer none): A `GBytes` with the uniform arguments
+ *
+ * Deprecated: 4.16: GTK's new Vulkan-focused rendering
+ *   does not support this feature. Use [GtkGLArea](../gtk4/class.GLArea.html)
+ *   for OpenGL rendering.
  */
 GBytes *
 gsk_gl_shader_node_get_args (const GskRenderNode *node)
@@ -5306,6 +8534,192 @@ gsk_gl_shader_node_get_args (const GskRenderNode *node)
 
   return self->args;
 }
+G_GNUC_END_IGNORE_DEPRECATIONS
+
+/* }}} */
+/* {{{ GSK_SUBSURFACE_NODE */
+
+/**
+ * GskSubsurfaceNode:
+ *
+ * A render node that potentially diverts a part of the scene graph to a subsurface.
+ *
+ * Since: 4.14
+ */
+struct _GskSubsurfaceNode
+{
+  GskRenderNode render_node;
+
+  GskRenderNode *child;
+  GdkSubsurface *subsurface;
+};
+
+static void
+gsk_subsurface_node_finalize (GskRenderNode *node)
+{
+  GskSubsurfaceNode *self = (GskSubsurfaceNode *) node;
+  GskRenderNodeClass *parent_class = g_type_class_peek (g_type_parent (GSK_TYPE_SUBSURFACE_NODE));
+
+  gsk_render_node_unref (self->child);
+  g_clear_object (&self->subsurface);
+
+  parent_class->finalize (node);
+}
+
+static void
+gsk_subsurface_node_draw (GskRenderNode *node,
+                          cairo_t       *cr,
+                          GdkColorState *ccs)
+{
+  GskSubsurfaceNode *self = (GskSubsurfaceNode *) node;
+
+  gsk_render_node_draw_ccs (self->child, cr, ccs);
+}
+
+static gboolean
+gsk_subsurface_node_can_diff (const GskRenderNode *node1,
+                              const GskRenderNode *node2)
+{
+  GskSubsurfaceNode *self1 = (GskSubsurfaceNode *) node1;
+  GskSubsurfaceNode *self2 = (GskSubsurfaceNode *) node2;
+
+  return self1->subsurface == self2->subsurface;
+}
+
+static void
+gsk_subsurface_node_diff (GskRenderNode *node1,
+                          GskRenderNode *node2,
+                          GskDiffData   *data)
+{
+  GskSubsurfaceNode *self1 = (GskSubsurfaceNode *) node1;
+  GskSubsurfaceNode *self2 = (GskSubsurfaceNode *) node2;
+
+  if (self1->subsurface != self2->subsurface)
+    {
+      /* Shouldn't happen, can_diff() avoids this, but to be sure */
+      gsk_render_node_diff_impossible (node1, node2, data);
+    }
+  else if (self1->subsurface && self1->subsurface->parent != data->surface)
+    {
+      /* The inspector case */
+      gsk_render_node_diff (self1->child, self2->child, data);
+    }
+  else if (self1->subsurface && gdk_subsurface_get_texture (self1->subsurface) != NULL)
+    {
+      /* offloaded, no contents to compare */
+    }
+  else
+    {
+      /* not offloaded, diff the children */
+      gsk_render_node_diff (self1->child, self2->child, data);
+    }
+}
+
+static gboolean
+gsk_subsurface_node_get_opaque_rect (GskRenderNode   *node,
+                                     graphene_rect_t *out_opaque)
+{
+  GskSubsurfaceNode *self = (GskSubsurfaceNode *) node;
+
+  return gsk_render_node_get_opaque_rect (self->child, out_opaque);
+}
+
+static void
+gsk_subsurface_node_class_init (gpointer g_class,
+                                gpointer class_data)
+{
+  GskRenderNodeClass *node_class = g_class;
+
+  node_class->node_type = GSK_SUBSURFACE_NODE;
+
+  node_class->finalize = gsk_subsurface_node_finalize;
+  node_class->draw = gsk_subsurface_node_draw;
+  node_class->can_diff = gsk_subsurface_node_can_diff;
+  node_class->diff = gsk_subsurface_node_diff;
+  node_class->get_opaque_rect = gsk_subsurface_node_get_opaque_rect;
+}
+
+/**
+ * gsk_subsurface_node_new: (skip)
+ * @child: The child to divert to a subsurface
+ * @subsurface: (nullable): the subsurface to use
+ *
+ * Creates a `GskRenderNode` that will possibly divert the child
+ * node to a subsurface.
+ *
+ * Note: Since subsurfaces are currently private, these nodes cannot
+ * currently be created outside of GTK. See
+ * [GtkGraphicsOffload](../gtk4/class.GraphicsOffload.html).
+ *
+ * Returns: (transfer full) (type GskSubsurfaceNode): A new `GskRenderNode`
+ *
+ * Since: 4.14
+ */
+GskRenderNode *
+gsk_subsurface_node_new (GskRenderNode *child,
+                         gpointer       subsurface)
+{
+  GskSubsurfaceNode *self;
+  GskRenderNode *node;
+
+  g_return_val_if_fail (GSK_IS_RENDER_NODE (child), NULL);
+
+  self = gsk_render_node_alloc (GSK_SUBSURFACE_NODE);
+  node = (GskRenderNode *) self;
+  node->offscreen_for_opacity = child->offscreen_for_opacity;
+  node->fully_opaque = child->fully_opaque;
+
+  self->child = gsk_render_node_ref (child);
+  if (subsurface)
+    self->subsurface = g_object_ref (subsurface);
+  else
+    self->subsurface = NULL;
+
+  gsk_rect_init_from_rect (&node->bounds, &child->bounds);
+
+  node->preferred_depth = gsk_render_node_get_preferred_depth (child);
+  node->is_hdr = gsk_render_node_is_hdr (child);
+
+  return node;
+}
+
+/**
+ * gsk_subsurface_node_get_child:
+ * @node: (type GskSubsurfaceNode): a debug `GskRenderNode`
+ *
+ * Gets the child node that is getting drawn by the given @node.
+ *
+ * Returns: (transfer none): the child `GskRenderNode`
+ *
+ * Since: 4.14
+ */
+GskRenderNode *
+gsk_subsurface_node_get_child (const GskRenderNode *node)
+{
+  const GskSubsurfaceNode *self = (const GskSubsurfaceNode *) node;
+
+  return self->child;
+}
+
+/**
+ * gsk_subsurface_node_get_subsurface: (skip)
+ * @node: (type GskDebugNode): a debug `GskRenderNode`
+ *
+ * Gets the subsurface that was set on this node
+ *
+ * Returns: (transfer none) (nullable): the subsurface
+ *
+ * Since: 4.14
+ */
+gpointer
+gsk_subsurface_node_get_subsurface (const GskRenderNode *node)
+{
+  const GskSubsurfaceNode *self = (const GskSubsurfaceNode *) node;
+
+  return self->subsurface;
+}
+
+/* }}} */
 
 GType gsk_render_node_types[GSK_RENDER_NODE_TYPE_N_TYPES];
 
@@ -5331,6 +8745,7 @@ GSK_DEFINE_RENDER_NODE_TYPE (gsk_repeating_radial_gradient_node, GSK_REPEATING_R
 GSK_DEFINE_RENDER_NODE_TYPE (gsk_conic_gradient_node, GSK_CONIC_GRADIENT_NODE)
 GSK_DEFINE_RENDER_NODE_TYPE (gsk_border_node, GSK_BORDER_NODE)
 GSK_DEFINE_RENDER_NODE_TYPE (gsk_texture_node, GSK_TEXTURE_NODE)
+GSK_DEFINE_RENDER_NODE_TYPE (gsk_texture_scale_node, GSK_TEXTURE_SCALE_NODE)
 GSK_DEFINE_RENDER_NODE_TYPE (gsk_inset_shadow_node, GSK_INSET_SHADOW_NODE)
 GSK_DEFINE_RENDER_NODE_TYPE (gsk_outset_shadow_node, GSK_OUTSET_SHADOW_NODE)
 GSK_DEFINE_RENDER_NODE_TYPE (gsk_transform_node, GSK_TRANSFORM_NODE)
@@ -5339,422 +8754,180 @@ GSK_DEFINE_RENDER_NODE_TYPE (gsk_color_matrix_node, GSK_COLOR_MATRIX_NODE)
 GSK_DEFINE_RENDER_NODE_TYPE (gsk_repeat_node, GSK_REPEAT_NODE)
 GSK_DEFINE_RENDER_NODE_TYPE (gsk_clip_node, GSK_CLIP_NODE)
 GSK_DEFINE_RENDER_NODE_TYPE (gsk_rounded_clip_node, GSK_ROUNDED_CLIP_NODE)
+GSK_DEFINE_RENDER_NODE_TYPE (gsk_fill_node, GSK_FILL_NODE)
+GSK_DEFINE_RENDER_NODE_TYPE (gsk_stroke_node, GSK_STROKE_NODE)
 GSK_DEFINE_RENDER_NODE_TYPE (gsk_shadow_node, GSK_SHADOW_NODE)
 GSK_DEFINE_RENDER_NODE_TYPE (gsk_blend_node, GSK_BLEND_NODE)
 GSK_DEFINE_RENDER_NODE_TYPE (gsk_cross_fade_node, GSK_CROSS_FADE_NODE)
 GSK_DEFINE_RENDER_NODE_TYPE (gsk_text_node, GSK_TEXT_NODE)
 GSK_DEFINE_RENDER_NODE_TYPE (gsk_blur_node, GSK_BLUR_NODE)
+GSK_DEFINE_RENDER_NODE_TYPE (gsk_mask_node, GSK_MASK_NODE)
 GSK_DEFINE_RENDER_NODE_TYPE (gsk_gl_shader_node, GSK_GL_SHADER_NODE)
 GSK_DEFINE_RENDER_NODE_TYPE (gsk_debug_node, GSK_DEBUG_NODE)
+GSK_DEFINE_RENDER_NODE_TYPE (gsk_subsurface_node, GSK_SUBSURFACE_NODE)
 
 static void
 gsk_render_node_init_types_once (void)
 {
-  {
-    const GskRenderNodeTypeInfo node_info =
-    {
-      GSK_CONTAINER_NODE,
-      sizeof (GskContainerNode),
-      NULL,
-      gsk_container_node_finalize,
-      gsk_container_node_draw,
-      NULL,
-      gsk_container_node_diff,
-    };
+  GType node_type;
 
-    GType node_type = gsk_render_node_type_register_static (I_("GskContainerNode"), &node_info);
-    gsk_render_node_types[GSK_CONTAINER_NODE] = node_type;
-  }
+  node_type = gsk_render_node_type_register_static (I_("GskContainerNode"),
+                                                    sizeof (GskContainerNode),
+                                                    gsk_container_node_class_init);
+  gsk_render_node_types[GSK_CONTAINER_NODE] = node_type;
 
-  {
-    const GskRenderNodeTypeInfo node_info =
-    {
-      GSK_CAIRO_NODE,
-      sizeof (GskCairoNode),
-      NULL,
-      gsk_cairo_node_finalize,
-      gsk_cairo_node_draw,
-      NULL,
-      NULL,
-    };
+  node_type = gsk_render_node_type_register_static (I_("GskCairoNode"),
+                                                    sizeof (GskCairoNode),
+                                                    gsk_cairo_node_class_init);
+  gsk_render_node_types[GSK_CAIRO_NODE] = node_type;
 
-    GType node_type = gsk_render_node_type_register_static (I_("GskCairoNode"), &node_info);
-    gsk_render_node_types[GSK_CAIRO_NODE] = node_type;
-  }
+  node_type = gsk_render_node_type_register_static (I_("GskColorNode"),
+                                                    sizeof (GskColorNode),
+                                                    gsk_color_node_class_init);
+  gsk_render_node_types[GSK_COLOR_NODE] = node_type;
 
-  {
-    const GskRenderNodeTypeInfo node_info =
-    {
-      GSK_COLOR_NODE,
-      sizeof (GskColorNode),
-      NULL,
-      NULL,
-      gsk_color_node_draw,
-      NULL,
-      gsk_color_node_diff,
-    };
+  node_type = gsk_render_node_type_register_static (I_("GskLinearGradientNode"),
+                                                    sizeof (GskLinearGradientNode),
+                                                    gsk_linear_gradient_node_class_init);
+  gsk_render_node_types[GSK_LINEAR_GRADIENT_NODE] = node_type;
 
-    GType node_type = gsk_render_node_type_register_static (I_("GskColorNode"), &node_info);
-    gsk_render_node_types[GSK_COLOR_NODE] = node_type;
-  }
+  node_type = gsk_render_node_type_register_static (I_("GskRepeatingLinearGradientNode"),
+                                                    sizeof (GskLinearGradientNode),
+                                                    gsk_repeating_linear_gradient_node_class_init);
+  gsk_render_node_types[GSK_REPEATING_LINEAR_GRADIENT_NODE] = node_type;
 
-  {
-    const GskRenderNodeTypeInfo node_info =
-    {
-      GSK_LINEAR_GRADIENT_NODE,
-      sizeof (GskLinearGradientNode),
-      NULL,
-      gsk_linear_gradient_node_finalize,
-      gsk_linear_gradient_node_draw,
-      NULL,
-      gsk_linear_gradient_node_diff,
-    };
+  node_type = gsk_render_node_type_register_static (I_("GskRadialGradientNode"),
+                                                    sizeof (GskRadialGradientNode),
+                                                    gsk_radial_gradient_node_class_init);
+  gsk_render_node_types[GSK_RADIAL_GRADIENT_NODE] = node_type;
 
-    GType node_type = gsk_render_node_type_register_static (I_("GskLinearGradientNode"), &node_info);
-    gsk_render_node_types[GSK_LINEAR_GRADIENT_NODE] = node_type;
-  }
+  node_type = gsk_render_node_type_register_static (I_("GskRepeatingRadialGradientNode"),
+                                                    sizeof (GskRadialGradientNode),
+                                                    gsk_repeating_radial_gradient_node_class_init);
+  gsk_render_node_types[GSK_REPEATING_RADIAL_GRADIENT_NODE] = node_type;
 
-  {
-    const GskRenderNodeTypeInfo node_info =
-    {
-      GSK_REPEATING_LINEAR_GRADIENT_NODE,
-      sizeof (GskLinearGradientNode),
-      NULL,
-      gsk_linear_gradient_node_finalize,
-      gsk_linear_gradient_node_draw,
-      NULL,
-      gsk_linear_gradient_node_diff,
-    };
+  node_type = gsk_render_node_type_register_static (I_("GskConicGradientNode"),
+                                                    sizeof (GskConicGradientNode),
+                                                    gsk_conic_gradient_node_class_init);
+  gsk_render_node_types[GSK_CONIC_GRADIENT_NODE] = node_type;
 
-    GType node_type = gsk_render_node_type_register_static (I_("GskRepeatingLinearGradientNode"), &node_info);
-    gsk_render_node_types[GSK_REPEATING_LINEAR_GRADIENT_NODE] = node_type;
-  }
+  node_type = gsk_render_node_type_register_static (I_("GskBorderNode"),
+                                                    sizeof (GskBorderNode),
+                                                    gsk_border_node_class_init);
+  gsk_render_node_types[GSK_BORDER_NODE] = node_type;
 
-  {
-    const GskRenderNodeTypeInfo node_info =
-    {
-      GSK_RADIAL_GRADIENT_NODE,
-      sizeof (GskRadialGradientNode),
-      NULL,
-      gsk_radial_gradient_node_finalize,
-      gsk_radial_gradient_node_draw,
-      NULL,
-      gsk_radial_gradient_node_diff,
-    };
+  node_type = gsk_render_node_type_register_static (I_("GskTextureNode"),
+                                                    sizeof (GskTextureNode),
+                                                    gsk_texture_node_class_init);
+  gsk_render_node_types[GSK_TEXTURE_NODE] = node_type;
 
-    GType node_type = gsk_render_node_type_register_static (I_("GskRadialGradientNode"), &node_info);
-    gsk_render_node_types[GSK_RADIAL_GRADIENT_NODE] = node_type;
-  }
+  node_type = gsk_render_node_type_register_static (I_("GskTextureScaleNode"),
+                                                    sizeof (GskTextureScaleNode),
+                                                    gsk_texture_scale_node_class_init);
+  gsk_render_node_types[GSK_TEXTURE_SCALE_NODE] = node_type;
 
-  {
-    const GskRenderNodeTypeInfo node_info =
-    {
-      GSK_REPEATING_RADIAL_GRADIENT_NODE,
-      sizeof (GskRadialGradientNode),
-      NULL,
-      gsk_radial_gradient_node_finalize,
-      gsk_radial_gradient_node_draw,
-      NULL,
-      gsk_radial_gradient_node_diff,
-    };
+  node_type = gsk_render_node_type_register_static (I_("GskInsetShadowNode"),
+                                                    sizeof (GskInsetShadowNode),
+                                                    gsk_inset_shadow_node_class_init);
+  gsk_render_node_types[GSK_INSET_SHADOW_NODE] = node_type;
 
-    GType node_type = gsk_render_node_type_register_static (I_("GskRepeatingRadialGradientNode"), &node_info);
-    gsk_render_node_types[GSK_REPEATING_RADIAL_GRADIENT_NODE] = node_type;
-  }
+  node_type = gsk_render_node_type_register_static (I_("GskOutsetShadowNode"),
+                                                    sizeof (GskOutsetShadowNode),
+                                                    gsk_outset_shadow_node_class_init);
+  gsk_render_node_types[GSK_OUTSET_SHADOW_NODE] = node_type;
 
-  {
-    const GskRenderNodeTypeInfo node_info =
-    {
-      GSK_CONIC_GRADIENT_NODE,
-      sizeof (GskConicGradientNode),
-      NULL,
-      gsk_conic_gradient_node_finalize,
-      gsk_conic_gradient_node_draw,
-      NULL,
-      gsk_conic_gradient_node_diff,
-    };
+  node_type = gsk_render_node_type_register_static (I_("GskTransformNode"),
+                                                    sizeof (GskTransformNode),
+                                                    gsk_transform_node_class_init);
+  gsk_render_node_types[GSK_TRANSFORM_NODE] = node_type;
 
-    GType node_type = gsk_render_node_type_register_static (I_("GskConicGradientNode"), &node_info);
-    gsk_render_node_types[GSK_CONIC_GRADIENT_NODE] = node_type;
-  }
+  node_type = gsk_render_node_type_register_static (I_("GskOpacityNode"),
+                                                    sizeof (GskOpacityNode),
+                                                    gsk_opacity_node_class_init);
+  gsk_render_node_types[GSK_OPACITY_NODE] = node_type;
 
-  {
-    const GskRenderNodeTypeInfo node_info =
-    {
-      GSK_BORDER_NODE,
-      sizeof (GskBorderNode),
-      NULL,
-      NULL,
-      gsk_border_node_draw,
-      NULL,
-      gsk_border_node_diff,
-    };
+  node_type = gsk_render_node_type_register_static (I_("GskColorMatrixNode"),
+                                                    sizeof (GskColorMatrixNode),
+                                                    gsk_color_matrix_node_class_init);
+  gsk_render_node_types[GSK_COLOR_MATRIX_NODE] = node_type;
 
-    GType node_type = gsk_render_node_type_register_static (I_("GskBorderNode"), &node_info);
-    gsk_render_node_types[GSK_BORDER_NODE] = node_type;
-  }
+  node_type = gsk_render_node_type_register_static (I_("GskRepeatNode"),
+                                                    sizeof (GskRepeatNode),
+                                                    gsk_repeat_node_class_init);
+  gsk_render_node_types[GSK_REPEAT_NODE] = node_type;
 
-  {
-    const GskRenderNodeTypeInfo node_info =
-    {
-      GSK_TEXTURE_NODE,
-      sizeof (GskTextureNode),
-      NULL,
-      gsk_texture_node_finalize,
-      gsk_texture_node_draw,
-      NULL,
-      gsk_texture_node_diff,
-    };
+  node_type = gsk_render_node_type_register_static (I_("GskClipNode"),
+                                                    sizeof (GskClipNode),
+                                                    gsk_clip_node_class_init);
+  gsk_render_node_types[GSK_CLIP_NODE] = node_type;
 
-    GType node_type = gsk_render_node_type_register_static (I_("GskTextureNode"), &node_info);
-    gsk_render_node_types[GSK_TEXTURE_NODE] = node_type;
-  }
+  node_type = gsk_render_node_type_register_static (I_("GskRoundedClipNode"),
+                                                    sizeof (GskRoundedClipNode),
+                                                    gsk_rounded_clip_node_class_init);
+  gsk_render_node_types[GSK_ROUNDED_CLIP_NODE] = node_type;
 
-  {
-    const GskRenderNodeTypeInfo node_info =
-    {
-      GSK_INSET_SHADOW_NODE,
-      sizeof (GskInsetShadowNode),
-      NULL,
-      NULL,
-      gsk_inset_shadow_node_draw,
-      NULL,
-      gsk_inset_shadow_node_diff,
-    };
+  node_type = gsk_render_node_type_register_static (I_("GskShadowNode"),
+                                                    sizeof (GskShadowNode),
+                                                    gsk_shadow_node_class_init);
+  gsk_render_node_types[GSK_SHADOW_NODE] = node_type;
 
-    GType node_type = gsk_render_node_type_register_static (I_("GskInsetShadowNode"), &node_info);
-    gsk_render_node_types[GSK_INSET_SHADOW_NODE] = node_type;
-  }
+  node_type = gsk_render_node_type_register_static (I_("GskBlendNode"),
+                                                    sizeof (GskBlendNode),
+                                                    gsk_blend_node_class_init);
+  gsk_render_node_types[GSK_BLEND_NODE] = node_type;
 
-  {
-    const GskRenderNodeTypeInfo node_info =
-    {
-      GSK_OUTSET_SHADOW_NODE,
-      sizeof (GskOutsetShadowNode),
-      NULL,
-      NULL,
-      gsk_outset_shadow_node_draw,
-      NULL,
-      gsk_outset_shadow_node_diff,
-    };
+  node_type = gsk_render_node_type_register_static (I_("GskCrossFadeNode"),
+                                                    sizeof (GskCrossFadeNode),
+                                                    gsk_cross_fade_node_class_init);
+  gsk_render_node_types[GSK_CROSS_FADE_NODE] = node_type;
 
-    GType node_type = gsk_render_node_type_register_static (I_("GskOutsetShadowNode"), &node_info);
-    gsk_render_node_types[GSK_OUTSET_SHADOW_NODE] = node_type;
-  }
+  node_type = gsk_render_node_type_register_static (I_("GskTextNode"),
+                                                    sizeof (GskTextNode),
+                                                    gsk_text_node_class_init);
+  gsk_render_node_types[GSK_TEXT_NODE] = node_type;
 
-  {
-    const GskRenderNodeTypeInfo node_info =
-    {
-      GSK_TRANSFORM_NODE,
-      sizeof (GskTransformNode),
-      NULL,
-      gsk_transform_node_finalize,
-      gsk_transform_node_draw,
-      gsk_transform_node_can_diff,
-      gsk_transform_node_diff,
-    };
+  node_type = gsk_render_node_type_register_static (I_("GskBlurNode"),
+                                                    sizeof (GskBlurNode),
+                                                    gsk_blur_node_class_init);
+  gsk_render_node_types[GSK_BLUR_NODE] = node_type;
 
-    GType node_type = gsk_render_node_type_register_static (I_("GskTransformNode"), &node_info);
-    gsk_render_node_types[GSK_TRANSFORM_NODE] = node_type;
-  }
+  node_type = gsk_render_node_type_register_static (I_("GskMaskNode"),
+                                                    sizeof (GskMaskNode),
+                                                    gsk_mask_node_class_init);
+  gsk_render_node_types[GSK_MASK_NODE] = node_type;
 
-  {
-    const GskRenderNodeTypeInfo node_info =
-    {
-      GSK_OPACITY_NODE,
-      sizeof (GskOpacityNode),
-      NULL,
-      gsk_opacity_node_finalize,
-      gsk_opacity_node_draw,
-      NULL,
-      gsk_opacity_node_diff,
-    };
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+  node_type = gsk_render_node_type_register_static (I_("GskGLShaderNode"),
+                                                    sizeof (GskGLShaderNode),
+                                                    gsk_gl_shader_node_class_init);
+  gsk_render_node_types[GSK_GL_SHADER_NODE] = node_type;
+G_GNUC_END_IGNORE_DEPRECATIONS
 
-    GType node_type = gsk_render_node_type_register_static (I_("GskOpacityNode"), &node_info);
-    gsk_render_node_types[GSK_OPACITY_NODE] = node_type;
-  }
+  node_type = gsk_render_node_type_register_static (I_("GskDebugNode"),
+                                                    sizeof (GskDebugNode),
+                                                    gsk_debug_node_class_init);
+  gsk_render_node_types[GSK_DEBUG_NODE] = node_type;
 
-  {
-    const GskRenderNodeTypeInfo node_info =
-    {
-      GSK_COLOR_MATRIX_NODE,
-      sizeof (GskColorMatrixNode),
-      NULL,
-      gsk_color_matrix_node_finalize,
-      gsk_color_matrix_node_draw,
-      NULL,
-      gsk_color_matrix_node_diff,
-    };
+  node_type = gsk_render_node_type_register_static (I_("GskFillNode"),
+                                                    sizeof (GskFillNode),
+                                                    gsk_fill_node_class_init);
+  gsk_render_node_types[GSK_FILL_NODE] = node_type;
 
-    GType node_type = gsk_render_node_type_register_static (I_("GskColorMatrixNode"), &node_info);
-    gsk_render_node_types[GSK_COLOR_MATRIX_NODE] = node_type;
-  }
+  node_type = gsk_render_node_type_register_static (I_("GskStrokeNode"),
+                                                    sizeof (GskStrokeNode),
+                                                    gsk_stroke_node_class_init);
+  gsk_render_node_types[GSK_STROKE_NODE] = node_type;
 
-  {
-    const GskRenderNodeTypeInfo node_info =
-    {
-      GSK_REPEAT_NODE,
-      sizeof (GskRepeatNode),
-      NULL,
-      gsk_repeat_node_finalize,
-      gsk_repeat_node_draw,
-      NULL,
-      NULL,
-    };
-
-    GType node_type = gsk_render_node_type_register_static (I_("GskRepeatNode"), &node_info);
-    gsk_render_node_types[GSK_REPEAT_NODE] = node_type;
-  }
-
-  {
-    const GskRenderNodeTypeInfo node_info =
-    {
-      GSK_CLIP_NODE,
-      sizeof (GskClipNode),
-      NULL,
-      gsk_clip_node_finalize,
-      gsk_clip_node_draw,
-      NULL,
-      gsk_clip_node_diff,
-    };
-
-    GType node_type = gsk_render_node_type_register_static (I_("GskClipNode"), &node_info);
-    gsk_render_node_types[GSK_CLIP_NODE] = node_type;
-  }
-
-  {
-    const GskRenderNodeTypeInfo node_info =
-    {
-      GSK_ROUNDED_CLIP_NODE,
-      sizeof (GskRoundedClipNode),
-      NULL,
-      gsk_rounded_clip_node_finalize,
-      gsk_rounded_clip_node_draw,
-      NULL,
-      gsk_rounded_clip_node_diff,
-    };
-
-    GType node_type = gsk_render_node_type_register_static (I_("GskRoundedClipNode"), &node_info);
-    gsk_render_node_types[GSK_ROUNDED_CLIP_NODE] = node_type;
-  }
-
-  {
-    const GskRenderNodeTypeInfo node_info =
-    {
-      GSK_SHADOW_NODE,
-      sizeof (GskShadowNode),
-      NULL,
-      gsk_shadow_node_finalize,
-      gsk_shadow_node_draw,
-      NULL,
-      gsk_shadow_node_diff,
-    };
-
-    GType node_type = gsk_render_node_type_register_static (I_("GskShadowNode"), &node_info);
-    gsk_render_node_types[GSK_SHADOW_NODE] = node_type;
-  }
-
-  {
-    const GskRenderNodeTypeInfo node_info =
-    {
-      GSK_BLEND_NODE,
-      sizeof (GskBlendNode),
-      NULL,
-      gsk_blend_node_finalize,
-      gsk_blend_node_draw,
-      NULL,
-      gsk_blend_node_diff,
-    };
-
-    GType node_type = gsk_render_node_type_register_static (I_("GskBlendNode"), &node_info);
-    gsk_render_node_types[GSK_BLEND_NODE] = node_type;
-  }
-
-  {
-    const GskRenderNodeTypeInfo node_info =
-    {
-      GSK_CROSS_FADE_NODE,
-      sizeof (GskCrossFadeNode),
-      NULL,
-      gsk_cross_fade_node_finalize,
-      gsk_cross_fade_node_draw,
-      NULL,
-      gsk_cross_fade_node_diff,
-    };
-
-    GType node_type = gsk_render_node_type_register_static (I_("GskCrossFadeNode"), &node_info);
-    gsk_render_node_types[GSK_CROSS_FADE_NODE] = node_type;
-  }
-
-  {
-    const GskRenderNodeTypeInfo node_info =
-    {
-      GSK_TEXT_NODE,
-      sizeof (GskTextNode),
-      NULL,
-      gsk_text_node_finalize,
-      gsk_text_node_draw,
-      NULL,
-      gsk_text_node_diff,
-    };
-
-    GType node_type = gsk_render_node_type_register_static (I_("GskTextNode"), &node_info);
-    gsk_render_node_types[GSK_TEXT_NODE] = node_type;
-  }
-
-  {
-    const GskRenderNodeTypeInfo node_info =
-    {
-      GSK_BLUR_NODE,
-      sizeof (GskBlurNode),
-      NULL,
-      gsk_blur_node_finalize,
-      gsk_blur_node_draw,
-      NULL,
-      gsk_blur_node_diff,
-    };
-
-    GType node_type = gsk_render_node_type_register_static (I_("GskBlurNode"), &node_info);
-    gsk_render_node_types[GSK_BLUR_NODE] = node_type;
-  }
-
-  {
-    const GskRenderNodeTypeInfo node_info =
-    {
-      GSK_GL_SHADER_NODE,
-      sizeof (GskGLShaderNode),
-      NULL,
-      gsk_gl_shader_node_finalize,
-      gsk_gl_shader_node_draw,
-      NULL,
-      gsk_gl_shader_node_diff,
-    };
-
-    GType node_type = gsk_render_node_type_register_static (I_("GskGLShaderNode"), &node_info);
-    gsk_render_node_types[GSK_GL_SHADER_NODE] = node_type;
-  }
-
-  {
-    const GskRenderNodeTypeInfo node_info =
-    {
-      GSK_DEBUG_NODE,
-      sizeof (GskDebugNode),
-      NULL,
-      gsk_debug_node_finalize,
-      gsk_debug_node_draw,
-      gsk_debug_node_can_diff,
-      gsk_debug_node_diff,
-    };
-
-    GType node_type = gsk_render_node_type_register_static (I_("GskDebugNode"), &node_info);
-    gsk_render_node_types[GSK_DEBUG_NODE] = node_type;
-  }
+  node_type = gsk_render_node_type_register_static (I_("GskSubsurfaceNode"),
+                                                    sizeof (GskSubsurfaceNode),
+                                                    gsk_subsurface_node_class_init);
+  gsk_render_node_types[GSK_SUBSURFACE_NODE] = node_type;
 }
 
 static void
-gsk_render_node_content_serializer_finish (GObject      *source,
-                                           GAsyncResult *result,
-                                           gpointer      serializer)
+gsk_render_node_serialize_bytes_finish (GObject      *source,
+                                        GAsyncResult *result,
+                                        gpointer      serializer)
 {
   GOutputStream *stream = G_OUTPUT_STREAM (source);
   GError *error = NULL;
@@ -5766,16 +8939,11 @@ gsk_render_node_content_serializer_finish (GObject      *source,
 }
 
 static void
-gsk_render_node_content_serializer (GdkContentSerializer *serializer)
+gsk_render_node_serialize_bytes (GdkContentSerializer *serializer,
+                                 GBytes               *bytes)
 {
   GInputStream *input;
-  const GValue *value;
-  GskRenderNode *node;
-  GBytes *bytes;
 
-  value = gdk_content_serializer_get_value (serializer);
-  node = gsk_value_get_render_node (value);
-  bytes = gsk_render_node_serialize (node);
   input = g_memory_input_stream_new_from_bytes (bytes);
 
   g_output_stream_splice_async (gdk_content_serializer_get_output_stream (serializer),
@@ -5783,16 +8951,111 @@ gsk_render_node_content_serializer (GdkContentSerializer *serializer)
                                 G_OUTPUT_STREAM_SPLICE_CLOSE_SOURCE,
                                 gdk_content_serializer_get_priority (serializer),
                                 gdk_content_serializer_get_cancellable (serializer),
-                                gsk_render_node_content_serializer_finish,
+                                gsk_render_node_serialize_bytes_finish,
                                 serializer);
   g_object_unref (input);
   g_bytes_unref (bytes);
 }
 
+#ifdef CAIRO_HAS_SVG_SURFACE
+static cairo_status_t
+gsk_render_node_cairo_serializer_write (gpointer             user_data,
+                                        const unsigned char *data,
+                                        unsigned int         length)
+{
+  g_byte_array_append (user_data, data, length);
+
+  return CAIRO_STATUS_SUCCESS;
+}
+
+static void
+gsk_render_node_svg_serializer (GdkContentSerializer *serializer)
+{
+  GskRenderNode *node;
+  cairo_surface_t *surface;
+  cairo_t *cr;
+  graphene_rect_t bounds;
+  GByteArray *array;
+
+  node = gsk_value_get_render_node (gdk_content_serializer_get_value (serializer));
+  gsk_render_node_get_bounds (node, &bounds);
+  array = g_byte_array_new ();
+
+  surface = cairo_svg_surface_create_for_stream (gsk_render_node_cairo_serializer_write,
+                                                 array,
+                                                 bounds.size.width,
+                                                 bounds.size.height);
+  cairo_svg_surface_set_document_unit (surface, CAIRO_SVG_UNIT_PX);
+  cairo_surface_set_device_offset (surface, -bounds.origin.x, -bounds.origin.y);
+
+  cr = cairo_create (surface);
+  gsk_render_node_draw (node, cr);
+  cairo_destroy (cr);
+
+  cairo_surface_finish (surface);
+  if (cairo_surface_status (surface) == CAIRO_STATUS_SUCCESS)
+    {
+      gsk_render_node_serialize_bytes (serializer, g_byte_array_free_to_bytes (array));
+    }
+  else
+    {
+      GError *error = g_error_new_literal (G_IO_ERROR, G_IO_ERROR_FAILED,
+                                           cairo_status_to_string (cairo_surface_status (surface)));
+      gdk_content_serializer_return_error (serializer, error);
+      g_byte_array_unref (array);
+    }
+  cairo_surface_destroy (surface);
+}
+#endif
+
+static void
+gsk_render_node_png_serializer (GdkContentSerializer *serializer)
+{
+  GskRenderNode *node;
+  GdkTexture *texture;
+  GskRenderer *renderer;
+  GBytes *bytes;
+
+  node = gsk_value_get_render_node (gdk_content_serializer_get_value (serializer));
+
+  renderer = gsk_gl_renderer_new ();
+  if (!gsk_renderer_realize (renderer, NULL, NULL))
+    {
+      g_object_unref (renderer);
+      renderer = gsk_cairo_renderer_new ();
+      if (!gsk_renderer_realize (renderer, NULL, NULL))
+        {
+          g_assert_not_reached ();
+        }
+    }
+  texture = gsk_renderer_render_texture (renderer, node, NULL);
+  gsk_renderer_unrealize (renderer);
+  g_object_unref (renderer);
+
+  bytes = gdk_texture_save_to_png_bytes (texture);
+  g_object_unref (texture);
+
+  gsk_render_node_serialize_bytes (serializer, bytes);
+}
+
+static void
+gsk_render_node_content_serializer (GdkContentSerializer *serializer)
+{
+  const GValue *value;
+  GskRenderNode *node;
+  GBytes *bytes;
+
+  value = gdk_content_serializer_get_value (serializer);
+  node = gsk_value_get_render_node (value);
+  bytes = gsk_render_node_serialize (node);
+
+  gsk_render_node_serialize_bytes (serializer, bytes);
+}
+
 static void
 gsk_render_node_content_deserializer_finish (GObject      *source,
-                              GAsyncResult *result,
-                              gpointer      deserializer)
+                                             GAsyncResult *result,
+                                             gpointer      deserializer)
 {
   GOutputStream *stream = G_OUTPUT_STREAM (source);
   GError *error = NULL;
@@ -5856,6 +9119,18 @@ gsk_render_node_init_content_serializers (void)
                                    gsk_render_node_content_serializer,
                                    NULL,
                                    NULL);
+#ifdef CAIRO_HAS_SVG_SURFACE
+  gdk_content_register_serializer (GSK_TYPE_RENDER_NODE,
+                                   "image/svg+xml",
+                                   gsk_render_node_svg_serializer,
+                                   NULL,
+                                   NULL);
+#endif
+  gdk_content_register_serializer (GSK_TYPE_RENDER_NODE,
+                                   "image/png",
+                                   gsk_render_node_png_serializer,
+                                   NULL,
+                                   NULL);
 
   gdk_content_register_deserializer ("application/x-gtk-render-node",
                                      GSK_TYPE_RENDER_NODE,
@@ -5882,3 +9157,5 @@ gsk_render_node_init_types (void)
       g_once_init_leave (&register_types__volatile, initialized);
     }
 }
+
+/* vim:set foldmethod=marker: */

@@ -29,6 +29,7 @@
 #include "gtkadjustment.h"
 #include "gtkadjustmentprivate.h"
 #include "gtkbuildable.h"
+#include "gtkbuilderprivate.h"
 #include "gtkdragsourceprivate.h"
 #include "gtkeventcontrollermotion.h"
 #include "gtkeventcontrollerscroll.h"
@@ -48,7 +49,8 @@
 #include "gtkscrollbar.h"
 #include "gtksettingsprivate.h"
 #include "gtksnapshot.h"
-#include "gtkstylecontextprivate.h"
+#include "gtkrenderbackgroundprivate.h"
+#include "gtkrenderborderprivate.h"
 #include "gtktypebuiltins.h"
 #include "gtkviewport.h"
 #include "gtkwidgetprivate.h"
@@ -58,7 +60,12 @@
 /**
  * GtkScrolledWindow:
  *
- * `GtkScrolledWindow` is a container that makes its child scrollable.
+ * Makes its child scrollable.
+ *
+ * <picture>
+ *   <source srcset="scrolledwindow-dark.png" media="(prefers-color-scheme: dark)">
+ *   <img alt="An example GtkScrolledWindow" src="scrolledwindow.png">
+ * </picture>
  *
  * It does so using either internally added scrollbars or externally
  * associated adjustments, and optionally draws a frame around the child.
@@ -72,24 +79,7 @@
  * just add any child widget and not worry about the details.
  *
  * If [method@Gtk.ScrolledWindow.set_child] has added a `GtkViewport` for you,
- * you can remove both your added child widget from the `GtkViewport`, and the
- * `GtkViewport` from the `GtkScrolledWindow`, like this:
- *
- * ```c
- * GtkWidget *scrolled_window = gtk_scrolled_window_new ();
- * GtkWidget *child_widget = gtk_button_new ();
- *
- * // GtkButton is not a GtkScrollable, so GtkScrolledWindow will automatically
- * // add a GtkViewport.
- * gtk_box_append (GTK_BOX (scrolled_window), child_widget);
- *
- * // Either of these will result in child_widget being unparented:
- * gtk_box_remove (GTK_BOX (scrolled_window), child_widget);
- * // or
- * gtk_box_remove (GTK_BOX (scrolled_window),
- *                       gtk_bin_get_child (GTK_BIN (scrolled_window)));
- * ```
- *
+ * it will be automatically removed when you unset the child.
  * Unless [property@Gtk.ScrolledWindow:hscrollbar-policy] and
  * [property@Gtk.ScrolledWindow:vscrollbar-policy] are %GTK_POLICY_NEVER or
  * %GTK_POLICY_EXTERNAL, `GtkScrolledWindow` adds internal `GtkScrollbar` widgets
@@ -121,6 +111,12 @@
  * can be turned off with the [property@Gtk.ScrolledWindow:overlay-scrolling]
  * property.
  *
+ * # Shortcuts and Gestures
+ *
+ * The following signals have default keybindings:
+ *
+ * - [signal@Gtk.ScrolledWindow::scroll-child]
+ *
  * # CSS nodes
  *
  * `GtkScrolledWindow` has a main CSS node with name scrolledwindow.
@@ -140,9 +136,11 @@
  *
  * # Accessibility
  *
- * `GtkScrolledWindow` uses the %GTK_ACCESSIBLE_ROLE_GROUP role.
+ * Until GTK 4.10, `GtkScrolledWindow` used the [enum@Gtk.AccessibleRole.group] role.
+ *
+ * Starting from GTK 4.12, `GtkScrolledWindow` uses the [enum@Gtk.AccessibleRole.generic]
+ * role.
  */
-
 
 /* scrolled window policy and size requisition handling:
  *
@@ -290,7 +288,6 @@ typedef struct
   double drag_start_y;
 
   guint                  kinetic_scrolling         : 1;
-  guint                  in_drag                   : 1;
 
   guint                  deceleration_id;
 
@@ -427,9 +424,14 @@ gtk_scrolled_window_buildable_add_child (GtkBuildable *buildable,
                                          const char   *type)
 {
   if (GTK_IS_WIDGET (child))
-    gtk_scrolled_window_set_child (GTK_SCROLLED_WINDOW(buildable), GTK_WIDGET (child));
+    {
+      gtk_buildable_child_deprecation_warning (buildable, builder, NULL, "child");
+      gtk_scrolled_window_set_child (GTK_SCROLLED_WINDOW (buildable), GTK_WIDGET (child));
+    }
   else
-    parent_buildable_iface->add_child (buildable, builder, child, type);
+    {
+      parent_buildable_iface->add_child (buildable, builder, child, type);
+    }
 }
 
 static void
@@ -448,7 +450,7 @@ add_scroll_binding (GtkWidgetClass *widget_class,
                     gboolean        horizontal)
 {
   guint keypad_keyval = keyval - GDK_KEY_Left + GDK_KEY_KP_Left;
-  
+
   gtk_widget_class_add_binding_signal (widget_class,
                                        keyval, mask,
                                        "scroll-child",
@@ -566,10 +568,23 @@ gtk_scrolled_window_get_request_mode (GtkWidget *widget)
   GtkScrolledWindow *scrolled_window = GTK_SCROLLED_WINDOW (widget);
   GtkScrolledWindowPrivate *priv = gtk_scrolled_window_get_instance_private (scrolled_window);
 
-  if (priv->child)
-    return gtk_widget_get_request_mode (priv->child);
-  else
+  if (!priv->child || !gtk_widget_get_visible (priv->child))
     return GTK_SIZE_REQUEST_CONSTANT_SIZE;
+
+  /* In many cases, we can actually get away with reporting constant-size,
+   * so try to do that unless our reported size actually depends on the
+   * child's size *and* the for_size we pass to the child depends on the
+   * for_size passed to us.
+   */
+  if ((priv->hscrollbar_policy == GTK_POLICY_NEVER &&
+       priv->vscrollbar_policy == GTK_POLICY_NEVER) ||
+      (priv->hscrollbar_policy == GTK_POLICY_NEVER &&
+       priv->propagate_natural_height) ||
+      (priv->vscrollbar_policy == GTK_POLICY_NEVER &&
+       priv->propagate_natural_width))
+    return gtk_widget_get_request_mode (priv->child);
+
+  return GTK_SIZE_REQUEST_CONSTANT_SIZE;
 }
 
 static void
@@ -598,24 +613,24 @@ gtk_scrolled_window_class_init (GtkScrolledWindowClass *class)
   class->move_focus_out = gtk_scrolled_window_move_focus_out;
 
   /**
-   * GtkScrolleWindow:hadjustment: (attributes org.gtk.Property.get=gtk_scrolled_window_get_hadjustment org.gtk.Property.set=gtk_scrolled_window_set_hadjustment)
+   * GtkScrolledWindow:hadjustment:
    *
    * The `GtkAdjustment` for the horizontal position.
    */
   properties[PROP_HADJUSTMENT] =
       g_param_spec_object ("hadjustment", NULL, NULL,
                            GTK_TYPE_ADJUSTMENT,
-                           GTK_PARAM_READWRITE|G_PARAM_CONSTRUCT);
+                           GTK_PARAM_READWRITE|G_PARAM_CONSTRUCT|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkScrolleWindow:vadjustment: (attributes org.gtk.Property.get=gtk_scrolled_window_get_vadjustment org.gtk.Property.set=gtk_scrolled_window_set_vadjustment)
+   * GtkScrolledWindow:vadjustment:
    *
    * The `GtkAdjustment` for the vertical position.
    */
   properties[PROP_VADJUSTMENT] =
       g_param_spec_object ("vadjustment", NULL, NULL,
                            GTK_TYPE_ADJUSTMENT,
-                           GTK_PARAM_READWRITE|G_PARAM_CONSTRUCT);
+                           GTK_PARAM_READWRITE|G_PARAM_CONSTRUCT|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
    * GtkScrolledWindow:hscrollbar-policy:
@@ -646,7 +661,7 @@ gtk_scrolled_window_class_init (GtkScrolledWindowClass *class)
                         GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkScrolledWindow:window-placement: (attributes org.gtk.Property.get=gtk_scrolled_window_get_placement org.gtk.Property.set=gtk_scrolled_window_set_placement)
+   * GtkScrolledWindow:window-placement: (getter get_placement) (setter set_placement)
    *
    * Where the contents are located with respect to the scrollbars.
    */
@@ -657,7 +672,7 @@ gtk_scrolled_window_class_init (GtkScrolledWindowClass *class)
                         GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkScrolledWindow:has-frame: (attributes org.gtk.Property.get=gtk_scrolled_window_get_has_frame org.gtk.Property.set=gtk_scrolled_window_set_has_frame)
+   * GtkScrolledWindow:has-frame:
    *
    * Whether to draw a frame around the contents.
    */
@@ -667,7 +682,7 @@ gtk_scrolled_window_class_init (GtkScrolledWindowClass *class)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkScrolledWindow:min-content-width: (attributes org.gtk.Property.get=gtk_scrolled_window_get_min_content_width org.gtk.Property.set=gtk_scrolled_window_set_min_content_width)
+   * GtkScrolledWindow:min-content-width:
    *
    * The minimum content width of @scrolled_window.
    */
@@ -677,7 +692,7 @@ gtk_scrolled_window_class_init (GtkScrolledWindowClass *class)
                         GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkScrolledWindow:min-content-height: (attributes org.gtk.Property.get=gtk_scrolled_window_get_min_content_height org.gtk.Property.set=gtk_scrolled_window_set_min_content_height)
+   * GtkScrolledWindow:min-content-height:
    *
    * The minimum content height of @scrolled_window.
    */
@@ -687,7 +702,7 @@ gtk_scrolled_window_class_init (GtkScrolledWindowClass *class)
                         GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkScrolledWindow:kinetic-scrolling: (attributes org.gtk.Property.get=gtk_scrolled_window_get_kinetic_scrolling org.gtk.Property.set=gtk_scrolled_window_set_kinetic_scrolling)
+   * GtkScrolledWindow:kinetic-scrolling:
    *
    * Whether kinetic scrolling is enabled or not.
    *
@@ -699,7 +714,7 @@ gtk_scrolled_window_class_init (GtkScrolledWindowClass *class)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkScrolledWindow:overlay-scrolling: (attributes org.gtk.Property.get=gtk_scrolled_window_get_overlay_scrolling org.gtk.Property.set=gtk_scrolled_window_set_overlay_scrolling)
+   * GtkScrolledWindow:overlay-scrolling:
    *
    * Whether overlay scrolling is enabled or not.
    *
@@ -716,7 +731,7 @@ gtk_scrolled_window_class_init (GtkScrolledWindowClass *class)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkScrolledWindow:max-content-width: (attributes org.gtk.Property.get=gtk_scrolled_window_get_max_content_width org.gtk.Property.set=gtk_scrolled_window_set_max_content_width)
+   * GtkScrolledWindow:max-content-width:
    *
    * The maximum content width of @scrolled_window.
    */
@@ -726,7 +741,7 @@ gtk_scrolled_window_class_init (GtkScrolledWindowClass *class)
                         GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkScrolledWindow:max-content-height: (attributes org.gtk.Property.get=gtk_scrolled_window_get_max_content_height org.gtk.Property.set=gtk_scrolled_window_set_max_content_height)
+   * GtkScrolledWindow:max-content-height:
    *
    * The maximum content height of @scrolled_window.
    */
@@ -736,7 +751,7 @@ gtk_scrolled_window_class_init (GtkScrolledWindowClass *class)
                         GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkScrolledWindow:propagate-natural-width: (attributes org.gtk.Property.get=gtk_scrolled_window_get_propagate_natural_width org.gtk.Property.set=gtk_scrolled_window_set_propagate_natural_width)
+   * GtkScrolledWindow:propagate-natural-width:
    *
    * Whether the natural width of the child should be calculated and propagated
    * through the scrolled window’s requested natural width.
@@ -750,7 +765,7 @@ gtk_scrolled_window_class_init (GtkScrolledWindowClass *class)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkScrolledWindow:propagate-natural-height: (attributes org.gtk.Property.get=gtk_scrolled_window_get_propagate_natural_height org.gtk.Property.set=gtk_scrolled_window_set_propagate_natural_height)
+   * GtkScrolledWindow:propagate-natural-height:
    *
    * Whether the natural height of the child should be calculated and propagated
    * through the scrolled window’s requested natural height.
@@ -764,9 +779,13 @@ gtk_scrolled_window_class_init (GtkScrolledWindowClass *class)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkScrolledWindow:child: (attributes org.gtk.Property.get=gtk_scrolled_window_get_child org.gtk.Property.set=gtk_scrolled_window_set_child)
+   * GtkScrolledWindow:child:
    *
    * The child widget.
+   *
+   * When setting this property, if the child widget does not implement
+   * [iface@Gtk.Scrollable], the scrolled window will add the child to
+   * a [class@Gtk.Viewport] and then set the viewport as the child.
    */
   properties[PROP_CHILD] =
       g_param_spec_object ("child", NULL, NULL,
@@ -788,6 +807,8 @@ gtk_scrolled_window_class_init (GtkScrolledWindowClass *class)
    *
    * The horizontal or vertical adjustment is updated which triggers a
    * signal that the scrolled window’s child may listen to and scroll itself.
+   *
+   * Returns: whether the scroll happened
    */
   signals[SCROLL_CHILD] =
     g_signal_new (I_("scroll-child"),
@@ -799,6 +820,9 @@ gtk_scrolled_window_class_init (GtkScrolledWindowClass *class)
                   G_TYPE_BOOLEAN, 2,
                   GTK_TYPE_SCROLL_TYPE,
                   G_TYPE_BOOLEAN);
+  g_signal_set_va_marshaller (signals[SCROLL_CHILD],
+                              G_TYPE_FROM_CLASS (gobject_class),
+                              _gtk_marshal_BOOLEAN__ENUM_BOOLEANv);
 
   /**
    * GtkScrolledWindow::move-focus-out:
@@ -812,8 +836,8 @@ gtk_scrolled_window_class_init (GtkScrolledWindowClass *class)
    * This is a [keybinding signal](class.SignalAction.html).
    *
    * The default bindings for this signal are
-   * `Ctrl + Tab` to move forward and `Ctrl + Shift + Tab` to
-   * move backward.
+   * <kbd>Ctrl</kbd>+<kbd>Tab</kbd> to move forward and
+   * <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Tab</kbd>` to move backward.
    */
   signals[MOVE_FOCUS_OUT] =
     g_signal_new (I_("move-focus-out"),
@@ -888,7 +912,7 @@ gtk_scrolled_window_class_init (GtkScrolledWindowClass *class)
   add_tab_bindings (widget_class, GDK_CONTROL_MASK | GDK_SHIFT_MASK, GTK_DIR_TAB_BACKWARD);
 
   gtk_widget_class_set_css_name (widget_class, I_("scrolledwindow"));
-  gtk_widget_class_set_accessible_role (widget_class, GTK_ACCESSIBLE_ROLE_GROUP);
+  gtk_widget_class_set_accessible_role (widget_class, GTK_ACCESSIBLE_ROLE_GENERIC);
 }
 
 static gboolean
@@ -923,7 +947,6 @@ scrolled_window_drag_begin_cb (GtkScrolledWindow *scrolled_window,
   GdkEventSequence *sequence;
   GtkWidget *event_widget;
 
-  priv->in_drag = FALSE;
   priv->drag_start_x = priv->unclamped_hadj_value;
   priv->drag_start_y = priv->unclamped_vadj_value;
   gtk_scrolled_window_cancel_deceleration (scrolled_window);
@@ -932,7 +955,7 @@ scrolled_window_drag_begin_cb (GtkScrolledWindow *scrolled_window,
 
   if (event_widget == priv->vscrollbar || event_widget == priv->hscrollbar ||
       (!may_hscroll (scrolled_window) && !may_vscroll (scrolled_window)))
-    gtk_gesture_set_sequence_state (gesture, sequence, GTK_EVENT_SEQUENCE_DENIED);
+    gtk_gesture_set_state (gesture, GTK_EVENT_SEQUENCE_DENIED);
 }
 
 static void
@@ -995,17 +1018,6 @@ scrolled_window_drag_update_cb (GtkScrolledWindow *scrolled_window,
 }
 
 static void
-scrolled_window_drag_end_cb (GtkScrolledWindow *scrolled_window,
-                             GdkEventSequence  *sequence,
-                             GtkGesture        *gesture)
-{
-  GtkScrolledWindowPrivate *priv = gtk_scrolled_window_get_instance_private (scrolled_window);
-
-  if (!priv->in_drag || !gtk_gesture_handles_sequence (gesture, sequence))
-    gtk_gesture_set_state (gesture, GTK_EVENT_SEQUENCE_DENIED);
-}
-
-static void
 gtk_scrolled_window_decelerate (GtkScrolledWindow *scrolled_window,
                                 double             x_velocity,
                                 double             y_velocity)
@@ -1050,18 +1062,13 @@ scrolled_window_long_press_cb (GtkScrolledWindow *scrolled_window,
                                double             y,
                                GtkGesture        *gesture)
 {
-  GdkEventSequence *sequence;
-
-  sequence = gtk_gesture_single_get_current_sequence (GTK_GESTURE_SINGLE (gesture));
-  gtk_gesture_set_sequence_state (gesture, sequence,
-                                  GTK_EVENT_SEQUENCE_DENIED);
+  gtk_gesture_set_state (gesture, GTK_EVENT_SEQUENCE_DENIED);
 }
 
 static void
 scrolled_window_long_press_cancelled_cb (GtkScrolledWindow *scrolled_window,
                                          GtkGesture        *gesture)
 {
-  GtkScrolledWindowPrivate *priv = gtk_scrolled_window_get_instance_private (scrolled_window);
   GdkEventSequence *sequence;
   GdkEvent *event;
   GdkEventType event_type;
@@ -1072,11 +1079,7 @@ scrolled_window_long_press_cancelled_cb (GtkScrolledWindow *scrolled_window,
 
   if (event_type == GDK_TOUCH_BEGIN ||
       event_type == GDK_BUTTON_PRESS)
-    gtk_gesture_set_sequence_state (gesture, sequence,
-                                    GTK_EVENT_SEQUENCE_DENIED);
-  else if (event_type != GDK_TOUCH_END &&
-           event_type != GDK_BUTTON_RELEASE)
-    priv->in_drag = TRUE;
+    gtk_gesture_set_state (gesture, GTK_EVENT_SEQUENCE_DENIED);
 }
 
 static void
@@ -1238,6 +1241,10 @@ captured_scroll_cb (GtkEventControllerScroll *scroll,
     gtk_scrolled_window_get_instance_private (scrolled_window);
 
   gtk_scrolled_window_cancel_deceleration (scrolled_window);
+
+  if (!may_hscroll (scrolled_window) &&
+      !may_vscroll (scrolled_window))
+    return GDK_EVENT_PROPAGATE;
 
   if (priv->smooth_scroll)
     {
@@ -1428,6 +1435,10 @@ scroll_controller_scroll (GtkEventControllerScroll *scroll,
 {
   GtkScrolledWindowPrivate *priv =
     gtk_scrolled_window_get_instance_private (scrolled_window);
+
+  if (!may_hscroll (scrolled_window) &&
+      !may_vscroll (scrolled_window))
+    return GDK_EVENT_PROPAGATE;
 
   if (!priv->smooth_scroll)
     scrolled_window_scroll (scrolled_window, delta_x, delta_y, scroll);
@@ -1768,18 +1779,55 @@ gtk_scrolled_window_measure (GtkWidget      *widget,
   GtkScrolledWindowPrivate *priv = gtk_scrolled_window_get_instance_private (scrolled_window);
   int minimum_req = 0, natural_req = 0;
   GtkBorder sborder = { 0 };
+  gboolean need_child_size = FALSE;
 
   if (priv->child)
     gtk_scrollable_get_border (GTK_SCROLLABLE (priv->child), &sborder);
 
   /*
-   * First collect the child requisition
+   * First collect the child requisition, if we want to.
    */
-  if (priv->child && gtk_widget_get_visible (priv->child))
+  if (orientation == GTK_ORIENTATION_VERTICAL)
+    need_child_size = priv->propagate_natural_height || priv->vscrollbar_policy == GTK_POLICY_NEVER;
+  else
+    need_child_size = priv->propagate_natural_width || priv->hscrollbar_policy == GTK_POLICY_NEVER;
+
+  if (priv->child && gtk_widget_get_visible (priv->child) && need_child_size)
     {
       int min_child_size, nat_child_size;
+      int child_for_size = -1;
 
-      gtk_widget_measure (priv->child, orientation, -1,
+      /* We can pass on the requested size if we have a scrollbar policy that prevents scrolling in that direction */
+      if (for_size != -1 &&
+          ((orientation == GTK_ORIENTATION_VERTICAL && priv->hscrollbar_policy == GTK_POLICY_NEVER)
+           || (orientation == GTK_ORIENTATION_HORIZONTAL && priv->vscrollbar_policy == GTK_POLICY_NEVER)))
+        {
+          child_for_size = for_size;
+
+          /* If the other scrollbar is always visible and not an overlay scrollbar we must subtract it from the measure */
+          if (orientation == GTK_ORIENTATION_VERTICAL && !priv->use_indicators && priv->vscrollbar_policy == GTK_POLICY_ALWAYS)
+            {
+              int min_scrollbar_width;
+
+              gtk_widget_measure (priv->vscrollbar, GTK_ORIENTATION_HORIZONTAL, -1,
+                                  &min_scrollbar_width, NULL,
+                                  NULL, NULL);
+
+              child_for_size = MAX (0, child_for_size - min_scrollbar_width);
+            }
+          if (orientation == GTK_ORIENTATION_HORIZONTAL && !priv->use_indicators && priv->hscrollbar_policy == GTK_POLICY_ALWAYS)
+            {
+              int min_scrollbar_height;
+
+              gtk_widget_measure (priv->hscrollbar, GTK_ORIENTATION_VERTICAL, -1,
+                              &min_scrollbar_height, NULL,
+                              NULL, NULL);
+
+              child_for_size = MAX (0, child_for_size - min_scrollbar_height);
+            }
+        }
+
+      gtk_widget_measure (priv->child, orientation, child_for_size,
                           &min_child_size, &nat_child_size,
                           NULL, NULL);
 
@@ -1820,6 +1868,13 @@ gtk_scrolled_window_measure (GtkWidget      *widget,
             }
         }
     }
+  else
+    {
+      if (orientation == GTK_ORIENTATION_HORIZONTAL)
+        minimum_req = MAX (0, priv->min_content_width);
+      else
+        minimum_req = MAX (0, priv->min_content_height);
+    }
 
   /* Ensure we make requests with natural size >= minimum size */
   natural_req = MAX (minimum_req, natural_req);
@@ -1828,19 +1883,30 @@ gtk_scrolled_window_measure (GtkWidget      *widget,
    * Now add to the requisition any additional space for surrounding scrollbars
    * and the special scrollable border.
    */
-  if (policy_may_be_visible (priv->hscrollbar_policy))
+  if (orientation == GTK_ORIENTATION_HORIZONTAL && policy_may_be_visible (priv->hscrollbar_policy))
     {
-      if (orientation == GTK_ORIENTATION_HORIZONTAL)
-        {
-          int min_scrollbar_width, nat_scrollbar_width;
+      int min_scrollbar_width, nat_scrollbar_width;
 
-          gtk_widget_measure (priv->hscrollbar, GTK_ORIENTATION_HORIZONTAL, -1,
-                              &min_scrollbar_width, &nat_scrollbar_width,
-                              NULL, NULL);
-          minimum_req = MAX (minimum_req, min_scrollbar_width + sborder.left + sborder.right);
-          natural_req = MAX (natural_req, nat_scrollbar_width + sborder.left + sborder.right);
-        }
-      else if (!priv->use_indicators && priv->hscrollbar_policy == GTK_POLICY_ALWAYS)
+      gtk_widget_measure (priv->hscrollbar, GTK_ORIENTATION_HORIZONTAL, -1,
+                          &min_scrollbar_width, &nat_scrollbar_width,
+                          NULL, NULL);
+      minimum_req = MAX (minimum_req, min_scrollbar_width + sborder.left + sborder.right);
+      natural_req = MAX (natural_req, nat_scrollbar_width + sborder.left + sborder.right);
+    }
+  else if (orientation == GTK_ORIENTATION_VERTICAL && policy_may_be_visible (priv->vscrollbar_policy))
+    {
+      int min_scrollbar_height, nat_scrollbar_height;
+
+      gtk_widget_measure (priv->vscrollbar, GTK_ORIENTATION_VERTICAL, -1,
+                          &min_scrollbar_height, &nat_scrollbar_height,
+                          NULL, NULL);
+      minimum_req = MAX (minimum_req, min_scrollbar_height + sborder.top + sborder.bottom);
+      natural_req = MAX (natural_req, nat_scrollbar_height + sborder.top + sborder.bottom);
+    }
+
+  if (!priv->use_indicators)
+    {
+      if (orientation == GTK_ORIENTATION_VERTICAL && priv->hscrollbar_policy == GTK_POLICY_ALWAYS)
         {
           int min_scrollbar_height, nat_scrollbar_height;
 
@@ -1851,21 +1917,7 @@ gtk_scrolled_window_measure (GtkWidget      *widget,
           minimum_req += min_scrollbar_height;
           natural_req += nat_scrollbar_height;
         }
-    }
-
-  if (policy_may_be_visible (priv->vscrollbar_policy))
-    {
-      if (orientation == GTK_ORIENTATION_VERTICAL)
-        {
-          int min_scrollbar_height, nat_scrollbar_height;
-
-          gtk_widget_measure (priv->vscrollbar, GTK_ORIENTATION_VERTICAL, -1,
-                              &min_scrollbar_height, &nat_scrollbar_height,
-                              NULL, NULL);
-          minimum_req = MAX (minimum_req, min_scrollbar_height + sborder.top + sborder.bottom);
-          natural_req = MAX (natural_req, nat_scrollbar_height + sborder.top + sborder.bottom);
-        }
-      else if (!priv->use_indicators && priv->vscrollbar_policy == GTK_POLICY_ALWAYS)
+      else if (orientation == GTK_ORIENTATION_HORIZONTAL && priv->vscrollbar_policy == GTK_POLICY_ALWAYS)
         {
           int min_scrollbar_width, nat_scrollbar_width;
 
@@ -1886,30 +1938,24 @@ gtk_scrolled_window_snapshot_scrollbars_junction (GtkScrolledWindow *scrolled_wi
                                                   GtkSnapshot       *snapshot)
 {
   GtkScrolledWindowPrivate *priv = gtk_scrolled_window_get_instance_private (scrolled_window);
-  GtkWidget *widget = GTK_WIDGET (scrolled_window);
-  GtkAllocation hscr_allocation, vscr_allocation;
-  GtkStyleContext *context;
-  GdkRectangle junction_rect;
+  graphene_rect_t hscr_bounds, vscr_bounds;
+  GtkCssStyle *style;
+  GtkCssBoxes boxes;
 
-  gtk_widget_get_allocation (GTK_WIDGET (priv->hscrollbar), &hscr_allocation);
-  gtk_widget_get_allocation (GTK_WIDGET (priv->vscrollbar), &vscr_allocation);
+  if (!gtk_widget_compute_bounds (GTK_WIDGET (priv->hscrollbar), GTK_WIDGET (scrolled_window), &hscr_bounds))
+    return;
 
-  junction_rect.x = vscr_allocation.x;
-  junction_rect.y = hscr_allocation.y;
-  junction_rect.width = vscr_allocation.width;
-  junction_rect.height = hscr_allocation.height;
+  if (!gtk_widget_compute_bounds (GTK_WIDGET (priv->vscrollbar), GTK_WIDGET (scrolled_window), &vscr_bounds))
+    return;
 
-  context = gtk_widget_get_style_context (widget);
-  gtk_style_context_save_to_node (context, priv->junction_node);
+  style = gtk_css_node_get_style (priv->junction_node);
 
-  gtk_snapshot_render_background (snapshot, context,
-                                  junction_rect.x, junction_rect.y,
-                                  junction_rect.width, junction_rect.height);
-  gtk_snapshot_render_frame (snapshot, context,
-                             junction_rect.x, junction_rect.y,
-                             junction_rect.width, junction_rect.height);
+  gtk_css_boxes_init_border_box (&boxes, style,
+                                 vscr_bounds.origin.x, hscr_bounds.origin.y,
+                                 vscr_bounds.size.width, hscr_bounds.size.height);
 
-  gtk_style_context_restore (context);
+  gtk_css_style_snapshot_background (&boxes, snapshot);
+  gtk_css_style_snapshot_border (&boxes, snapshot);
 }
 
 static void
@@ -1917,15 +1963,14 @@ gtk_scrolled_window_snapshot_overshoot (GtkScrolledWindow *scrolled_window,
                                         GtkSnapshot       *snapshot)
 {
   GtkScrolledWindowPrivate *priv = gtk_scrolled_window_get_instance_private (scrolled_window);
-  GtkWidget *widget = GTK_WIDGET (scrolled_window);
   int overshoot_x, overshoot_y;
-  GtkStyleContext *context;
+  GtkCssStyle *style;
   GdkRectangle rect;
+  GtkCssBoxes boxes;
 
   if (!_gtk_scrolled_window_get_overshoot (scrolled_window, &overshoot_x, &overshoot_y))
     return;
 
-  context = gtk_widget_get_style_context (widget);
   gtk_scrolled_window_inner_allocation (scrolled_window, &rect);
 
   overshoot_x = CLAMP (overshoot_x, - MAX_OVERSHOOT_DISTANCE, MAX_OVERSHOOT_DISTANCE);
@@ -1933,32 +1978,36 @@ gtk_scrolled_window_snapshot_overshoot (GtkScrolledWindow *scrolled_window,
 
   if (overshoot_x > 0)
     {
-      gtk_style_context_save_to_node (context, priv->overshoot_node[GTK_POS_RIGHT]);
-      gtk_snapshot_render_background (snapshot, context, rect.x + rect.width - overshoot_x, rect.y, overshoot_x, rect.height);
-      gtk_snapshot_render_frame (snapshot, context, rect.x + rect.width - overshoot_x, rect.y, overshoot_x, rect.height);
-      gtk_style_context_restore (context);
+      style = gtk_css_node_get_style (priv->overshoot_node[GTK_POS_RIGHT]);
+      gtk_css_boxes_init_border_box (&boxes, style,
+                                     rect.x + rect.width - overshoot_x, rect.y, overshoot_x, rect.height);
+      gtk_css_style_snapshot_background (&boxes, snapshot);
+      gtk_css_style_snapshot_border (&boxes, snapshot);
     }
   else if (overshoot_x < 0)
     {
-      gtk_style_context_save_to_node (context, priv->overshoot_node[GTK_POS_LEFT]);
-      gtk_snapshot_render_background (snapshot, context, rect.x, rect.y, -overshoot_x, rect.height);
-      gtk_snapshot_render_frame (snapshot, context, rect.x, rect.y, -overshoot_x, rect.height);
-      gtk_style_context_restore (context);
+      style = gtk_css_node_get_style (priv->overshoot_node[GTK_POS_LEFT]);
+      gtk_css_boxes_init_border_box (&boxes, style,
+                                     rect.x, rect.y, -overshoot_x, rect.height);
+      gtk_css_style_snapshot_background (&boxes, snapshot);
+      gtk_css_style_snapshot_border (&boxes, snapshot);
     }
 
   if (overshoot_y > 0)
     {
-      gtk_style_context_save_to_node (context, priv->overshoot_node[GTK_POS_BOTTOM]);
-      gtk_snapshot_render_background (snapshot, context, rect.x, rect.y + rect.height - overshoot_y, rect.width, overshoot_y);
-      gtk_snapshot_render_frame (snapshot, context, rect.x, rect.y + rect.height - overshoot_y, rect.width, overshoot_y);
-      gtk_style_context_restore (context);
+      style = gtk_css_node_get_style (priv->overshoot_node[GTK_POS_BOTTOM]);
+      gtk_css_boxes_init_border_box (&boxes, style,
+                                     rect.x, rect.y + rect.height - overshoot_y, rect.width, overshoot_y);
+      gtk_css_style_snapshot_background (&boxes, snapshot);
+      gtk_css_style_snapshot_border (&boxes, snapshot);
     }
   else if (overshoot_y < 0)
     {
-      gtk_style_context_save_to_node (context, priv->overshoot_node[GTK_POS_TOP]);
-      gtk_snapshot_render_background (snapshot, context, rect.x, rect.y, rect.width, -overshoot_y);
-      gtk_snapshot_render_frame (snapshot, context, rect.x, rect.y, rect.width, -overshoot_y);
-      gtk_style_context_restore (context);
+      style = gtk_css_node_get_style (priv->overshoot_node[GTK_POS_TOP]);
+      gtk_css_boxes_init_border_box (&boxes, style,
+                                     rect.x, rect.y, rect.width, -overshoot_y);
+      gtk_css_style_snapshot_background (&boxes, snapshot);
+      gtk_css_style_snapshot_border (&boxes, snapshot);
     }
 }
 
@@ -1967,45 +2016,47 @@ gtk_scrolled_window_snapshot_undershoot (GtkScrolledWindow *scrolled_window,
                                          GtkSnapshot       *snapshot)
 {
   GtkScrolledWindowPrivate *priv = gtk_scrolled_window_get_instance_private (scrolled_window);
-  GtkWidget *widget = GTK_WIDGET (scrolled_window);
-  GtkStyleContext *context;
+  GtkCssStyle *style;
   GdkRectangle rect;
   GtkAdjustment *adj;
+  GtkCssBoxes boxes;
 
-  context = gtk_widget_get_style_context (widget);
   gtk_scrolled_window_inner_allocation (scrolled_window, &rect);
 
   adj = gtk_scrollbar_get_adjustment (GTK_SCROLLBAR (priv->hscrollbar));
   if (gtk_adjustment_get_value (adj) < gtk_adjustment_get_upper (adj) - gtk_adjustment_get_page_size (adj))
     {
-      gtk_style_context_save_to_node (context, priv->undershoot_node[GTK_POS_RIGHT]);
-      gtk_snapshot_render_background (snapshot, context, rect.x + rect.width - UNDERSHOOT_SIZE, rect.y, UNDERSHOOT_SIZE, rect.height);
-      gtk_snapshot_render_frame (snapshot, context, rect.x + rect.width - UNDERSHOOT_SIZE, rect.y, UNDERSHOOT_SIZE, rect.height);
-
-      gtk_style_context_restore (context);
+      style = gtk_css_node_get_style (priv->undershoot_node[GTK_POS_RIGHT]);
+      gtk_css_boxes_init_border_box (&boxes, style,
+                                     rect.x + rect.width - UNDERSHOOT_SIZE, rect.y, UNDERSHOOT_SIZE, rect.height);
+      gtk_css_style_snapshot_background (&boxes, snapshot);
+      gtk_css_style_snapshot_border (&boxes, snapshot);
     }
   if (gtk_adjustment_get_value (adj) > gtk_adjustment_get_lower (adj))
     {
-      gtk_style_context_save_to_node (context, priv->undershoot_node[GTK_POS_LEFT]);
-      gtk_snapshot_render_background (snapshot, context, rect.x, rect.y, UNDERSHOOT_SIZE, rect.height);
-      gtk_snapshot_render_frame (snapshot, context, rect.x, rect.y, UNDERSHOOT_SIZE, rect.height);
-      gtk_style_context_restore (context);
+      style = gtk_css_node_get_style (priv->undershoot_node[GTK_POS_LEFT]);
+      gtk_css_boxes_init_border_box (&boxes, style,
+                                     rect.x, rect.y, UNDERSHOOT_SIZE, rect.height);
+      gtk_css_style_snapshot_background (&boxes, snapshot);
+      gtk_css_style_snapshot_border (&boxes, snapshot);
     }
 
   adj = gtk_scrollbar_get_adjustment (GTK_SCROLLBAR (priv->vscrollbar));
   if (gtk_adjustment_get_value (adj) < gtk_adjustment_get_upper (adj) - gtk_adjustment_get_page_size (adj))
     {
-      gtk_style_context_save_to_node (context, priv->undershoot_node[GTK_POS_BOTTOM]);
-      gtk_snapshot_render_background (snapshot, context, rect.x, rect.y + rect.height - UNDERSHOOT_SIZE, rect.width, UNDERSHOOT_SIZE);
-      gtk_snapshot_render_frame (snapshot, context, rect.x, rect.y + rect.height - UNDERSHOOT_SIZE, rect.width, UNDERSHOOT_SIZE);
-      gtk_style_context_restore (context);
+      style = gtk_css_node_get_style (priv->undershoot_node[GTK_POS_BOTTOM]);
+      gtk_css_boxes_init_border_box (&boxes, style,
+                                     rect.x, rect.y + rect.height - UNDERSHOOT_SIZE, rect.width, UNDERSHOOT_SIZE);
+      gtk_css_style_snapshot_background (&boxes, snapshot);
+      gtk_css_style_snapshot_border (&boxes, snapshot);
     }
   if (gtk_adjustment_get_value (adj) > gtk_adjustment_get_lower (adj))
     {
-      gtk_style_context_save_to_node (context, priv->undershoot_node[GTK_POS_TOP]);
-      gtk_snapshot_render_background (snapshot, context, rect.x, rect.y, rect.width, UNDERSHOOT_SIZE);
-      gtk_snapshot_render_frame (snapshot, context, rect.x, rect.y, rect.width, UNDERSHOOT_SIZE);
-      gtk_style_context_restore (context);
+      style = gtk_css_node_get_style (priv->undershoot_node[GTK_POS_TOP]);
+      gtk_css_boxes_init_border_box (&boxes, style,
+                                     rect.x, rect.y, rect.width, UNDERSHOOT_SIZE);
+      gtk_css_style_snapshot_background (&boxes, snapshot);
+      gtk_css_style_snapshot_border (&boxes, snapshot);
     }
 }
 
@@ -2052,9 +2103,6 @@ gtk_scrolled_window_init (GtkScrolledWindow *scrolled_window)
                             scrolled_window);
   g_signal_connect_swapped (priv->drag_gesture, "drag-update",
                             G_CALLBACK (scrolled_window_drag_update_cb),
-                            scrolled_window);
-  g_signal_connect_swapped (priv->drag_gesture, "end",
-                            G_CALLBACK (scrolled_window_drag_end_cb),
                             scrolled_window);
   gtk_widget_add_controller (widget, GTK_EVENT_CONTROLLER (priv->drag_gesture));
 
@@ -2157,7 +2205,7 @@ gtk_scrolled_window_new (void)
 }
 
 /**
- * gtk_scrolled_window_set_hadjustment: (attributes org.gtk.Method.set_property=hadjustment)
+ * gtk_scrolled_window_set_hadjustment:
  * @scrolled_window: a `GtkScrolledWindow`
  * @hadjustment: (nullable): the `GtkAdjustment` to use, or %NULL to create a new one
  *
@@ -2226,7 +2274,7 @@ gtk_scrolled_window_set_hadjustment (GtkScrolledWindow *scrolled_window,
 }
 
 /**
- * gtk_scrolled_window_set_vadjustment: (attributes org.gtk.Method.set_property=vadjustment)
+ * gtk_scrolled_window_set_vadjustment:
  * @scrolled_window: a `GtkScrolledWindow`
  * @vadjustment: (nullable): the `GtkAdjustment` to use, or %NULL to create a new one
  *
@@ -2255,7 +2303,7 @@ gtk_scrolled_window_set_vadjustment (GtkScrolledWindow *scrolled_window,
   else
     {
       GtkAdjustment *old_adjustment;
-      
+
       old_adjustment = gtk_scrollbar_get_adjustment (GTK_SCROLLBAR (priv->vscrollbar));
       if (old_adjustment == vadjustment)
         return;
@@ -2295,7 +2343,7 @@ gtk_scrolled_window_set_vadjustment (GtkScrolledWindow *scrolled_window,
 }
 
 /**
- * gtk_scrolled_window_get_hadjustment: (attributes org.gtk.Method.get_property=hadjustment)
+ * gtk_scrolled_window_get_hadjustment:
  * @scrolled_window: a `GtkScrolledWindow`
  *
  * Returns the horizontal scrollbar’s adjustment.
@@ -2316,7 +2364,7 @@ gtk_scrolled_window_get_hadjustment (GtkScrolledWindow *scrolled_window)
 }
 
 /**
- * gtk_scrolled_window_get_vadjustment: (attributes org.gtk.Method.get_property=vadjustment)
+ * gtk_scrolled_window_get_vadjustment:
  * @scrolled_window: a `GtkScrolledWindow`
  *
  * Returns the vertical scrollbar’s adjustment.
@@ -2439,7 +2487,7 @@ gtk_scrolled_window_get_policy (GtkScrolledWindow *scrolled_window,
 }
 
 /**
- * gtk_scrolled_window_set_placement: (attributes org.gtk.Method.set_property=window-placement)
+ * gtk_scrolled_window_set_placement: (set-property window-placement)
  * @scrolled_window: a `GtkScrolledWindow`
  * @window_placement: position of the child window
  *
@@ -2474,7 +2522,7 @@ gtk_scrolled_window_set_placement (GtkScrolledWindow *scrolled_window,
 }
 
 /**
- * gtk_scrolled_window_get_placement: (attributes org.gtk.Method.get_property=window-placement)
+ * gtk_scrolled_window_get_placement: (get-property window-placement)
  * @scrolled_window: a `GtkScrolledWindow`
  *
  * Gets the placement of the contents with respect to the scrollbars.
@@ -2509,7 +2557,7 @@ gtk_scrolled_window_unset_placement (GtkScrolledWindow *scrolled_window)
 }
 
 /**
- * gtk_scrolled_window_set_has_frame: (attributes org.gtk.Method.set_property=has-frame)
+ * gtk_scrolled_window_set_has_frame:
  * @scrolled_window: a `GtkScrolledWindow`
  * @has_frame: whether to draw a frame around scrolled window contents
  *
@@ -2537,7 +2585,7 @@ gtk_scrolled_window_set_has_frame (GtkScrolledWindow *scrolled_window,
 }
 
 /**
- * gtk_scrolled_window_get_has_frame: (attributes org.gtk.Method.get_property=has-frame)
+ * gtk_scrolled_window_get_has_frame:
  * @scrolled_window: a `GtkScrolledWindow`
  *
  * Gets whether the scrolled window draws a frame.
@@ -2555,7 +2603,7 @@ gtk_scrolled_window_get_has_frame (GtkScrolledWindow *scrolled_window)
 }
 
 /**
- * gtk_scrolled_window_set_kinetic_scrolling: (attributes org.gtk.Method.set_property=kinetic-scrolling)
+ * gtk_scrolled_window_set_kinetic_scrolling:
  * @scrolled_window: a `GtkScrolledWindow`
  * @kinetic_scrolling: %TRUE to enable kinetic scrolling
  *
@@ -2593,7 +2641,7 @@ gtk_scrolled_window_set_kinetic_scrolling (GtkScrolledWindow *scrolled_window,
 }
 
 /**
- * gtk_scrolled_window_get_kinetic_scrolling: (attributes org.gtk.Method.get_property=kinetic-scrolling)
+ * gtk_scrolled_window_get_kinetic_scrolling:
  * @scrolled_window: a `GtkScrolledWindow`
  *
  * Returns the specified kinetic scrolling behavior.
@@ -2909,7 +2957,7 @@ gtk_scrolled_window_scroll_child (GtkScrolledWindow *scrolled_window,
   if (adjustment)
     {
       double value = gtk_adjustment_get_value (adjustment);
-      
+
       switch (scroll)
         {
         case GTK_SCROLL_STEP_FORWARD:
@@ -3254,11 +3302,10 @@ scrolled_window_deceleration_cb (GtkWidget         *widget,
   GtkScrolledWindowPrivate *priv = gtk_scrolled_window_get_instance_private (scrolled_window);
   GtkAdjustment *hadjustment, *vadjustment;
   gint64 current_time;
-  double position, elapsed;
+  double position;
   gboolean retval = G_SOURCE_REMOVE;
 
   current_time = gdk_frame_clock_get_frame_time (frame_clock);
-  elapsed = (current_time - priv->last_deceleration_time) / (double)G_TIME_SPAN_SECOND;
   priv->last_deceleration_time = current_time;
 
   hadjustment = gtk_scrollbar_get_adjustment (GTK_SCROLLBAR (priv->hscrollbar));
@@ -3267,7 +3314,7 @@ scrolled_window_deceleration_cb (GtkWidget         *widget,
   gtk_scrolled_window_invalidate_overshoot (scrolled_window);
 
   if (priv->hscrolling &&
-      gtk_kinetic_scrolling_tick (priv->hscrolling, elapsed, &position, NULL))
+      gtk_kinetic_scrolling_tick (priv->hscrolling, current_time, &position, NULL))
     {
       priv->unclamped_hadj_value = position;
       gtk_adjustment_set_value (hadjustment, position);
@@ -3275,7 +3322,7 @@ scrolled_window_deceleration_cb (GtkWidget         *widget,
     }
 
   if (priv->vscrolling &&
-      gtk_kinetic_scrolling_tick (priv->vscrolling, elapsed, &position, NULL))
+      gtk_kinetic_scrolling_tick (priv->vscrolling, current_time, &position, NULL))
     {
       priv->unclamped_vadj_value = position;
       gtk_adjustment_set_value (vadjustment, position);
@@ -3311,13 +3358,15 @@ kinetic_scroll_stop_notify (GtkScrolledWindow *scrolled_window)
 }
 
 static void
-gtk_scrolled_window_accumulate_velocity (GtkKineticScrolling **scrolling, double elapsed, double *velocity)
+gtk_scrolled_window_accumulate_velocity (GtkKineticScrolling **scrolling,
+                                         gint64                current_time,
+                                         double               *velocity)
 {
     if (!*scrolling)
       return;
 
     double last_velocity;
-    gtk_kinetic_scrolling_tick (*scrolling, elapsed, NULL, &last_velocity);
+    gtk_kinetic_scrolling_tick (*scrolling, current_time, NULL, &last_velocity);
     if (((*velocity >= 0) == (last_velocity >= 0)) &&
         (fabs (*velocity) >= fabs (last_velocity) * VELOCITY_ACCUMULATION_FLOOR))
       {
@@ -3335,7 +3384,6 @@ gtk_scrolled_window_start_deceleration (GtkScrolledWindow *scrolled_window)
   GtkScrolledWindowPrivate *priv = gtk_scrolled_window_get_instance_private (scrolled_window);
   GdkFrameClock *frame_clock;
   gint64 current_time;
-  double elapsed;
   int overshoot_x, overshoot_y;
 
   g_return_if_fail (priv->deceleration_id == 0);
@@ -3343,7 +3391,6 @@ gtk_scrolled_window_start_deceleration (GtkScrolledWindow *scrolled_window)
   frame_clock = gtk_widget_get_frame_clock (GTK_WIDGET (scrolled_window));
 
   current_time = gdk_frame_clock_get_frame_time (frame_clock);
-  elapsed = (current_time - priv->last_deceleration_time) / (double)G_TIME_SPAN_SECOND;
   priv->last_deceleration_time = current_time;
 
   _gtk_scrolled_window_get_overshoot (scrolled_window, &overshoot_x, &overshoot_y);
@@ -3353,7 +3400,7 @@ gtk_scrolled_window_start_deceleration (GtkScrolledWindow *scrolled_window)
       double lower,upper;
       GtkAdjustment *hadjustment;
 
-      gtk_scrolled_window_accumulate_velocity (&priv->hscrolling, elapsed, &priv->x_velocity);
+      gtk_scrolled_window_accumulate_velocity (&priv->hscrolling, current_time, &priv->x_velocity);
       g_clear_pointer (&priv->hscrolling, gtk_kinetic_scrolling_free);
 
       if (priv->x_velocity != 0 || overshoot_x != 0)
@@ -3363,7 +3410,8 @@ gtk_scrolled_window_start_deceleration (GtkScrolledWindow *scrolled_window)
           upper = gtk_adjustment_get_upper (hadjustment);
           upper -= gtk_adjustment_get_page_size (hadjustment);
           priv->hscrolling =
-            gtk_kinetic_scrolling_new (lower,
+            gtk_kinetic_scrolling_new (current_time,
+                                       lower,
                                        upper,
                                        MAX_OVERSHOOT_DISTANCE,
                                        DECELERATION_FRICTION,
@@ -3380,7 +3428,7 @@ gtk_scrolled_window_start_deceleration (GtkScrolledWindow *scrolled_window)
       double lower,upper;
       GtkAdjustment *vadjustment;
 
-      gtk_scrolled_window_accumulate_velocity (&priv->vscrolling, elapsed, &priv->y_velocity);
+      gtk_scrolled_window_accumulate_velocity (&priv->vscrolling, current_time, &priv->y_velocity);
       g_clear_pointer (&priv->vscrolling, gtk_kinetic_scrolling_free);
 
       if (priv->y_velocity != 0 || overshoot_y != 0)
@@ -3390,7 +3438,8 @@ gtk_scrolled_window_start_deceleration (GtkScrolledWindow *scrolled_window)
           upper = gtk_adjustment_get_upper(vadjustment);
           upper -= gtk_adjustment_get_page_size(vadjustment);
           priv->vscrolling =
-            gtk_kinetic_scrolling_new (lower,
+            gtk_kinetic_scrolling_new (current_time,
+                                       lower,
                                        upper,
                                        MAX_OVERSHOOT_DISTANCE,
                                        DECELERATION_FRICTION,
@@ -3422,7 +3471,7 @@ gtk_scrolled_window_focus (GtkWidget        *widget,
       priv->focus_out = FALSE; /* Clear this to catch the wrap-around case */
       return FALSE;
     }
-  
+
   if (gtk_widget_is_focus (widget))
     return FALSE;
 
@@ -3870,13 +3919,13 @@ gtk_scrolled_window_unrealize (GtkWidget *widget)
 
   settings = gtk_widget_get_settings (widget);
 
-  g_signal_handlers_disconnect_by_func (settings, gtk_scrolled_window_sync_use_indicators, widget);
+  g_signal_handlers_disconnect_by_func (settings, gtk_scrolled_window_update_use_indicators, widget);
 
   GTK_WIDGET_CLASS (gtk_scrolled_window_parent_class)->unrealize (widget);
 }
 
 /**
- * gtk_scrolled_window_get_min_content_width: (attributes org.gtk.Method.get_property=min-content-width)
+ * gtk_scrolled_window_get_min_content_width:
  * @scrolled_window: a `GtkScrolledWindow`
  *
  * Gets the minimum content width of @scrolled_window.
@@ -3894,7 +3943,7 @@ gtk_scrolled_window_get_min_content_width (GtkScrolledWindow *scrolled_window)
 }
 
 /**
- * gtk_scrolled_window_set_min_content_width: (attributes org.gtk.Method.set_property=min-content-width)
+ * gtk_scrolled_window_set_min_content_width:
  * @scrolled_window: a `GtkScrolledWindow`
  * @width: the minimal content width
  *
@@ -3927,7 +3976,7 @@ gtk_scrolled_window_set_min_content_width (GtkScrolledWindow *scrolled_window,
 }
 
 /**
- * gtk_scrolled_window_get_min_content_height: (attributes org.gtk.Method.get_property=min-content-height)
+ * gtk_scrolled_window_get_min_content_height:
  * @scrolled_window: a `GtkScrolledWindow`
  *
  * Gets the minimal content height of @scrolled_window.
@@ -3945,7 +3994,7 @@ gtk_scrolled_window_get_min_content_height (GtkScrolledWindow *scrolled_window)
 }
 
 /**
- * gtk_scrolled_window_set_min_content_height: (attributes org.gtk.Method.set_property=min-content-height)
+ * gtk_scrolled_window_set_min_content_height:
  * @scrolled_window: a `GtkScrolledWindow`
  * @height: the minimal content height
  *
@@ -3978,7 +4027,7 @@ gtk_scrolled_window_set_min_content_height (GtkScrolledWindow *scrolled_window,
 }
 
 /**
- * gtk_scrolled_window_set_overlay_scrolling: (attributes org.gtk.Method.set_property=overlay-scrolling)
+ * gtk_scrolled_window_set_overlay_scrolling:
  * @scrolled_window: a `GtkScrolledWindow`
  * @overlay_scrolling: whether to enable overlay scrolling
  *
@@ -4003,7 +4052,7 @@ gtk_scrolled_window_set_overlay_scrolling (GtkScrolledWindow *scrolled_window,
 }
 
 /**
- * gtk_scrolled_window_get_overlay_scrolling: (attributes org.gtk.Method.get_property=overlay-scrolling)
+ * gtk_scrolled_window_get_overlay_scrolling:
  * @scrolled_window: a `GtkScrolledWindow`
  *
  * Returns whether overlay scrolling is enabled for this scrolled window.
@@ -4021,7 +4070,7 @@ gtk_scrolled_window_get_overlay_scrolling (GtkScrolledWindow *scrolled_window)
 }
 
 /**
- * gtk_scrolled_window_set_max_content_width: (attributes org.gtk.Method.set_property=max-content-width)
+ * gtk_scrolled_window_set_max_content_width:
  * @scrolled_window: a `GtkScrolledWindow`
  * @width: the maximum content width
  *
@@ -4052,7 +4101,7 @@ gtk_scrolled_window_set_max_content_width (GtkScrolledWindow *scrolled_window,
 }
 
 /**
- * gtk_scrolled_window_get_max_content_width: (attributes org.gtk.Method.get_property=max-content-width)
+ * gtk_scrolled_window_get_max_content_width:
  * @scrolled_window: a `GtkScrolledWindow`
  *
  * Returns the maximum content width set.
@@ -4070,7 +4119,7 @@ gtk_scrolled_window_get_max_content_width (GtkScrolledWindow *scrolled_window)
 }
 
 /**
- * gtk_scrolled_window_set_max_content_height: (attributes org.gtk.Method.set_property=max-content-height)
+ * gtk_scrolled_window_set_max_content_height:
  * @scrolled_window: a `GtkScrolledWindow`
  * @height: the maximum content height
  *
@@ -4101,7 +4150,7 @@ gtk_scrolled_window_set_max_content_height (GtkScrolledWindow *scrolled_window,
 }
 
 /**
- * gtk_scrolled_window_get_max_content_height: (attributes org.gtk.Method.get_property=max-content-height)
+ * gtk_scrolled_window_get_max_content_height:
  * @scrolled_window: a `GtkScrolledWindow`
  *
  * Returns the maximum content height set.
@@ -4119,7 +4168,7 @@ gtk_scrolled_window_get_max_content_height (GtkScrolledWindow *scrolled_window)
 }
 
 /**
- * gtk_scrolled_window_set_propagate_natural_width: (attributes org.gtk.Method.set_property=propagate-natural-width)
+ * gtk_scrolled_window_set_propagate_natural_width:
  * @scrolled_window: a `GtkScrolledWindow`
  * @propagate: whether to propagate natural width
  *
@@ -4145,7 +4194,7 @@ gtk_scrolled_window_set_propagate_natural_width (GtkScrolledWindow *scrolled_win
 }
 
 /**
- * gtk_scrolled_window_get_propagate_natural_width: (attributes org.gtk.Method.get_property=propagate-natural-width)
+ * gtk_scrolled_window_get_propagate_natural_width:
  * @scrolled_window: a `GtkScrolledWindow`
  *
  * Reports whether the natural width of the child will be calculated
@@ -4164,7 +4213,7 @@ gtk_scrolled_window_get_propagate_natural_width (GtkScrolledWindow *scrolled_win
 }
 
 /**
- * gtk_scrolled_window_set_propagate_natural_height: (attributes org.gtk.Method.set_property=propagate-natural-height)
+ * gtk_scrolled_window_set_propagate_natural_height:
  * @scrolled_window: a `GtkScrolledWindow`
  * @propagate: whether to propagate natural height
  *
@@ -4190,7 +4239,7 @@ gtk_scrolled_window_set_propagate_natural_height (GtkScrolledWindow *scrolled_wi
 }
 
 /**
- * gtk_scrolled_window_get_propagate_natural_height: (attributes org.gtk.Method.get_property=propagate-natural-height)
+ * gtk_scrolled_window_get_propagate_natural_height:
  * @scrolled_window: a `GtkScrolledWindow`
  *
  * Reports whether the natural height of the child will be calculated
@@ -4209,11 +4258,15 @@ gtk_scrolled_window_get_propagate_natural_height (GtkScrolledWindow *scrolled_wi
 }
 
 /**
- * gtk_scrolled_window_set_child: (attributes org.gtk.Method.set_property=child)
+ * gtk_scrolled_window_set_child:
  * @scrolled_window: a `GtkScrolledWindow`
  * @child: (nullable): the child widget
  *
  * Sets the child widget of @scrolled_window.
+ *
+ * If @child does not implement the [iface@Gtk.Scrollable] interface,
+ * the scrolled window will add @child to a [class@Gtk.Viewport] instance
+ * and then add the viewport as its child widget.
  */
 void
 gtk_scrolled_window_set_child (GtkScrolledWindow *scrolled_window,
@@ -4223,13 +4276,19 @@ gtk_scrolled_window_set_child (GtkScrolledWindow *scrolled_window,
   GtkWidget *scrollable_child;
 
   g_return_if_fail (GTK_IS_SCROLLED_WINDOW (scrolled_window));
+  g_return_if_fail (child == NULL ||
+                    priv->child == child ||
+                    (priv->auto_added_viewport && gtk_viewport_get_child (GTK_VIEWPORT (priv->child)) == child) ||
+                    gtk_widget_get_parent (child) == NULL);
+
+  if (priv->child == child ||
+      (priv->auto_added_viewport && gtk_viewport_get_child (GTK_VIEWPORT (priv->child)) == child))
+    return;
 
   if (priv->child)
     {
       if (priv->auto_added_viewport)
-        {
-          gtk_viewport_set_child (GTK_VIEWPORT (priv->child), NULL);
-        }
+        gtk_viewport_set_child (GTK_VIEWPORT (priv->child), NULL);
 
       g_object_set (priv->child,
                     "hadjustment", NULL,
@@ -4237,6 +4296,7 @@ gtk_scrolled_window_set_child (GtkScrolledWindow *scrolled_window,
                     NULL);
 
       g_clear_pointer (&priv->child, gtk_widget_unparent);
+      priv->auto_added_viewport = FALSE;
     }
 
   if (child)
@@ -4297,10 +4357,14 @@ gtk_scrolled_window_set_child (GtkScrolledWindow *scrolled_window,
 }
 
 /**
- * gtk_scrolled_window_get_child: (attributes org.gtk.Method.get_property=child)
+ * gtk_scrolled_window_get_child:
  * @scrolled_window: a `GtkScrolledWindow`
  *
  * Gets the child widget of @scrolled_window.
+ *
+ * If the scrolled window automatically added a [class@Gtk.Viewport], this
+ * function will return the viewport widget, and you can retrieve its child
+ * using [method@Gtk.Viewport.get_child].
  *
  * Returns: (nullable) (transfer none): the child widget of @scrolled_window
  */

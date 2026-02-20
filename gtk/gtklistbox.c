@@ -31,6 +31,7 @@
 #include "gtkscrollable.h"
 #include "gtktypebuiltins.h"
 #include "gtkwidgetprivate.h"
+#include "gtksizerequest.h"
 
 #include <float.h>
 #include <math.h>
@@ -39,7 +40,12 @@
 /**
  * GtkListBox:
  *
- * `GtkListBox` is a vertical list.
+ * Shows a vertical list.
+ *
+ * <picture>
+ *   <source srcset="list-box-dark.png" media="(prefers-color-scheme: dark)">
+ *   <img alt="An example GtkListBox" src="list-box.png">
+ * </picture>
  *
  * A `GtkListBox` only contains `GtkListBoxRow` children. These rows can
  * by dynamically sorted and filtered, and headers can be added dynamically
@@ -66,20 +72,32 @@
  *
  * The `GtkListBox` implementation of the `GtkBuildable` interface supports
  * setting a child as the placeholder by specifying “placeholder” as the “type”
- * attribute of a <child> element. See [method@Gtk.ListBox.set_placeholder]
+ * attribute of a `<child>` element. See [method@Gtk.ListBox.set_placeholder]
  * for info.
+ *
+ * # Shortcuts and Gestures
+ *
+ * The following signals have default keybindings:
+ *
+ * - [signal@Gtk.ListBox::move-cursor]
+ * - [signal@Gtk.ListBox::select-all]
+ * - [signal@Gtk.ListBox::toggle-cursor-row]
+ * - [signal@Gtk.ListBox::unselect-all]
  *
  * # CSS nodes
  *
- * |[<!-- language="plain" -->
- * list[.separators][.rich-list][.navigation-sidebar]
+ * ```
+ * list[.separators][.rich-list][.navigation-sidebar][.boxed-list]
  * ╰── row[.activatable]
- * ]|
+ * ```
  *
  * `GtkListBox` uses a single CSS node named list. It may carry the .separators
  * style class, when the [property@Gtk.ListBox:show-separators] property is set.
  * Each `GtkListBoxRow` uses a single CSS node named row. The row nodes get the
  * .activatable style class added when appropriate.
+ *
+ * It may also carry the .boxed-list style class. In this case, the list will be
+ * automatically surrounded by a frame and have separators.
  *
  * The main list node may also carry style classes to select
  * the style of [list presentation](section-list-widget.html#list-styles):
@@ -87,14 +105,17 @@
  *
  * # Accessibility
  *
- * `GtkListBox` uses the %GTK_ACCESSIBLE_ROLE_LIST role and `GtkListBoxRow` uses
- * the %GTK_ACCESSIBLE_ROLE_LIST_ITEM role.
+ * `GtkListBox` uses the [enum@Gtk.AccessibleRole.list] role and `GtkListBoxRow` uses
+ * the [enum@Gtk.AccessibleRole.list_item] role.
  */
 
 /**
  * GtkListBoxRow:
  *
- * `GtkListBoxRow` is the kind of widget that can be added to a `GtkListBox`.
+ * The kind of widget that can be added to a `GtkListBox`.
+ *
+ * [class@Gtk.ListBox] will automatically wrap its children in a `GtkListboxRow`
+ * when necessary.
  */
 
 typedef struct _GtkListBoxClass   GtkListBoxClass;
@@ -143,6 +164,8 @@ struct _GtkListBox
   GtkListBoxCreateWidgetFunc create_widget_func;
   gpointer create_widget_func_data;
   GDestroyNotify create_widget_func_data_destroy;
+
+  GtkListTabBehavior tab_behavior;
 };
 
 struct _GtkListBoxClass
@@ -202,6 +225,7 @@ enum {
   PROP_ACTIVATE_ON_SINGLE_CLICK,
   PROP_ACCEPT_UNPAIRED_RELEASE,
   PROP_SHOW_SEPARATORS,
+  PROP_TAB_BEHAVIOR,
   LAST_PROPERTY
 };
 
@@ -308,9 +332,9 @@ static void gtk_list_box_click_unpaired_release (GtkGestureClick  *gesture,
 static void gtk_list_box_click_gesture_stopped  (GtkGestureClick  *gesture,
                                                  GtkListBox       *box);
 
-static void gtk_list_box_update_row_styles (GtkListBox    *box);
-static void gtk_list_box_update_row_style  (GtkListBox    *box,
+static void gtk_list_box_update_row        (GtkListBox    *box,
                                             GtkListBoxRow *row);
+static void gtk_list_box_update_rows       (GtkListBox    *box);
 
 static void                 gtk_list_box_bound_model_changed            (GListModel          *list,
                                                                          guint                position,
@@ -393,6 +417,9 @@ gtk_list_box_get_property (GObject    *obj,
     case PROP_SHOW_SEPARATORS:
       g_value_set_boolean (value, box->show_separators);
       break;
+    case PROP_TAB_BEHAVIOR:
+      g_value_set_enum (value, box->tab_behavior);
+      break;
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (obj, property_id, pspec);
       break;
@@ -421,6 +448,9 @@ gtk_list_box_set_property (GObject      *obj,
     case PROP_SHOW_SEPARATORS:
       gtk_list_box_set_show_separators (box, g_value_get_boolean (value));
       break;
+    case PROP_TAB_BEHAVIOR:
+      gtk_list_box_set_tab_behavior (box, g_value_get_enum (value));
+      break;
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (obj, property_id, pspec);
       break;
@@ -430,10 +460,18 @@ gtk_list_box_set_property (GObject      *obj,
 static void
 gtk_list_box_dispose (GObject *object)
 {
-  GtkWidget *child;
+  GtkListBox *self = GTK_LIST_BOX (object);
 
-  while ((child = gtk_widget_get_first_child (GTK_WIDGET (object))))
-    gtk_list_box_remove (GTK_LIST_BOX (object), child);
+  if (self->bound_model)
+    {
+      if (self->create_widget_func_data_destroy)
+        self->create_widget_func_data_destroy (self->create_widget_func_data);
+
+      g_signal_handlers_disconnect_by_func (self->bound_model, gtk_list_box_bound_model_changed, self);
+      g_clear_object (&self->bound_model);
+    }
+
+  gtk_list_box_remove_all (self);
 
   G_OBJECT_CLASS (gtk_list_box_parent_class)->dispose (object);
 }
@@ -455,15 +493,6 @@ gtk_list_box_finalize (GObject *obj)
 
   g_sequence_free (box->children);
   g_hash_table_unref (box->header_hash);
-
-  if (box->bound_model)
-    {
-      if (box->create_widget_func_data_destroy)
-        box->create_widget_func_data_destroy (box->create_widget_func_data);
-
-      g_signal_handlers_disconnect_by_func (box->bound_model, gtk_list_box_bound_model_changed, obj);
-      g_clear_object (&box->bound_model);
-    }
 
   G_OBJECT_CLASS (gtk_list_box_parent_class)->finalize (obj);
 }
@@ -494,7 +523,7 @@ gtk_list_box_class_init (GtkListBoxClass *klass)
   klass->selected_rows_changed = gtk_list_box_selected_rows_changed;
 
   /**
-   * GtkListBox:selection-mode: (attributes org.gtk.Property.get=gtk_list_box_get_selection_mode org.gtk.Property.set=gtk_list_box_set_selection_mode)
+   * GtkListBox:selection-mode:
    *
    * The selection mode used by the list box.
    */
@@ -505,7 +534,7 @@ gtk_list_box_class_init (GtkListBoxClass *klass)
                        G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY);
 
     /**
-   * GtkListBox:activate-on-single-click: (attributes org.gtk.Property.get=gtk_list_box_get_activate_on_single_click org.gtk.Property.set=gtk_list_box_set_activate_on_single_click)
+   * GtkListBox:activate-on-single-click:
    *
    * Determines whether children can be activated with a single
    * click, or require a double-click.
@@ -527,7 +556,7 @@ gtk_list_box_class_init (GtkListBoxClass *klass)
 
 
   /**
-   * GtkListBox:show-separators: (attributes org.gtk.Property.get=gtk_list_box_get_show_separators org.gtk.Property.set=gtk_list_box_set_show_separators)
+   * GtkListBox:show-separators:
    *
    * Whether to show separators between rows.
    */
@@ -535,6 +564,19 @@ gtk_list_box_class_init (GtkListBoxClass *klass)
     g_param_spec_boolean ("show-separators", NULL, NULL,
                           FALSE,
                           G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY);
+
+                          /**
+                           * GtkListBox:tab-behavior:
+                           * 
+                           * Behavior of the <kbd>Tab</kbd> key
+                           *
+                           * Since: 4.18 
+                           */
+                          properties[PROP_TAB_BEHAVIOR] =
+                            g_param_spec_enum ("tab-behavior", NULL, NULL,
+                                               GTK_TYPE_LIST_TAB_BEHAVIOR,
+                                               GTK_LIST_TAB_ALL,
+                                               G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY);
 
   g_object_class_install_properties (object_class, LAST_PROPERTY, properties);
 
@@ -629,6 +671,13 @@ gtk_list_box_class_init (GtkListBoxClass *klass)
                   NULL,
                   G_TYPE_NONE, 1,
                   GTK_TYPE_LIST_BOX_ROW);
+
+  /**
+   * GtkListBox::activate-cursor-row:
+   * @box: the list box
+   *
+   * Emitted when the cursor row is activated.
+   */
   signals[ACTIVATE_CURSOR_ROW] =
     g_signal_new (I_("activate-cursor-row"),
                   GTK_TYPE_LIST_BOX,
@@ -637,6 +686,15 @@ gtk_list_box_class_init (GtkListBoxClass *klass)
                   NULL, NULL,
                   NULL,
                   G_TYPE_NONE, 0);
+
+  /**
+   * GtkListBox::toggle-cursor-row:
+   * @box: the list box
+   *
+   * Emitted when the cursor row is toggled.
+   *
+   * The default bindings for this signal is <kbd>Ctrl</kbd>+<kbd>␣</kbd>.
+   */
   signals[TOGGLE_CURSOR_ROW] =
     g_signal_new (I_("toggle-cursor-row"),
                   GTK_TYPE_LIST_BOX,
@@ -645,6 +703,26 @@ gtk_list_box_class_init (GtkListBoxClass *klass)
                   NULL, NULL,
                   NULL,
                   G_TYPE_NONE, 0);
+  /**
+   * GtkListBox::move-cursor:
+   * @box: the list box on which the signal is emitted
+   * @step: the granularity of the move, as a `GtkMovementStep`
+   * @count: the number of @step units to move
+   * @extend: whether to extend the selection
+   * @modify: whether to modify the selection
+   *
+   * Emitted when the user initiates a cursor movement.
+   *
+   * The default bindings for this signal come in two variants, the variant with
+   * the Shift modifier extends the selection, the variant without the Shift
+   * modifier does not. There are too many key combinations to list them all
+   * here.
+   *
+   * - <kbd>←</kbd>, <kbd>→</kbd>, <kbd>↑</kbd>, <kbd>↓</kbd>
+   *   move by individual children
+   * - <kbd>Home</kbd>, <kbd>End</kbd> move to the ends of the box
+   * - <kbd>PgUp</kbd>, <kbd>PgDn</kbd> move vertically by pages
+   */
   signals[MOVE_CURSOR] =
     g_signal_new (I_("move-cursor"),
                   GTK_TYPE_LIST_BOX,
@@ -694,6 +772,16 @@ gtk_list_box_class_init (GtkListBoxClass *klass)
                                        "toggle-cursor-row",
                                        NULL);
 
+#ifdef __APPLE__
+  gtk_widget_class_add_binding_signal (widget_class,
+                                       GDK_KEY_a, GDK_META_MASK,
+                                       "select-all",
+                                       NULL);
+  gtk_widget_class_add_binding_signal (widget_class,
+                                       GDK_KEY_a, GDK_META_MASK | GDK_SHIFT_MASK,
+                                       "unselect-all",
+                                       NULL);
+#else
   gtk_widget_class_add_binding_signal (widget_class,
                                        GDK_KEY_a, GDK_CONTROL_MASK,
                                        "select-all",
@@ -702,6 +790,7 @@ gtk_list_box_class_init (GtkListBoxClass *klass)
                                        GDK_KEY_a, GDK_CONTROL_MASK | GDK_SHIFT_MASK,
                                        "unselect-all",
                                        NULL);
+#endif
 
   gtk_widget_class_set_css_name (widget_class, I_("list"));
   gtk_widget_class_set_accessible_role (widget_class, GTK_ACCESSIBLE_ROLE_LIST);
@@ -864,7 +953,7 @@ gtk_list_box_select_row (GtkListBox    *box,
 /**
  * gtk_list_box_unselect_row:
  * @box: a `GtkListBox`
- * @row: the row to unselected
+ * @row: the row to unselect
  *
  * Unselects a single row of @box, if the selection mode allows it.
  */
@@ -874,9 +963,9 @@ gtk_list_box_unselect_row (GtkListBox    *box,
 {
   g_return_if_fail (GTK_IS_LIST_BOX (box));
   g_return_if_fail (GTK_IS_LIST_BOX_ROW (row));
-  
+
   gtk_list_box_unselect_row_internal (box, row);
-} 
+}
 
 /**
  * gtk_list_box_select_all:
@@ -1123,7 +1212,7 @@ gtk_list_box_parent_cb (GObject    *object,
 }
 
 /**
- * gtk_list_box_set_selection_mode: (attributes org.gtk.Method.set_property=selection-mode)
+ * gtk_list_box_set_selection_mode:
  * @box: a `GtkListBox`
  * @mode: The `GtkSelectionMode`
  *
@@ -1146,7 +1235,7 @@ gtk_list_box_set_selection_mode (GtkListBox       *box,
 
   box->selection_mode = mode;
 
-  gtk_list_box_update_row_styles (box);
+  gtk_list_box_update_rows (box);
 
   gtk_accessible_update_property (GTK_ACCESSIBLE (box),
                                   GTK_ACCESSIBLE_PROPERTY_MULTI_SELECTABLE, mode == GTK_SELECTION_MULTIPLE,
@@ -1162,7 +1251,7 @@ gtk_list_box_set_selection_mode (GtkListBox       *box,
 }
 
 /**
- * gtk_list_box_get_selection_mode: (attributes org.gtk.Method.get_property=selection-mode)
+ * gtk_list_box_get_selection_mode:
  * @box: a `GtkListBox`
  *
  * Gets the selection mode of the listbox.
@@ -1180,8 +1269,9 @@ gtk_list_box_get_selection_mode (GtkListBox *box)
 /**
  * gtk_list_box_set_filter_func:
  * @box: a `GtkListBox`
- * @filter_func: (nullable): callback that lets you filter which rows to show
- * @user_data: (closure): user data passed to @filter_func
+ * @filter_func: (nullable) (scope notified) (closure user_data) (destroy destroy): callback
+ *   that lets you filter which rows to show
+ * @user_data: user data passed to @filter_func
  * @destroy: destroy notifier for @user_data
  *
  * By setting a filter function on the @box one can decide dynamically which
@@ -1221,8 +1311,9 @@ gtk_list_box_set_filter_func (GtkListBox           *box,
 /**
  * gtk_list_box_set_header_func:
  * @box: a `GtkListBox`
- * @update_header: (nullable): callback that lets you add row headers
- * @user_data: (closure): user data passed to @update_header
+ * @update_header: (nullable) (scope notified) (closure user_data) (destroy destroy): callback
+ *   that lets you add row headers
+ * @user_data: user data passed to @update_header
  * @destroy: destroy notifier for @user_data
  *
  * Sets a header function.
@@ -1376,8 +1467,8 @@ gtk_list_box_invalidate_headers (GtkListBox *box)
 /**
  * gtk_list_box_set_sort_func:
  * @box: a `GtkListBox`
- * @sort_func: (nullable): the sort function
- * @user_data: (closure): user data passed to @sort_func
+ * @sort_func: (nullable) (scope notified) (closure user_data) (destroy destroy): the sort function
+ * @user_data: user data passed to @sort_func
  * @destroy: destroy notifier for @user_data
  *
  * Sets a sort function.
@@ -1442,7 +1533,7 @@ gtk_list_box_got_row_changed (GtkListBox    *box,
 }
 
 /**
- * gtk_list_box_set_activate_on_single_click: (attributes org.gtk.Method.set_property=activate-on-single-click)
+ * gtk_list_box_set_activate_on_single_click:
  * @box: a `GtkListBox`
  * @single: a boolean
  *
@@ -1466,7 +1557,7 @@ gtk_list_box_set_activate_on_single_click (GtkListBox *box,
 }
 
 /**
- * gtk_list_box_get_activate_on_single_click: (attributes org.gtk.Metthod.get_property=activate-on-single-click)
+ * gtk_list_box_get_activate_on_single_click:
  * @box: a `GtkListBox`
  *
  * Returns whether rows activate on single clicks.
@@ -1514,7 +1605,7 @@ gtk_list_box_add_move_binding (GtkWidgetClass  *widget_class,
                                        "(iibb)", step, count, FALSE, TRUE);
   gtk_widget_class_add_binding_signal (widget_class,
                                        keyval, modmask | GDK_SHIFT_MASK | GDK_CONTROL_MASK,
-                                       "move-cursor", 
+                                       "move-cursor",
                                        "(iibb)", step, count, TRUE, TRUE);
 }
 
@@ -1903,6 +1994,9 @@ gtk_list_box_click_gesture_released (GtkGestureClick *gesture,
           state = gdk_event_get_modifier_state (event);
           extend = (state & GDK_SHIFT_MASK) != 0;
           modify = (state & GDK_CONTROL_MASK) != 0;
+#ifdef __APPLE__
+          modify = modify | ((state & GDK_META_MASK) != 0);
+#endif
           source = gdk_device_get_source (gdk_event_get_device (event));
 
           if (source == GDK_SOURCE_TOUCHSCREEN)
@@ -1922,7 +2016,7 @@ gtk_list_box_click_gesture_released (GtkGestureClick *gesture,
 
 static void
 gtk_list_box_click_gesture_stopped (GtkGestureClick *gesture,
-                                         GtkListBox           *box)
+                                    GtkListBox      *box)
 {
   if (box->active_row)
     {
@@ -1959,7 +2053,7 @@ gtk_list_box_focus (GtkWidget        *widget,
       if (gtk_widget_child_focus (focus_child, direction))
         return TRUE;
 
-      if (direction == GTK_DIR_UP || direction == GTK_DIR_TAB_BACKWARD)
+      if (direction == GTK_DIR_UP || (direction == GTK_DIR_TAB_BACKWARD && box->tab_behavior == GTK_LIST_TAB_ALL))
         {
           if (GTK_IS_LIST_BOX_ROW (focus_child))
             {
@@ -1989,7 +2083,7 @@ gtk_list_box_focus (GtkWidget        *widget,
               i = gtk_list_box_get_previous_visible (box, i);
             }
         }
-      else if (direction == GTK_DIR_DOWN || direction == GTK_DIR_TAB_FORWARD)
+      else if (direction == GTK_DIR_DOWN || (direction == GTK_DIR_TAB_FORWARD && box->tab_behavior == GTK_LIST_TAB_ALL))
         {
           if (GTK_IS_LIST_BOX_ROW (focus_child))
             i = gtk_list_box_get_next_visible (box, ROW_PRIV (GTK_LIST_BOX_ROW (focus_child))->iter);
@@ -2002,7 +2096,7 @@ gtk_list_box_focus (GtkWidget        *widget,
                 i = NULL;
             }
 
-          while (!g_sequence_iter_is_end (i))
+          while (i != NULL && !g_sequence_iter_is_end (i))
             {
               if (gtk_widget_get_sensitive (g_sequence_get (i)))
                 {
@@ -2279,7 +2373,6 @@ gtk_list_box_update_header (GtkListBox    *box,
               g_hash_table_insert (box->header_hash, new_header, row);
               gtk_widget_unparent (new_header);
               gtk_widget_set_parent (new_header, GTK_WIDGET (box));
-              gtk_widget_show (new_header);
             }
           gtk_widget_queue_resize (GTK_WIDGET (box));
         }
@@ -2307,7 +2400,8 @@ gtk_list_box_row_visibility_changed (GtkListBox    *box,
 {
   update_row_is_visible (box, row);
 
-  if (gtk_widget_get_visible (GTK_WIDGET (box)))
+  if (gtk_widget_get_visible (GTK_WIDGET (box)) &&
+      ROW_PRIV (row)->iter)
     {
       gtk_list_box_update_header (box, ROW_PRIV (row)->iter);
       gtk_list_box_update_header (box,
@@ -2369,6 +2463,8 @@ gtk_list_box_remove (GtkListBox *box,
 
   row = GTK_LIST_BOX_ROW (child);
   iter = ROW_PRIV (row)->iter;
+  ROW_PRIV (row)->iter = NULL;
+
   if (g_sequence_iter_get_sequence (iter) != box->children)
     {
       g_warning ("Tried to remove non-child %p", child);
@@ -2419,6 +2515,31 @@ gtk_list_box_remove (GtkListBox *box,
     }
 }
 
+/**
+ * gtk_list_box_remove_all:
+ * @box: a `GtkListBox`
+ *
+ * Removes all rows from @box.
+ *
+ * This function does nothing if @box is backed by a model.
+ *
+ * Since: 4.12
+ */
+void
+gtk_list_box_remove_all (GtkListBox *box)
+{
+  GtkWidget *widget = GTK_WIDGET (box);
+  GtkWidget *child;
+
+  g_return_if_fail (GTK_IS_LIST_BOX (box));
+
+  if (box->bound_model)
+    return;
+
+  while ((child = gtk_widget_get_first_child (widget)) != NULL)
+    gtk_list_box_remove (box, child);
+}
+
 static void
 gtk_list_box_compute_expand (GtkWidget *widget,
                              gboolean  *hexpand_p,
@@ -2438,119 +2559,265 @@ gtk_list_box_compute_expand (GtkWidget *widget,
 
   *hexpand_p = hexpand;
   *vexpand_p = vexpand;
-
-  /* We don't expand vertically beyond the minimum size */
-  if (*vexpand_p)
-    *vexpand_p = FALSE;
 }
 
 static GtkSizeRequestMode
 gtk_list_box_get_request_mode (GtkWidget *widget)
 {
-  return GTK_SIZE_REQUEST_HEIGHT_FOR_WIDTH;
+  GtkListBox *box = GTK_LIST_BOX (widget);
+  GSequenceIter *iter;
+  GtkListBoxRow *row;
+
+  if (box->placeholder && gtk_widget_get_child_visible (box->placeholder))
+    return gtk_widget_get_request_mode (box->placeholder);
+
+  /* Return constant-size, unless any of the children do hfw (or wfh) */
+
+  for (iter = g_sequence_get_begin_iter (box->children);
+       !g_sequence_iter_is_end (iter);
+       iter = g_sequence_iter_next (iter))
+    {
+      row = g_sequence_get (iter);
+      if (!row_is_visible (row))
+        continue;
+
+      if (ROW_PRIV (row)->header != NULL &&
+          gtk_widget_get_request_mode (ROW_PRIV (row)->header) != GTK_SIZE_REQUEST_CONSTANT_SIZE)
+        return GTK_SIZE_REQUEST_HEIGHT_FOR_WIDTH;
+      if (gtk_widget_get_request_mode (GTK_WIDGET (row)) != GTK_SIZE_REQUEST_CONSTANT_SIZE)
+        return GTK_SIZE_REQUEST_HEIGHT_FOR_WIDTH;
+    }
+
+  return GTK_SIZE_REQUEST_CONSTANT_SIZE;
+}
+
+static void
+gtk_list_box_measure_height_for_width (GtkListBox       *box,
+                                       int               for_width,
+                                       int              *minimum,
+                                       int              *natural,
+                                       GtkRequestedSize *sizes)
+{
+  GSequenceIter *iter;
+  GtkListBoxRow *row;
+  int i = 0;
+
+  if (box->placeholder && gtk_widget_get_child_visible (box->placeholder))
+    {
+      gtk_widget_measure (box->placeholder, GTK_ORIENTATION_VERTICAL,
+                          for_width, minimum, natural, NULL, NULL);
+      return;
+    }
+
+  *minimum = 0;
+  *natural = 0;
+
+  for (iter = g_sequence_get_begin_iter (box->children);
+       !g_sequence_iter_is_end (iter);
+       iter = g_sequence_iter_next (iter))
+    {
+      int row_min = 0, row_nat = 0;
+
+      row = g_sequence_get (iter);
+      if (!row_is_visible (row))
+        continue;
+
+      if (ROW_PRIV (row)->header != NULL)
+        {
+          gtk_widget_measure (ROW_PRIV (row)->header, GTK_ORIENTATION_VERTICAL,
+                              for_width, &row_min, &row_nat, NULL, NULL);
+          *minimum += row_min;
+          *natural += row_nat;
+
+          if (sizes)
+            {
+              sizes[i].minimum_size = row_min;
+              sizes[i].natural_size = row_nat;
+              i++;
+            }
+        }
+      gtk_widget_measure (GTK_WIDGET (row), GTK_ORIENTATION_VERTICAL,
+                          for_width, &row_min, &row_nat, NULL, NULL);
+      *minimum += row_min;
+      *natural += row_nat;
+
+      if (sizes)
+        {
+          sizes[i].minimum_size = row_min;
+          sizes[i].natural_size = row_nat;
+          i++;
+        }
+    }
+}
+
+static void
+gtk_list_box_measure_width_for_height (GtkListBox *box,
+                                       int         for_height,
+                                       int        *minimum,
+                                       int        *natural)
+{
+  GSequenceIter *iter;
+  GtkListBoxRow *row;
+  int i = 0;
+  GtkRequestedSize *sizes = NULL;
+  int min, max, min_height, nat_height;
+  int n_vexpand_children = 0;
+  int extra_height;
+
+  if (box->placeholder && gtk_widget_get_child_visible (box->placeholder))
+    {
+      gtk_widget_measure (box->placeholder, GTK_ORIENTATION_HORIZONTAL,
+                          for_height, minimum, natural, NULL, NULL);
+      return;
+    }
+
+  *minimum = 0;
+  *natural = 0;
+
+  /* Measure width for natural height */
+  for (iter = g_sequence_get_begin_iter (box->children);
+       !g_sequence_iter_is_end (iter);
+       iter = g_sequence_iter_next (iter))
+    {
+      int row_min, row_nat;
+
+      row = g_sequence_get (iter);
+
+      /* We *do* take visible but filtered rows into account here so that
+       * the list width doesn't change during filtering
+       */
+      if (!gtk_widget_get_visible (GTK_WIDGET (row)))
+        continue;
+
+      gtk_widget_measure (GTK_WIDGET (row), GTK_ORIENTATION_HORIZONTAL,
+                          -1, &row_min, &row_nat, NULL, NULL);
+
+      *minimum = MAX (*minimum, row_min);
+      *natural = MAX (*natural, row_nat);
+
+      if (for_height >= 0 && gtk_widget_compute_expand (GTK_WIDGET (row), GTK_ORIENTATION_VERTICAL))
+        n_vexpand_children++;
+
+      i++;
+
+      if (ROW_PRIV (row)->header != NULL)
+        {
+          gtk_widget_measure (ROW_PRIV (row)->header, GTK_ORIENTATION_HORIZONTAL,
+                              -1, &row_min, &row_nat, NULL, NULL);
+          *minimum = MAX (*minimum, row_min);
+          *natural = MAX (*natural, row_nat);
+
+          if (for_height >= 0 && gtk_widget_compute_expand (ROW_PRIV (row)->header, GTK_ORIENTATION_VERTICAL))
+            n_vexpand_children++;
+
+          i++;
+        }
+    }
+
+  if (for_height < 0)
+    return;
+
+  /* Binary search for the smallest width that lets us fit
+   * into the suggested height.  */
+  min = *minimum;
+  max = G_MAXINT;
+
+  while (min < max)
+    {
+      int test;
+
+      /* We're most likely to be measured for a height that matches
+       * our min or nat width, so start by checking around those
+       * sizes.  */
+      if (min == *minimum + 1 && max == *natural)
+        test = max - 1;
+      else if (max != G_MAXINT)
+        test = (min + max) / 2;
+      else if (min == *minimum)
+        test = min;
+      else if (min == *minimum + 1 && *natural >= min)
+        test = *natural;
+      else
+        test = min * 2;
+
+      gtk_list_box_measure_height_for_width (box, test,
+                                             &min_height, &nat_height,
+                                             NULL);
+      if (min_height > for_height)
+        min = test + 1;
+      else
+        max = test;
+    }
+
+  *minimum = min;
+
+  /* Now find the natural width */
+  sizes = g_new (GtkRequestedSize, i);
+  gtk_list_box_measure_height_for_width (box, -1,
+                                         &min_height, &nat_height,
+                                         sizes);
+  extra_height = gtk_distribute_natural_allocation (for_height - min_height,
+                                                    i, sizes);
+  *natural = 0;
+  i = 0;
+
+  for (iter = g_sequence_get_begin_iter (box->children);
+       !g_sequence_iter_is_end (iter);
+       iter = g_sequence_iter_next (iter))
+    {
+      int row_height, row_min, row_nat;
+
+      row = g_sequence_get (iter);
+
+      if (!gtk_widget_get_visible (GTK_WIDGET (row)))
+        continue;
+
+      row_height = sizes[i].minimum_size;
+      if (gtk_widget_compute_expand (GTK_WIDGET (row), GTK_ORIENTATION_VERTICAL))
+        row_height += extra_height / n_vexpand_children;
+
+      gtk_widget_measure (GTK_WIDGET (row), GTK_ORIENTATION_HORIZONTAL,
+                          row_height, &row_min, &row_nat,
+                          NULL, NULL);
+
+      *natural = MAX (*natural, row_nat);
+      i++;
+
+      if (ROW_PRIV (row)->header != NULL)
+        {
+          row_height = sizes[i].minimum_size;
+          if (gtk_widget_compute_expand (ROW_PRIV (row)->header, GTK_ORIENTATION_VERTICAL))
+            row_height += extra_height / n_vexpand_children;
+
+          gtk_widget_measure (ROW_PRIV (row)->header, GTK_ORIENTATION_HORIZONTAL,
+                              row_height, &row_min, &row_nat,
+                              NULL, NULL);
+
+          *natural = MAX (*natural, row_nat);
+          i++;
+        }
+    }
+
+  g_free (sizes);
 }
 
 static void
 gtk_list_box_measure (GtkWidget     *widget,
-                      GtkOrientation  orientation,
-                      int             for_size,
-                      int            *minimum,
-                      int            *natural,
-                      int            *minimum_baseline,
-                      int            *natural_baseline)
+                      GtkOrientation orientation,
+                      int            for_size,
+                      int           *minimum,
+                      int           *natural,
+                      int           *minimum_baseline,
+                      int           *natural_baseline)
 {
   GtkListBox *box = GTK_LIST_BOX (widget);
-  GSequenceIter *iter;
 
   if (orientation == GTK_ORIENTATION_HORIZONTAL)
-    {
-      *minimum = 0;
-      *natural = 0;
-
-      if (box->placeholder && gtk_widget_get_child_visible (box->placeholder))
-        gtk_widget_measure (box->placeholder, GTK_ORIENTATION_HORIZONTAL, -1,
-                            minimum, natural,
-                            NULL, NULL);
-
-      for (iter = g_sequence_get_begin_iter (box->children);
-           !g_sequence_iter_is_end (iter);
-           iter = g_sequence_iter_next (iter))
-        {
-          GtkListBoxRow *row;
-          int row_min;
-          int row_nat;
-
-          row = g_sequence_get (iter);
-
-          /* We *do* take visible but filtered rows into account here so that
-           * the list width doesn't change during filtering
-           */
-          if (!gtk_widget_get_visible (GTK_WIDGET (row)))
-            continue;
-
-          gtk_widget_measure (GTK_WIDGET (row), orientation, -1,
-                              &row_min, &row_nat,
-                              NULL, NULL);
-
-          *minimum = MAX (*minimum, row_min);
-          *natural = MAX (*natural, row_nat);
-
-          if (ROW_PRIV (row)->header != NULL)
-            {
-              gtk_widget_measure (ROW_PRIV (row)->header, orientation, -1,
-                                  &row_min, &row_nat,
-                                  NULL, NULL);
-              *minimum = MAX (*minimum, row_min);
-              *natural = MAX (*natural, row_nat);
-            }
-        }
-    }
+    gtk_list_box_measure_width_for_height (box, for_size,
+                                           minimum, natural);
   else
-    {
-      if (for_size < 0)
-        {
-          int f;
-          gtk_list_box_measure (widget, GTK_ORIENTATION_HORIZONTAL, -1,
-                                &f, &for_size, NULL, NULL);
-        }
-
-      *minimum = 0;
-
-      if (box->placeholder && gtk_widget_get_child_visible (box->placeholder))
-        gtk_widget_measure (box->placeholder, orientation, for_size,
-                            minimum, NULL,
-                            NULL, NULL);
-
-      for (iter = g_sequence_get_begin_iter (box->children);
-           !g_sequence_iter_is_end (iter);
-           iter = g_sequence_iter_next (iter))
-        {
-          GtkListBoxRow *row;
-          int row_min = 0;
-
-          row = g_sequence_get (iter);
-          if (!row_is_visible (row))
-            continue;
-
-          if (ROW_PRIV (row)->header != NULL)
-            {
-              gtk_widget_measure (ROW_PRIV (row)->header, orientation, for_size,
-                                  &row_min, NULL,
-                                  NULL, NULL);
-              *minimum += row_min;
-            }
-          gtk_widget_measure (GTK_WIDGET (row), orientation, for_size,
-                              &row_min, NULL,
-                              NULL, NULL);
-          *minimum += row_min;
-        }
-
-      /* We always allocate the minimum height, since handling expanding rows
-       * is way too costly, and unlikely to be used, as lists are generally put
-       * inside a scrolling window anyway.
-       */
-      *natural = *minimum;
-    }
+    gtk_list_box_measure_height_for_width (box, for_size,
+                                           minimum, natural, NULL);
 }
 
 static void
@@ -2564,7 +2831,13 @@ gtk_list_box_size_allocate (GtkWidget *widget,
   GtkAllocation header_allocation;
   GtkListBoxRow *row;
   GSequenceIter *iter;
-  int child_min;
+  int child_min, child_nat;
+  int total_min = 0, total_nat = 0;
+  gboolean allocate_min = FALSE, allocate_nat = FALSE;
+  GtkRequestedSize *sizes = NULL;
+  int i = 0;
+  int n_vexpand_children = 0;
+  int extra_height = height;
 
 
   child_allocation.x = 0;
@@ -2594,6 +2867,88 @@ gtk_list_box_size_allocate (GtkWidget *widget,
     {
       row = g_sequence_get (iter);
       if (!row_is_visible (row))
+        continue;
+
+      if (ROW_PRIV (row)->header != NULL)
+        {
+          gtk_widget_measure (ROW_PRIV (row)->header, GTK_ORIENTATION_VERTICAL,
+                              width, &child_min, &child_nat, NULL, NULL);
+          total_min += child_min;
+          total_nat += child_nat;
+          i++;
+
+          if (gtk_widget_compute_expand (ROW_PRIV (row)->header, GTK_ORIENTATION_VERTICAL))
+            n_vexpand_children++;
+        }
+
+      gtk_widget_measure (GTK_WIDGET (row), GTK_ORIENTATION_VERTICAL,
+                          width, &child_min, &child_nat, NULL, NULL);
+      total_min += child_min;
+      total_nat += child_nat;
+      i++;
+
+      if (gtk_widget_compute_expand (GTK_WIDGET (row), GTK_ORIENTATION_VERTICAL))
+        n_vexpand_children++;
+    }
+
+  /* We're most likely to be allocated either our minimum or natural
+   * height, even more so when we're placed inside a GtkScrolledWindow &
+   * GtkViewport. Detect these cases and skip the logic for distributing
+   * sizes.
+   */
+  if (height == total_min)
+    {
+      allocate_min = TRUE;
+      extra_height = 0;
+      goto do_allocate;
+    }
+  else if (height >= total_nat)
+    {
+      allocate_nat = TRUE;
+      extra_height = height - total_nat;
+      goto do_allocate;
+    }
+
+  extra_height = height - total_min;
+  sizes = g_new (GtkRequestedSize, i);
+  i = 0;
+
+  for (iter = g_sequence_get_begin_iter (box->children);
+       !g_sequence_iter_is_end (iter);
+       iter = g_sequence_iter_next (iter))
+    {
+      row = g_sequence_get (iter);
+      if (!row_is_visible (row))
+        continue;
+
+      if (ROW_PRIV (row)->header != NULL)
+        {
+          gtk_widget_measure (ROW_PRIV (row)->header,
+                              GTK_ORIENTATION_VERTICAL, width,
+                              &sizes[i].minimum_size,
+                              &sizes[i].natural_size,
+                              NULL, NULL);
+          i++;
+        }
+
+      gtk_widget_measure (GTK_WIDGET (row),
+                          GTK_ORIENTATION_VERTICAL, width,
+                          &sizes[i].minimum_size,
+                          &sizes[i].natural_size,
+                          NULL, NULL);
+      i++;
+    }
+
+  extra_height = gtk_distribute_natural_allocation (extra_height, i, sizes);
+
+do_allocate:
+  i = 0;
+  for (iter = g_sequence_get_begin_iter (box->children);
+       !g_sequence_iter_is_end (iter);
+       iter = g_sequence_iter_next (iter))
+    {
+      row = g_sequence_get (iter);
+      if (!row_is_visible (row))
         {
           ROW_PRIV (row)->y = child_allocation.y;
           ROW_PRIV (row)->height = 0;
@@ -2602,28 +2957,51 @@ gtk_list_box_size_allocate (GtkWidget *widget,
 
       if (ROW_PRIV (row)->header != NULL)
         {
-          gtk_widget_measure (ROW_PRIV (row)->header, GTK_ORIENTATION_VERTICAL,
-                              width,
-                              &child_min, NULL, NULL, NULL);
-          header_allocation.height = child_min;
+          if (allocate_min || allocate_nat)
+            gtk_widget_measure (ROW_PRIV (row)->header,
+                                GTK_ORIENTATION_VERTICAL, width,
+                                &child_min, &child_nat,
+                                NULL, NULL);
+          if (allocate_min)
+            header_allocation.height = child_min;
+          else if (allocate_nat)
+            header_allocation.height = child_nat;
+          else
+            header_allocation.height = sizes[i].minimum_size;
+
+          if (gtk_widget_compute_expand (ROW_PRIV (row)->header, GTK_ORIENTATION_VERTICAL))
+            header_allocation.height += extra_height / n_vexpand_children;
           header_allocation.y = child_allocation.y;
           gtk_widget_size_allocate (ROW_PRIV (row)->header,
                                     &header_allocation,
                                     -1);
-          child_allocation.y += child_min;
+          child_allocation.y += header_allocation.height;
+          i++;
         }
 
+      if (allocate_min || allocate_nat)
+        gtk_widget_measure (GTK_WIDGET (row),
+                            GTK_ORIENTATION_VERTICAL, width,
+                            &child_min, &child_nat,
+                            NULL, NULL);
+      if (allocate_min)
+        child_allocation.height = child_min;
+      else if (allocate_nat)
+        child_allocation.height = child_nat;
+      else
+        child_allocation.height = sizes[i].minimum_size;
+
+      if (gtk_widget_compute_expand (GTK_WIDGET (row), GTK_ORIENTATION_VERTICAL))
+        child_allocation.height += extra_height / n_vexpand_children;
+
       ROW_PRIV (row)->y = child_allocation.y;
-
-      gtk_widget_measure (GTK_WIDGET (row), GTK_ORIENTATION_VERTICAL,
-                          child_allocation.width,
-                          &child_min, NULL, NULL, NULL);
-      child_allocation.height = child_min;
-
       ROW_PRIV (row)->height = child_allocation.height;
       gtk_widget_size_allocate (GTK_WIDGET (row), &child_allocation, -1);
-      child_allocation.y += child_min;
+      child_allocation.y += child_allocation.height;
+      i++;
     }
+
+  g_free (sizes);
 }
 
 /**
@@ -2719,7 +3097,7 @@ gtk_list_box_insert (GtkListBox *box,
   if (ROW_PRIV (row)->visible)
     list_box_add_visible_rows (box, 1);
   gtk_list_box_apply_filter (box, row);
-  gtk_list_box_update_row_style (box, row);
+  gtk_list_box_update_row (box, row);
   if (gtk_widget_get_visible (GTK_WIDGET (box)))
     {
       gtk_list_box_update_header (box, ROW_PRIV (row)->iter);
@@ -2941,7 +3319,7 @@ gtk_list_box_row_new (void)
 }
 
 /**
- * gtk_list_box_row_set_child: (attributes org.gtk.Method.set_property=child)
+ * gtk_list_box_row_set_child:
  * @row: a `GtkListBoxRow`
  * @child: (nullable): the child widget
  *
@@ -2953,6 +3331,12 @@ gtk_list_box_row_set_child (GtkListBoxRow *row,
 {
   GtkListBoxRowPrivate *priv = ROW_PRIV (row);
 
+  g_return_if_fail (GTK_IS_LIST_BOX_ROW (row));
+  g_return_if_fail (child == NULL || priv->child == child || gtk_widget_get_parent (child) == NULL);
+
+  if (priv->child == child)
+    return;
+
   g_clear_pointer (&priv->child, gtk_widget_unparent);
 
   priv->child = child;
@@ -2963,7 +3347,7 @@ gtk_list_box_row_set_child (GtkListBoxRow *row,
 }
 
 /**
- * gtk_list_box_row_get_child: (attributes org.gtk.Method.get_property=child)
+ * gtk_list_box_row_get_child:
  * @row: a `GtkListBoxRow`
  *
  * Gets the child widget of @row.
@@ -3089,13 +3473,12 @@ static void
 gtk_list_box_row_root (GtkWidget *widget)
 {
   GtkListBoxRow *row = GTK_LIST_BOX_ROW (widget);
+  GtkListBox *box;
 
   GTK_WIDGET_CLASS (gtk_list_box_row_parent_class)->root (widget);
 
-  if (ROW_PRIV (row)->selectable)
-    gtk_accessible_update_state (GTK_ACCESSIBLE (row),
-                                 GTK_ACCESSIBLE_STATE_SELECTED, ROW_PRIV (row)->selected,
-                                 -1);
+  box = gtk_list_box_row_get_box (row);
+  gtk_list_box_update_row (box, row);
 }
 
 /**
@@ -3222,9 +3605,16 @@ gtk_list_box_row_is_selected (GtkListBoxRow *row)
   return ROW_PRIV (row)->selected;
 }
 
+/*< private >
+ * gtk_list_box_update_row:
+ * @box: the list box
+ * @row: the row
+ *
+ * Update the visual and accessible representation of a row.
+ */
 static void
-gtk_list_box_update_row_style (GtkListBox    *box,
-                               GtkListBoxRow *row)
+gtk_list_box_update_row (GtkListBox    *box,
+                         GtkListBoxRow *row)
 {
   gboolean can_select;
 
@@ -3238,25 +3628,32 @@ gtk_list_box_update_row_style (GtkListBox    *box,
     gtk_widget_add_css_class (GTK_WIDGET (row), "activatable");
   else
     gtk_widget_remove_css_class (GTK_WIDGET (row), "activatable");
+
+  if (ROW_PRIV (row)->selectable && can_select)
+    gtk_accessible_update_state (GTK_ACCESSIBLE (row),
+                                 GTK_ACCESSIBLE_STATE_SELECTED, ROW_PRIV (row)->selected,
+                                 -1);
+  else
+    gtk_accessible_reset_state (GTK_ACCESSIBLE (row),
+                                GTK_ACCESSIBLE_STATE_SELECTED);
 }
 
 static void
-gtk_list_box_update_row_styles (GtkListBox *box)
+gtk_list_box_update_rows (GtkListBox *box)
 {
   GSequenceIter *iter;
-  GtkListBoxRow *row;
 
   for (iter = g_sequence_get_begin_iter (box->children);
        !g_sequence_iter_is_end (iter);
        iter = g_sequence_iter_next (iter))
     {
-      row = g_sequence_get (iter);
-      gtk_list_box_update_row_style (box, row);
+      GtkListBoxRow *row = g_sequence_get (iter);
+      gtk_list_box_update_row (box, row);
     }
 }
 
 /**
- * gtk_list_box_row_set_activatable: (attributes org.gtk.Method.set_property=activatable)
+ * gtk_list_box_row_set_activatable:
  * @row: a `GtkListBoxRow`
  * @activatable: %TRUE to mark the row as activatable
  *
@@ -3274,13 +3671,13 @@ gtk_list_box_row_set_activatable (GtkListBoxRow *row,
     {
       ROW_PRIV (row)->activatable = activatable;
 
-      gtk_list_box_update_row_style (gtk_list_box_row_get_box (row), row);
+      gtk_list_box_update_row (gtk_list_box_row_get_box (row), row);
       g_object_notify_by_pspec (G_OBJECT (row), row_properties[ROW_PROP_ACTIVATABLE]);
     }
 }
 
 /**
- * gtk_list_box_row_get_activatable: (attributes org.gtk.Method.get_property=activatable)
+ * gtk_list_box_row_get_activatable:
  * @row: a `GtkListBoxRow`
  *
  * Gets whether the row is activatable.
@@ -3296,7 +3693,7 @@ gtk_list_box_row_get_activatable (GtkListBoxRow *row)
 }
 
 /**
- * gtk_list_box_row_set_selectable: (attributes org.gtk.Method.set_property=selectable)
+ * gtk_list_box_row_set_selectable:
  * @row: a `GtkListBoxRow`
  * @selectable: %TRUE to mark the row as selectable
  *
@@ -3317,22 +3714,14 @@ gtk_list_box_row_set_selectable (GtkListBoxRow *row,
 
       ROW_PRIV (row)->selectable = selectable;
 
-      if (selectable)
-        gtk_accessible_update_state (GTK_ACCESSIBLE (row),
-                                     GTK_ACCESSIBLE_STATE_SELECTED, FALSE,
-                                     -1);
-      else
-        gtk_accessible_reset_state (GTK_ACCESSIBLE (row),
-                                    GTK_ACCESSIBLE_STATE_SELECTED);
-
-      gtk_list_box_update_row_style (gtk_list_box_row_get_box (row), row);
+      gtk_list_box_update_row (gtk_list_box_row_get_box (row), row);
 
       g_object_notify_by_pspec (G_OBJECT (row), row_properties[ROW_PROP_SELECTABLE]);
     }
 }
 
 /**
- * gtk_list_box_row_get_selectable: (attributes org.gtk.Method.get_property=selectable)
+ * gtk_list_box_row_get_selectable:
  * @row: a `GtkListBoxRow`
  *
  * Gets whether the row can be selected.
@@ -3539,7 +3928,7 @@ gtk_list_box_row_class_init (GtkListBoxRowClass *klass)
   gtk_widget_class_set_activate_signal (widget_class, row_signals[ROW__ACTIVATE]);
 
   /**
-   * GtkListBoxRow:activatable: (attributes org.gtk.Property.get=gtk_list_box_row_get_activatable org.gtk.Property.set=gtk_list_box_row_set_activatable)
+   * GtkListBoxRow:activatable:
    *
    * Determines whether the ::row-activated
    * signal will be emitted for this row.
@@ -3550,7 +3939,7 @@ gtk_list_box_row_class_init (GtkListBoxRowClass *klass)
                           G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkListBoxRow:selectable: (attributes org.gtk.Property.get=gtk_list_box_row_get_selectable org.gtk.Property.set=gtk_list_box_row_set_selectable)
+   * GtkListBoxRow:selectable:
    *
    * Determines whether this row can be selected.
    */
@@ -3560,7 +3949,7 @@ gtk_list_box_row_class_init (GtkListBoxRowClass *klass)
                           G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkListBoxRow:child: (attributes org.gtk.Proeprty.get=gtk_list_box_row_get_child org.gtk.Property.set=gtk_list_box_row_set_child)
+   * GtkListBoxRow:child:
    *
    * The child widget.
    */
@@ -3647,7 +4036,6 @@ gtk_list_box_bound_model_changed (GListModel *list,
       if (g_object_is_floating (widget))
         g_object_ref_sink (widget);
 
-      gtk_widget_show (widget);
       gtk_list_box_insert (box, widget, position + i);
 
       g_object_unref (widget);
@@ -3667,9 +4055,9 @@ gtk_list_box_check_model_compat (GtkListBox *box)
  * gtk_list_box_bind_model:
  * @box: a `GtkListBox`
  * @model: (nullable): the `GListModel` to be bound to @box
- * @create_widget_func: (nullable): a function that creates widgets for items
- *   or %NULL in case you also passed %NULL as @model
- * @user_data: (closure): user data passed to @create_widget_func
+ * @create_widget_func: (nullable) (scope notified) (closure user_data) (destroy user_data_free_func): a function
+ *   that creates widgets for items or %NULL in case you also passed %NULL as @model
+ * @user_data: user data passed to @create_widget_func
  * @user_data_free_func: function for freeing @user_data
  *
  * Binds @model to @box.
@@ -3734,7 +4122,7 @@ gtk_list_box_bind_model (GtkListBox                 *box,
 }
 
 /**
- * gtk_list_box_set_show_separators: (attributes org.gtk.Method.set_property=show-separators)
+ * gtk_list_box_set_show_separators:
  * @box: a `GtkListBox`
  * @show_separators: %TRUE to show separators
  *
@@ -3761,7 +4149,7 @@ gtk_list_box_set_show_separators (GtkListBox *box,
 }
 
 /**
- * gtk_list_box_get_show_separators: (attributes org.gtk.Method.get_property=show-separators)
+ * gtk_list_box_get_show_separators:
  * @box: a `GtkListBox`
  *
  * Returns whether the list box should show separators
@@ -3775,4 +4163,45 @@ gtk_list_box_get_show_separators (GtkListBox *box)
   g_return_val_if_fail (GTK_IS_LIST_BOX (box), FALSE);
 
   return box->show_separators;
+}
+
+/**
+ * gtk_list_box_set_tab_behavior:
+ * @box: a `GtkListBox`
+ * @behavior: the tab behavior
+ * 
+ * Sets the behavior of the <kbd>Tab</kbd> and <kbd>Shift</kbd>+<kbd>Tab</kbd> keys.
+ *
+ * Since: 4.18
+ */
+void
+gtk_list_box_set_tab_behavior (GtkListBox         *box,
+                               GtkListTabBehavior  behavior)
+{
+  g_return_if_fail (GTK_IS_LIST_BOX (box));
+
+  if (box->tab_behavior == behavior)
+    return;
+
+  box->tab_behavior = behavior;
+
+  g_object_notify_by_pspec (G_OBJECT (box), properties[PROP_TAB_BEHAVIOR]);
+}
+
+/**
+ * gtk_list_box_get_tab_behavior:
+ * @box: a `GtkListBox`
+ *
+ * Returns the behavior of the <kbd>Tab</kbd> and <kbd>Shift</kbd>+<kbd>Tab</kbd> keys.
+ *
+ * Returns: the tab behavior
+ * 
+ * Since: 4.18
+ */
+GtkListTabBehavior
+gtk_list_box_get_tab_behavior (GtkListBox *box)
+{
+  g_return_val_if_fail (GTK_IS_LIST_BOX (box), GTK_LIST_TAB_ALL);
+
+  return box->tab_behavior;
 }

@@ -18,8 +18,7 @@
  */
 
 
-#ifndef __GTK_APPLICATION_PRIVATE_H__
-#define __GTK_APPLICATION_PRIVATE_H__
+#pragma once
 
 #include "gtkapplicationwindow.h"
 #include "gtkwindowprivate.h"
@@ -117,6 +116,7 @@ typedef struct
   GtkApplicationImpl impl;
 
   GDBusConnection *session;
+  GCancellable    *cancellable;
 
   const char      *application_id;
   const char      *unique_name;
@@ -156,11 +156,12 @@ GType                   gtk_application_impl_dbus_get_type              (void);
 GType                   gtk_application_impl_x11_get_type               (void);
 GType                   gtk_application_impl_wayland_get_type           (void);
 GType                   gtk_application_impl_quartz_get_type            (void);
+GType                   gtk_application_impl_android_get_type           (void);
 
 GtkApplicationImpl *    gtk_application_impl_new                        (GtkApplication              *application,
                                                                          GdkDisplay                  *display);
 void                    gtk_application_impl_startup                    (GtkApplicationImpl          *impl,
-                                                                         gboolean                     register_sesion);
+                                                                         gboolean                     register_session);
 void                    gtk_application_impl_shutdown                   (GtkApplicationImpl          *impl);
 void                    gtk_application_impl_before_emit                (GtkApplicationImpl          *impl,
                                                                          GVariant                    *platform_data);
@@ -197,4 +198,3 @@ void                    gtk_application_impl_quartz_setup_menu          (GMenuMo
 
 G_END_DECLS
 
-#endif /* __GTK_APPLICATION_PRIVATE_H__ */

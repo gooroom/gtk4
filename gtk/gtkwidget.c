@@ -35,22 +35,18 @@
 #include "gtkconstraint.h"
 #include "gtkcssboxesprivate.h"
 #include "gtkcssfiltervalueprivate.h"
+#include "gtkcsscolorvalueprivate.h"
 #include "gtkcsstransformvalueprivate.h"
 #include "gtkcsspositionvalueprivate.h"
 #include "gtkcssfontvariationsvalueprivate.h"
 #include "gtkcssnumbervalueprivate.h"
 #include "gtkcsswidgetnodeprivate.h"
 #include "gtkdebug.h"
-#include "gtkgesturedrag.h"
-#include "gtkgestureprivate.h"
-#include "gtkgesturesingle.h"
-#include "gtkgestureswipe.h"
 #include "gtkgestureprivate.h"
 #include "gtklayoutmanagerprivate.h"
 #include "gtkmain.h"
 #include "gtkmarshalers.h"
 #include "gtknative.h"
-#include "gtkpopover.h"
 #include "gtkprivate.h"
 #include "gtkrenderbackgroundprivate.h"
 #include "gtkrenderborderprivate.h"
@@ -65,20 +61,24 @@
 #include "gtkshortcuttrigger.h"
 #include "gtksizegroup-private.h"
 #include "gtksnapshotprivate.h"
-#include "gtkstylecontextprivate.h"
+#include "deprecated/gtkstylecontextprivate.h"
 #include "gtktooltipprivate.h"
 #include "gsktransformprivate.h"
 #include "gtktypebuiltins.h"
-#include "gtkversion.h"
 #include "gtkwidgetpaintableprivate.h"
 #include "gtkwindowgroup.h"
 #include "gtkwindowprivate.h"
 #include "gtktestatcontextprivate.h"
 
 #include "inspector/window.h"
+#ifdef HAVE_ACCESSKIT
+#include "a11y/gtkaccesskitcontextprivate.h"
+#endif
 
+#include "gdk/gdkdisplayprivate.h"
 #include "gdk/gdkeventsprivate.h"
 #include "gdk/gdkprofilerprivate.h"
+#include "gdk/gdkmonitorprivate.h"
 #include "gsk/gskdebugprivate.h"
 #include "gsk/gskrendererprivate.h"
 
@@ -93,8 +93,7 @@
  *
  * The base class for all widgets.
  *
- * `GtkWidget` is the base class all widgets in GTK derive from. It manages the
- * widget lifecycle, layout, states and style.
+ * It manages the widget lifecycle, layout, states and style.
  *
  * ### Height-for-width Geometry Management
  *
@@ -131,13 +130,13 @@
  * For example, when queried in the normal %GTK_SIZE_REQUEST_HEIGHT_FOR_WIDTH mode:
  *
  * First, the default minimum and natural width for each widget
- * in the interface will be computed using [id@gtk_widget_measure] with an
+ * in the interface will be computed using [method@Gtk.Widget.measure] with an
  * orientation of %GTK_ORIENTATION_HORIZONTAL and a for_size of -1.
  * Because the preferred widths for each widget depend on the preferred
  * widths of their children, this information propagates up the hierarchy,
  * and finally a minimum and natural width is determined for the entire
  * toplevel. Next, the toplevel will use the minimum width to query for the
- * minimum height contextual to that width using [id@gtk_widget_measure] with an
+ * minimum height contextual to that width using [method@Gtk.Widget.measure] with an
  * orientation of %GTK_ORIENTATION_VERTICAL and a for_size of the just computed
  * width. This will also be a highly recursive operation. The minimum height
  * for the minimum width is normally used to set the minimum size constraint
@@ -151,7 +150,7 @@
  * Each widget, once allocated a size, will go on to first share the
  * space in one orientation among its children and then request each child's
  * height for its target allocated width or its width for allocated height,
- * depending. In this way a `GtkWidget` will typically be requested its size
+ * depending. In this way a widget will typically be requested its size
  * a number of times before actually being allocated a size. The size a
  * widget is finally allocated can of course differ from the size it has
  * requested. For this reason, `GtkWidget` caches a  small number of results
@@ -228,14 +227,14 @@
  * to do it.
  *
  * Of course if you are getting the size request for another widget, such
- * as a child widget, you must use [id@gtk_widget_measure]; otherwise, you
+ * as a child widget, you must use [method@Gtk.Widget.measure]; otherwise, you
  * would not properly consider widget margins, [class@Gtk.SizeGroup], and
  * so forth.
  *
  * GTK also supports baseline vertical alignment of widgets. This
  * means that widgets are positioned such that the typographical baseline of
  * widgets in the same row are aligned. This happens if a widget supports
- * baselines, has a vertical alignment of %GTK_ALIGN_BASELINE, and is inside
+ * baselines, has a vertical alignment using baselines, and is inside
  * a widget that supports baselines and has a natural “row” that it aligns to
  * the baseline, or a baseline assigned to it by the grandparent.
  *
@@ -245,7 +244,7 @@
  *
  * If a widget ends up baseline aligned it will be allocated all the space in
  * the parent as if it was %GTK_ALIGN_FILL, but the selected baseline can be
- * found via [id@gtk_widget_get_allocated_baseline]. If the baseline has a
+ * found via [method@Gtk.Widget.get_baseline]. If the baseline has a
  * value other than -1 you need to align the widget such that the baseline
  * appears at the position.
  *
@@ -320,14 +319,14 @@
  * The interface description semantics expected in composite template descriptions
  * is slightly different from regular [class@Gtk.Builder] XML.
  *
- * Unlike regular interface descriptions, [method@Gtk.WidgetClass.set_template] will
- * expect a `<template>` tag as a direct child of the toplevel `<interface>`
- * tag. The `<template>` tag must specify the “class” attribute which must be
- * the type name of the widget. Optionally, the “parent” attribute may be
- * specified to specify the direct parent type of the widget type, this is
- * ignored by `GtkBuilder` but required for UI design tools like
- * [Glade](https://glade.gnome.org/) to introspect what kind of properties and
- * internal children exist for a given type when the actual type does not exist.
+ * Unlike regular interface descriptions, [method@Gtk.WidgetClass.set_template]
+ * will expect a `<template>` tag as a direct child of the toplevel
+ * `<interface>` tag. The `<template>` tag must specify the “class” attribute
+ * which must be the type name of the widget. Optionally, the “parent”
+ * attribute may be specified to specify the direct parent type of the widget
+ * type; this is ignored by `GtkBuilder` but can be used by UI design tools to
+ * introspect what kind of properties and internal children exist for a given
+ * type when the actual type does not exist.
  *
  * The XML which is contained inside the `<template>` tag behaves as if it were
  * added to the `<object>` tag defining the widget itself. You may set properties
@@ -340,7 +339,13 @@
  * which might be referenced by other widgets declared as children of the
  * `<template>` tag.
  *
- * An example of a template definition:
+ * Since, unlike the `<object>` tag, the `<template>` tag does not contain an
+ * “id” attribute, if you need to refer to the instance of the object itself that
+ * the template will create, simply refer to the template class name in an
+ * applicable element content.
+ *
+ * Here is an example of a template definition, which includes an example of
+ * this in the `<signal>` tag:
  *
  * ```xml
  * <interface>
@@ -410,7 +415,7 @@
  * ```
  *
  * You can access widgets defined in the template using the
- * [id@gtk_widget_get_template_child] function, but you will typically declare
+ * [method@Gtk.Widget.get_template_child] function, but you will typically declare
  * a pointer in the instance private data structure of your type using the same
  * name as the widget in the template definition, and call
  * [method@Gtk.WidgetClass.bind_template_child_full] (or one of its wrapper macros
@@ -546,6 +551,7 @@ enum {
   PROP_CSS_NAME,
   PROP_CSS_CLASSES,
   PROP_LAYOUT_MANAGER,
+  PROP_LIMIT_EVENTS,
   NUM_PROPERTIES,
 
   /* GtkAccessible */
@@ -629,8 +635,6 @@ static void             gtk_widget_buildable_custom_finished    (GtkBuildable   
                                                                  GObject            *child,
                                                                  const char         *tagname,
                                                                  gpointer            data);
-static void             gtk_widget_buildable_parser_finished    (GtkBuildable       *buildable,
-                                                                 GtkBuilder         *builder);
 static void             gtk_widget_set_usize_internal           (GtkWidget          *widget,
                                                                  int                 width,
                                                                  int                 height);
@@ -639,6 +643,7 @@ static void     remove_parent_surface_transform_changed_listener (GtkWidget *wid
 static void     add_parent_surface_transform_changed_listener    (GtkWidget *widget);
 static void     gtk_widget_queue_compute_expand                  (GtkWidget *widget);
 
+static GtkATContext *create_at_context (GtkWidget *self);
 
 
 static int              GtkWidget_private_offset = 0;
@@ -877,11 +882,13 @@ gtk_widget_real_size_allocate (GtkWidget *widget,
 {
 }
 
-static void
+void
 gtk_widget_set_accessible_role (GtkWidget         *self,
                                 GtkAccessibleRole  role)
 {
   GtkWidgetPrivate *priv = gtk_widget_get_instance_private (self);
+
+  g_return_if_fail (!gtk_accessible_role_is_abstract (role));
 
   if (priv->at_context == NULL || !gtk_at_context_is_realized (priv->at_context))
     {
@@ -908,17 +915,27 @@ gtk_widget_get_accessible_role (GtkWidget *self)
 {
   GtkWidgetPrivate *priv = gtk_widget_get_instance_private (self);
   GtkATContext *context = gtk_accessible_get_at_context (GTK_ACCESSIBLE (self));
-  GtkWidgetClassPrivate *class_priv;
 
-  if (context != NULL && gtk_at_context_is_realized (context))
-    return gtk_at_context_get_accessible_role (context);
+  if (context != NULL)
+    {
+      GtkAccessibleRole role = GTK_ACCESSIBLE_ROLE_WIDGET;
+
+      if (gtk_at_context_is_realized (context))
+        role = gtk_at_context_get_accessible_role (context);
+
+      g_object_unref (context);
+
+      if (role != GTK_ACCESSIBLE_ROLE_WIDGET)
+        return role;
+    }
 
   if (priv->accessible_role != GTK_ACCESSIBLE_ROLE_WIDGET)
     return priv->accessible_role;
 
-  class_priv = GTK_WIDGET_GET_CLASS (self)->priv;
+  if (GTK_WIDGET_GET_CLASS (self)->priv->accessible_role != GTK_ACCESSIBLE_ROLE_WIDGET)
+    return GTK_WIDGET_GET_CLASS (self)->priv->accessible_role;
 
-  return class_priv->accessible_role;
+  return GTK_ACCESSIBLE_ROLE_GENERIC;
 }
 
 static void
@@ -1022,6 +1039,9 @@ gtk_widget_set_property (GObject      *object,
       break;
     case PROP_ACCESSIBLE_ROLE:
       gtk_widget_set_accessible_role (widget, g_value_get_enum (value));
+      break;
+    case PROP_LIMIT_EVENTS:
+      gtk_widget_set_limit_events (widget, g_value_get_boolean (value));
       break;
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
@@ -1156,6 +1176,9 @@ gtk_widget_get_property (GObject    *object,
     case PROP_ACCESSIBLE_ROLE:
       g_value_set_enum (value, gtk_widget_get_accessible_role (widget));
       break;
+    case PROP_LIMIT_EVENTS:
+      g_value_set_boolean (value, gtk_widget_get_limit_events (widget));
+      break;
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
       break;
@@ -1209,7 +1232,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
   klass->contains = gtk_widget_real_contains;
 
   /**
-   * GtkWidget:name: (attributes org.gtk.Property.get=gtk_widget_get_name org.gtk.Property.set=gtk_widget_set_name)
+   * GtkWidget:name:
    *
    * The name of the widget.
    */
@@ -1219,7 +1242,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                            GTK_PARAM_READWRITE);
 
   /**
-   * GtkWidget:parent: (attributes org.gtk.Property.get=gtk_widget_get_parent)
+   * GtkWidget:parent:
    *
    * The parent widget of this widget.
    */
@@ -1229,11 +1252,11 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                            GTK_PARAM_READABLE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkWidget:root: (attributes org.gtk.Property.get=gtk_widget_get_root)
+   * GtkWidget:root:
    *
    * The `GtkRoot` widget of the widget tree containing this widget.
    *
-   * This will be %NULL if the widget is not contained in a root widget.
+   * This will be `NULL` if the widget is not contained in a root widget.
    */
   widget_props[PROP_ROOT] =
       g_param_spec_object ("root", NULL, NULL,
@@ -1243,7 +1266,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
   /**
    * GtkWidget:width-request:
    *
-   * Override for width request of the widget.
+   * Overrides for width request of the widget.
    *
    * If this is -1, the natural request will be used.
    */
@@ -1256,7 +1279,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
   /**
    * GtkWidget:height-request:
    *
-   * Override for height request of the widget.
+   * Overrides for height request of the widget.
    *
    * If this is -1, the natural request will be used.
    */
@@ -1267,7 +1290,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                         GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkWidget:visible: (attributes org.gtk.Property.get=gtk_widget_get_visible org.gtk.Property.set=gtk_widget_set_visible)
+   * GtkWidget:visible: (getter get_visible)
    *
    * Whether the widget is visible.
    */
@@ -1277,7 +1300,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkWidget:sensitive: (attributes org.gtk.Property.get=gtk_widget_get_sensitive org.gtk.Property.set=gtk_widget_set_sensitive)
+   * GtkWidget:sensitive: (getter get_sensitive)
    *
    * Whether the widget responds to input.
    */
@@ -1287,7 +1310,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkWidget:can-focus: (attributes org.gtk.Property.get=gtk_widget_get_can_focus org.gtk.Property.set=gtk_widget_set_can_focus)
+   * GtkWidget:can-focus:
    *
    * Whether the widget or any of its descendents can accept
    * the input focus.
@@ -1301,7 +1324,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkWidget:focusable: (attributes org.gtk.Property.get=gtk_widget_get_focusable org.gtk.Property.set=gtk_widget_set_focusable)
+   * GtkWidget:focusable:
    *
    * Whether this widget itself will accept the input focus.
    */
@@ -1311,7 +1334,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkWidget:has-focus: (attributes org.gtk.Property.get=gtk_widget_has_focus)
+   * GtkWidget:has-focus:
    *
    * Whether the widget has the input focus.
    */
@@ -1321,7 +1344,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                             GTK_PARAM_READABLE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkWidget:can-target: (attributes org.gtk.Property.get=gtk_widget_get_can_target org.gtk.Property.set=gtk_widget_set_can_target)
+   * GtkWidget:can-target:
    *
    * Whether the widget can receive pointer events.
    */
@@ -1331,7 +1354,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkWidget:focus-on-click: (attributes org.gtk.Property.get=gtk_widget_get_focus_on_click org.gtk.Property.set=gtk_widget_set_focus_on_click)
+   * GtkWidget:focus-on-click:
    *
    * Whether the widget should grab focus when it is clicked with the mouse.
    *
@@ -1343,7 +1366,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkWidget:has-default: (attributes org.gtk.Property.get=gtk_widget_has_default)
+   * GtkWidget:has-default:
    *
    * Whether the widget is the default widget.
    */
@@ -1353,7 +1376,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                             GTK_PARAM_READABLE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkWidget:receives-default: (attributes org.gtk.Property.get=gtk_widget_get_receives_default org.gtk.Property.set=gtk_widget_set_receives_default)
+   * GtkWidget:receives-default:
    *
    * Whether the widget will receive the default action when it is focused.
    */
@@ -1363,7 +1386,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
 /**
- * GtkWidget:cursor: (attributes org.gtk.Property.get=gtk_widget_get_cursor org.gtk.Property.set=gtk_widget_set_cursor)
+ * GtkWidget:cursor:
  *
  * The cursor used by @widget.
  */
@@ -1373,11 +1396,12 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                           GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
 /**
- * GtkWidget:has-tooltip: (attributes org.gtk.Property.get=gtk_widget_get_has_tooltip org.gtk.Property.set=gtk_widget_set_has_tooltip)
+ * GtkWidget:has-tooltip:
  *
- * Enables or disables the emission of the ::query-tooltip signal on @widget.
+ * Enables or disables the emission of the [signal@Gtk.Widget::query-tooltip]
+ * signal on @widget.
  *
- * A value of %TRUE indicates that @widget can have a tooltip, in this case
+ * A true value indicates that @widget can have a tooltip, in this case
  * the widget will be queried using [signal@Gtk.Widget::query-tooltip] to
  * determine whether it will provide a tooltip or not.
  */
@@ -1387,15 +1411,15 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkWidget:tooltip-text: (attributes org.gtk.Property.get=gtk_widget_get_tooltip_text org.gtk.Property.set=gtk_widget_set_tooltip_text)
+   * GtkWidget:tooltip-text:
    *
    * Sets the text of tooltip to be the given string.
    *
    * Also see [method@Gtk.Tooltip.set_text].
    *
    * This is a convenience property which will take care of getting the
-   * tooltip shown if the given string is not %NULL:
-   * [property@Gtk.Widget:has-tooltip] will automatically be set to %TRUE
+   * tooltip shown if the given string is not `NULL`:
+   * [property@Gtk.Widget:has-tooltip] will automatically be set to true
    * and there will be taken care of [signal@Gtk.Widget::query-tooltip] in
    * the default signal handler.
    *
@@ -1408,7 +1432,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                            GTK_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkWidget:tooltip-markup: (attributes org.gtk.Property.get=gtk_widget_get_tooltip_markup org.gtk.Property.set=gtk_widget_set_tooltip_markup)
+   * GtkWidget:tooltip-markup:
    *
    * Sets the text of tooltip to be the given string, which is marked up
    * with Pango markup.
@@ -1416,8 +1440,8 @@ gtk_widget_class_init (GtkWidgetClass *klass)
    * Also see [method@Gtk.Tooltip.set_markup].
    *
    * This is a convenience property which will take care of getting the
-   * tooltip shown if the given string is not %NULL:
-   * [property@Gtk.Widget:has-tooltip] will automatically be set to %TRUE
+   * tooltip shown if the given string is not `NULL`:
+   * [property@Gtk.Widget:has-tooltip] will automatically be set to true
    * and there will be taken care of [signal@Gtk.Widget::query-tooltip] in
    * the default signal handler.
    *
@@ -1430,7 +1454,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                            GTK_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkWidget:halign: (attributes org.gtk.Property.get=gtk_widget_get_halign org.gtk.Property.set=gtk_widget_set_halign)
+   * GtkWidget:halign:
    *
    * How to distribute horizontal space if widget gets extra space.
    */
@@ -1441,7 +1465,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                          GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkWidget:valign: (attributes org.gtk.Property.get=gtk_widget_get_valign org.gtk.Property.set=gtk_widget_set_valign)
+   * GtkWidget:valign:
    *
    * How to distribute vertical space if widget gets extra space.
    */
@@ -1452,7 +1476,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                          GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkWidget:margin-start: (attributes org.gtk.Property.get=gtk_widget_get_margin_start org.gtk.Property.set=gtk_widget_set_margin_start)
+   * GtkWidget:margin-start:
    *
    * Margin on start of widget, horizontally.
    *
@@ -1470,7 +1494,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                         GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkWidget:margin-end: (attributes org.gtk.Property.get=gtk_widget_get_margin_end org.gtk.Property.set=gtk_widget_set_margin_end)
+   * GtkWidget:margin-end:
    *
    * Margin on end of widget, horizontally.
    *
@@ -1488,7 +1512,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                         GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkWidget:margin-top: (attributes org.gtk.Property.get=gtk_widget_get_margin_top org.gtk.Property.set=gtk_widget_set_margin_top)
+   * GtkWidget:margin-top:
    *
    * Margin on top side of widget.
    *
@@ -1503,7 +1527,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                         GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkWidget:margin-bottom: (attributes org.gtk.Property.get=gtk_widget_get_margin_bottom org.gtk.Property.set=gtk_widget_set_margin_bottom)
+   * GtkWidget:margin-bottom:
    *
    * Margin on bottom side of widget.
    *
@@ -1518,7 +1542,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                         GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkWidget:hexpand: (attributes org.gtk.Property.get=gtk_widget_get_hexpand org.gtk.Property.set=gtk_widget_set_hexpand)
+   * GtkWidget:hexpand:
    *
    * Whether to expand horizontally.
    */
@@ -1528,7 +1552,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkWidget:hexpand-set: (attributes org.gtk.Property.get=gtk_widget_get_hexpand_set org.gtk.Property.set=gtk_widget_set_hexpand_set)
+   * GtkWidget:hexpand-set:
    *
    * Whether to use the `hexpand` property.
    */
@@ -1538,7 +1562,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkWidget:vexpand: (attributes org.gtk.Property.get=gtk_widget_get_vexpand org.gtk.Property.set=gtk_widget_set_vexpand)
+   * GtkWidget:vexpand:
    *
    * Whether to expand vertically.
    */
@@ -1548,7 +1572,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkWidget:vexpand-set: (attributes org.gtk.Property.get=gtk_widget_get_vexpand_set org.gtk.Property.set=gtk_widget_set_vexpand_set)
+   * GtkWidget:vexpand-set:
    *
    * Whether to use the `vexpand` property.
    */
@@ -1558,7 +1582,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                             GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkWidget:opacity: (attributes org.gtk.Property.get=gtk_widget_get_opacity org.gtk.Widget.set=gtk_widget_set_opacity)
+   * GtkWidget:opacity:
    *
    * The requested opacity of the widget.
    */
@@ -1569,7 +1593,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                            GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkWidget:overflow: (attributes org.gtk.Property.get=gtk_widget_get_overflow org.gtk.Property.set=gtk_widget_set_overflow)
+   * GtkWidget:overflow:
    *
    * How content outside the widget's content area is treated.
    *
@@ -1583,7 +1607,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                          GTK_PARAM_READWRITE|G_PARAM_EXPLICIT_NOTIFY);
 
   /**
-   * GtkWidget:scale-factor: (attributes org.gtk.Property.get=gtk_widget_get_scale_factor)
+   * GtkWidget:scale-factor:
    *
    * The scale factor of the widget.
    */
@@ -1594,7 +1618,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                         GTK_PARAM_READABLE);
 
   /**
-   * GtkWidget:css-name: (attributes org.gtk.Property.get=gtk_widget_get_css_name)
+   * GtkWidget:css-name:
    *
    * The name of this widget in the CSS tree.
    *
@@ -1607,7 +1631,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                            GTK_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY);
 
   /**
-   * GtkWidget:css-classes: (attributes org.gtk.Property.get=gtk_widget_get_css_classes org.gtk.Property.set=gtk_widget_set_css_classes)
+   * GtkWidget:css-classes:
    *
    * A list of css classes applied to this widget.
    */
@@ -1617,10 +1641,10 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                           GTK_PARAM_READWRITE);
 
   /**
-   * GtkWidget:layout-manager: (attributes org.gtk.Property.get=gtk_widget_get_layout_manager org.gtk.Property.set=gtk_widget_set_layout_manager)
+   * GtkWidget:layout-manager:
    *
-   * The `GtkLayoutManager` instance to use to compute the preferred size
-   * of the widget, and allocate its children.
+   * The [class@Gtk.LayoutManager] instance to use to compute
+   * the preferred size of the widget, and allocate its children.
    *
    * This property is meant to be set by widget implementations,
    * typically in their instance init function.
@@ -1630,13 +1654,30 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                          GTK_TYPE_LAYOUT_MANAGER,
                          GTK_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY);
 
+  /**
+   * GtkWidget:limit-events:
+   *
+   * Makes this widget act like a modal dialog, with respect to
+   * event delivery.
+   *
+   * Global event controllers will not handle events with targets
+   * inside the widget, unless they are set up to ignore propagation
+   * limits. See [method@Gtk.EventController.set_propagation_limit].
+   *
+   * Since: 4.18
+   */
+  widget_props[PROP_LIMIT_EVENTS] =
+      g_param_spec_boolean ("limit-events", NULL, NULL,
+                            FALSE,
+                            GTK_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY);
+
   g_object_class_install_properties (gobject_class, NUM_PROPERTIES, widget_props);
 
   g_object_class_override_property (gobject_class, PROP_ACCESSIBLE_ROLE, "accessible-role");
 
   /**
    * GtkWidget::destroy:
-   * @object: the object which received the signal
+   * @object: the widget which emitted the signal
    *
    * Signals that all holders of a reference to the widget should release
    * the reference that they hold.
@@ -1656,7 +1697,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
 
   /**
    * GtkWidget::show:
-   * @widget: the object which received the signal.
+   * @widget: the widget which emitted the signal
    *
    * Emitted when @widget is shown.
    */
@@ -1671,7 +1712,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
 
   /**
    * GtkWidget::hide:
-   * @widget: the object which received the signal.
+   * @widget: the widget which emitted the signal
    *
    * Emitted when @widget is hidden.
    */
@@ -1686,7 +1727,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
 
   /**
    * GtkWidget::map:
-   * @widget: the object which received the signal.
+   * @widget: the widget which emitted the signal
    *
    * Emitted when @widget is going to be mapped.
    *
@@ -1694,7 +1735,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
    * [property@Gtk.Widget:visible]) and all its parents up to the toplevel widget
    * are also visible.
    *
-   * The ::map signal can be used to determine whether a widget will be drawn,
+   * The `::map` signal can be used to determine whether a widget will be drawn,
    * for instance it can resume an animation that was stopped during the
    * emission of [signal@Gtk.Widget::unmap].
    */
@@ -1709,14 +1750,14 @@ gtk_widget_class_init (GtkWidgetClass *klass)
 
   /**
    * GtkWidget::unmap:
-   * @widget: the object which received the signal.
+   * @widget: the widget which emitted the signal
    *
    * Emitted when @widget is going to be unmapped.
    *
    * A widget is unmapped when either it or any of its parents up to the
    * toplevel widget have been set as hidden.
    *
-   * As ::unmap indicates that a widget will not be shown any longer,
+   * As `::unmap` indicates that a widget will not be shown any longer,
    * it can be used to, for example, stop an animation on the widget.
    */
   widget_signals[UNMAP] =
@@ -1730,7 +1771,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
 
   /**
    * GtkWidget::realize:
-   * @widget: the object which received the signal.
+   * @widget: the widget which emitted the signal
    *
    * Emitted when @widget is associated with a `GdkSurface`.
    *
@@ -1748,7 +1789,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
 
   /**
    * GtkWidget::unrealize:
-   * @widget: the object which received the signal.
+   * @widget: the widget which emitted the signal
    *
    * Emitted when the `GdkSurface` associated with @widget is destroyed.
    *
@@ -1766,8 +1807,8 @@ gtk_widget_class_init (GtkWidgetClass *klass)
 
   /**
    * GtkWidget::state-flags-changed:
-   * @widget: the object which received the signal.
-   * @flags: The previous state flags.
+   * @widget: the widget which emitted the signal
+   * @flags: the previous state flags
    *
    * Emitted when the widget state changes.
    *
@@ -1785,8 +1826,8 @@ gtk_widget_class_init (GtkWidgetClass *klass)
 
   /**
    * GtkWidget::direction-changed:
-   * @widget: the object on which the signal is emitted
-   * @previous_direction: the previous text direction of @widget
+   * @widget: the widget which emitted the signal
+   * @previous_direction: the previous text direction
    *
    * Emitted when the text direction of a widget changes.
    */
@@ -1802,16 +1843,16 @@ gtk_widget_class_init (GtkWidgetClass *klass)
 
   /**
    * GtkWidget::mnemonic-activate:
-   * @widget: the object which received the signal.
-   * @group_cycling: %TRUE if there are other widgets with the same mnemonic
+   * @widget: the widget which emitted the signal
+   * @group_cycling: true if there are other widgets with the same mnemonic
    *
    * Emitted when a widget is activated via a mnemonic.
    *
    * The default handler for this signal activates @widget if @group_cycling
-   * is %FALSE, or just makes @widget grab focus if @group_cycling is %TRUE.
+   * is false, or just makes @widget grab focus if @group_cycling is true.
    *
-   * Returns: %TRUE to stop other handlers from being invoked for the event.
-   * %FALSE to propagate the event further.
+   * Returns: true to stop other handlers from being invoked for the event,
+   *   false to propagate the event further
    */
   widget_signals[MNEMONIC_ACTIVATE] =
     g_signal_new (I_("mnemonic-activate"),
@@ -1828,10 +1869,15 @@ gtk_widget_class_init (GtkWidgetClass *klass)
 
   /**
    * GtkWidget::move-focus:
-   * @widget: the object which received the signal.
+   * @widget: the widget which emitted the signal
    * @direction: the direction of the focus move
    *
    * Emitted when the focus is moved.
+   *
+   * The `::move-focus` signal is a [keybinding signal](class.SignalAction.html).
+   *
+   * The default bindings for this signal are <kbd>Tab</kbd> to move forward,
+   * and <kbd>Shift</kbd>+<kbd>Tab</kbd> to move backward.
    */
   widget_signals[MOVE_FOCUS] =
     g_signal_new (I_("move-focus"),
@@ -1846,16 +1892,16 @@ gtk_widget_class_init (GtkWidgetClass *klass)
 
   /**
    * GtkWidget::keynav-failed:
-   * @widget: the object which received the signal
+   * @widget: the widget which emitted the signal
    * @direction: the direction of movement
    *
    * Emitted if keyboard navigation fails.
    *
    * See [method@Gtk.Widget.keynav_failed] for details.
    *
-   * Returns: %TRUE if stopping keyboard navigation is fine, %FALSE
+   * Returns: true if stopping keyboard navigation is fine, false
    *   if the emitting widget should try to handle the keyboard
-   *   navigation attempt in its parent widget(s).
+   *   navigation attempt in its parent widget
    */
   widget_signals[KEYNAV_FAILED] =
     g_signal_new (I_("keynav-failed"),
@@ -1872,30 +1918,27 @@ gtk_widget_class_init (GtkWidgetClass *klass)
 
   /**
    * GtkWidget::query-tooltip:
-   * @widget: the object which received the signal
-   * @x: the x coordinate of the cursor position where the request has
-   *   been emitted, relative to @widget's left side
-   * @y: the y coordinate of the cursor position where the request has
-   *   been emitted, relative to @widget's top
-   * @keyboard_mode: %TRUE if the tooltip was triggered using the keyboard
+   * @widget: the widget which emitted the signal
+   * @x: the x coordinate of the cursor position in widget coordinates
+   * @y: the y coordinate of the cursor position in widget coordinates
+   * @keyboard_mode: true if the tooltip was triggered using the keyboard
    * @tooltip: a `GtkTooltip`
    *
-   * Emitted when the widgets tooltip is about to be shown.
+   * Emitted when the widget’s tooltip is about to be shown.
    *
    * This happens when the [property@Gtk.Widget:has-tooltip] property
-   * is %TRUE and the hover timeout has expired with the cursor hovering
-   * "above" @widget; or emitted when @widget got focus in keyboard mode.
+   * is true and the hover timeout has expired with the cursor hovering
+   * above @widget; or emitted when @widget got focus in keyboard mode.
    *
    * Using the given coordinates, the signal handler should determine
    * whether a tooltip should be shown for @widget. If this is the case
-   * %TRUE should be returned, %FALSE otherwise.  Note that if
-   * @keyboard_mode is %TRUE, the values of @x and @y are undefined and
-   * should not be used.
+   * true should be returned, false otherwise. Note that if @keyboard_mode
+   * is true, the values of @x and @y are undefined and should not be used.
    *
    * The signal handler is free to manipulate @tooltip with the therefore
    * destined function calls.
    *
-   * Returns: %TRUE if @tooltip should be shown right now, %FALSE otherwise.
+   * Returns: true if @tooltip should be shown right now, false otherwise
    */
   widget_signals[QUERY_TOOLTIP] =
     g_signal_new (I_("query-tooltip"),
@@ -1914,7 +1957,7 @@ gtk_widget_class_init (GtkWidgetClass *klass)
                               _gtk_marshal_BOOLEAN__INT_INT_BOOLEAN_OBJECTv);
 
   gtk_widget_class_set_css_name (klass, I_("widget"));
-  gtk_widget_class_set_accessible_role (klass, GTK_ACCESSIBLE_ROLE_WIDGET);
+  klass->priv->accessible_role = GTK_ACCESSIBLE_ROLE_WIDGET;
 }
 
 static void
@@ -1923,7 +1966,7 @@ template_child_class_free (AutomaticChildClass *child_class)
   if (child_class)
     {
       g_free (child_class->name);
-      g_slice_free (AutomaticChildClass, child_class);
+      g_free (child_class);
     }
 }
 
@@ -1939,7 +1982,7 @@ gtk_widget_base_class_finalize (GtkWidgetClass *klass)
 
       g_object_unref (template_data->scope);
 
-      g_slice_free (GtkWidgetTemplate, template_data);
+      g_free (template_data);
     }
 
   g_object_unref (klass->priv->shortcuts);
@@ -2164,6 +2207,7 @@ _gtk_widget_set_sequence_state_internal (GtkWidget             *widget,
   gboolean emulates_pointer, sequence_handled = FALSE;
   GdkEvent *mimic_event;
   GtkWidget *target;
+  GList *controllers;
   GList *group = NULL, *l;
   GdkEventSequence *seq;
   int n_handled = 0;
@@ -2177,7 +2221,9 @@ _gtk_widget_set_sequence_state_internal (GtkWidget             *widget,
   emulates_pointer = _gtk_widget_get_emulating_sequence (widget, sequence, &seq);
   mimic_event = _gtk_widget_get_last_event (widget, seq, &target);
 
-  for (l = priv->event_controllers; l; l = l->next)
+  controllers = g_list_copy_deep (priv->event_controllers, (GCopyFunc) g_object_ref, NULL);
+
+  for (l = controllers; l; l = l->next)
     {
       GtkEventController *controller;
       GtkEventSequenceState gesture_state;
@@ -2188,6 +2234,9 @@ _gtk_widget_set_sequence_state_internal (GtkWidget             *widget,
       controller = l->data;
       gesture_state = state;
 
+      /* Look for detached controllers */
+      if (gtk_event_controller_get_widget (controller) != widget)
+        continue;
       if (!GTK_IS_GESTURE (controller))
         continue;
 
@@ -2219,7 +2268,9 @@ _gtk_widget_set_sequence_state_internal (GtkWidget             *widget,
                gtk_gesture_get_sequence_state (gesture, sequence) != GTK_EVENT_SEQUENCE_CLAIMED)
         continue;
 
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
       retval = gtk_gesture_set_sequence_state (gesture, seq, gesture_state);
+G_GNUC_END_IGNORE_DEPRECATIONS
 
       if (retval || gesture == emitter)
         {
@@ -2240,6 +2291,7 @@ _gtk_widget_set_sequence_state_internal (GtkWidget             *widget,
     _gtk_widget_emulate_press (widget, mimic_event, target);
 
   g_list_free (group);
+  g_list_free_full (controllers, g_object_unref);
 
   return n_handled;
 }
@@ -2296,7 +2348,7 @@ gtk_widget_init (GTypeInstance *instance, gpointer g_class)
   priv->prev_sibling = NULL;
   priv->next_sibling = NULL;
   priv->baseline = -1;
-  priv->allocated_size_baseline = -1;
+  priv->allocated_baseline = -1;
 
   priv->sensitive = TRUE;
   priv->alloc_needed = TRUE;
@@ -2335,6 +2387,10 @@ gtk_widget_init (GTypeInstance *instance, gpointer g_class)
   priv->halign = GTK_ALIGN_FILL;
   priv->valign = GTK_ALIGN_FILL;
 
+  /* Note that we intentionally set this to an abstract role here.
+   * See gtk_widget_get_accessible_role() for where it gets overridden
+   * with GTK_ACCESSIBLE_ROLE_GENERIC.
+   */
   priv->accessible_role = GTK_ACCESSIBLE_ROLE_WIDGET;
 
   priv->width_request = -1;
@@ -2365,7 +2421,11 @@ gtk_widget_init (GTypeInstance *instance, gpointer g_class)
       gtk_widget_add_controller (widget, controller);
     }
 
-  priv->at_context = gtk_accessible_get_at_context (GTK_ACCESSIBLE (widget));
+  priv->at_context = create_at_context (widget);
+
+  gtk_accessible_update_state (GTK_ACCESSIBLE (widget),
+                               GTK_ACCESSIBLE_STATE_HIDDEN, TRUE,
+                               -1);
 }
 
 static void
@@ -2379,14 +2439,13 @@ gtk_widget_root_at_context (GtkWidget *self)
 
   /* Reset the accessible role to its current value */
   if (role == GTK_ACCESSIBLE_ROLE_WIDGET)
-    {
-      GtkWidgetClassPrivate *class_priv = GTK_WIDGET_GET_CLASS (self)->priv;
-
-      role = class_priv->accessible_role;
-    }
+    role = GTK_WIDGET_GET_CLASS (self)->priv->accessible_role;
+  if (role == GTK_ACCESSIBLE_ROLE_WIDGET)
+    role = GTK_ACCESSIBLE_ROLE_GENERIC;
 
   gtk_at_context_set_accessible_role (priv->at_context, role);
-  gtk_at_context_set_display (priv->at_context, gtk_root_get_display (priv->root));
+  if (priv->root)
+    gtk_at_context_set_display (priv->at_context, gtk_root_get_display (priv->root));
 }
 
 static void
@@ -2442,8 +2501,10 @@ gtk_widget_root (GtkWidget *widget)
       priv->root = priv->parent->priv->root;
     }
 
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
   if (priv->context)
     gtk_style_context_set_display (priv->context, gtk_root_get_display (priv->root));
+G_GNUC_END_IGNORE_DEPRECATIONS
 
   if (priv->surface_transform_data)
     add_parent_surface_transform_changed_listener (widget);
@@ -2479,8 +2540,10 @@ gtk_widget_unroot (GtkWidget *widget)
 
   GTK_WIDGET_GET_CLASS (widget)->unroot (widget);
 
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
   if (priv->context)
     gtk_style_context_set_display (priv->context, gdk_display_get_default ());
+G_GNUC_END_IGNORE_DEPRECATIONS
 
   if (priv->layout_manager)
     gtk_layout_manager_set_root (priv->layout_manager, NULL);
@@ -2502,9 +2565,9 @@ gtk_widget_unroot (GtkWidget *widget)
 
 /**
  * gtk_widget_unparent:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Dissociate @widget from its parent.
+ * Removes @widget from its parent.
  *
  * This function is only for use in widget implementations,
  * typically in dispose.
@@ -2645,7 +2708,7 @@ gtk_widget_pop_paintables (GtkWidget *widget)
 
 /**
  * gtk_widget_show:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
  * Flags a widget to be displayed.
  *
@@ -2654,9 +2717,11 @@ gtk_widget_pop_paintables (GtkWidget *widget)
  * Remember that you have to show the containers containing a widget,
  * in addition to the widget itself, before it will appear onscreen.
  *
- * When a toplevel container is shown, it is immediately realized and
+ * When a toplevel widget is shown, it is immediately realized and
  * mapped; other shown widgets are realized and mapped when their
- * toplevel container is realized and mapped.
+ * toplevel widget is realized and mapped.
+ *
+ * Deprecated: 4.10: Use [method@Gtk.Widget.set_visible] instead
  */
 void
 gtk_widget_show (GtkWidget *widget)
@@ -2691,10 +2756,6 @@ gtk_widget_show (GtkWidget *widget)
       g_signal_emit (widget, widget_signals[SHOW], 0);
       g_object_notify_by_pspec (G_OBJECT (widget), widget_props[PROP_VISIBLE]);
 
-      gtk_accessible_update_state (GTK_ACCESSIBLE (widget),
-                                   GTK_ACCESSIBLE_STATE_HIDDEN, FALSE,
-                                   -1);
-
       gtk_widget_pop_verify_invariants (widget);
       g_object_unref (widget);
     }
@@ -2718,11 +2779,13 @@ gtk_widget_real_show (GtkWidget *widget)
 
 /**
  * gtk_widget_hide:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Reverses the effects of gtk_widget_show().
+ * Reverses the effects of [method.Gtk.Widget.show].
  *
  * This is causing the widget to be hidden (invisible to the user).
+ *
+ * Deprecated: 4.10: Use [method@Gtk.Widget.set_visible] instead
  */
 void
 gtk_widget_hide (GtkWidget *widget)
@@ -2756,10 +2819,6 @@ gtk_widget_hide (GtkWidget *widget)
       g_signal_emit (widget, widget_signals[HIDE], 0);
       g_object_notify_by_pspec (G_OBJECT (widget), widget_props[PROP_VISIBLE]);
 
-      gtk_accessible_update_state (GTK_ACCESSIBLE (widget),
-                                   GTK_ACCESSIBLE_STATE_HIDDEN, TRUE,
-                                   -1);
-
       parent = gtk_widget_get_parent (widget);
       if (parent)
         gtk_widget_queue_resize (parent);
@@ -2786,10 +2845,11 @@ gtk_widget_real_hide (GtkWidget *widget)
   g_clear_pointer (&priv->allocated_transform, gsk_transform_unref);
   priv->allocated_width = 0;
   priv->allocated_height = 0;
-  priv->allocated_size_baseline = 0;
+  priv->allocated_baseline = 0;
   g_clear_pointer (&priv->transform, gsk_transform_unref);
   priv->width = 0;
   priv->height = 0;
+  priv->baseline = 0;
   gtk_widget_update_paintables (widget);
 }
 
@@ -2805,7 +2865,7 @@ update_cursor_on_state_change (GtkWidget *widget)
 
 /**
  * gtk_widget_map:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
  * Causes a widget to be mapped if it isn’t already.
  *
@@ -2829,7 +2889,13 @@ gtk_widget_map (GtkWidget *widget)
 
       update_cursor_on_state_change (widget);
 
-      gtk_widget_queue_draw (widget);
+      /* widget->draw_needed is guaranteed to be TRUE here. Propagate it */
+      if (widget->priv->parent)
+        gtk_widget_queue_draw (widget->priv->parent);
+
+      gtk_accessible_update_state (GTK_ACCESSIBLE (widget),
+                                   GTK_ACCESSIBLE_STATE_HIDDEN, FALSE,
+                                   -1);
 
       gtk_widget_pop_verify_invariants (widget);
     }
@@ -2837,7 +2903,7 @@ gtk_widget_map (GtkWidget *widget)
 
 /**
  * gtk_widget_unmap:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
  * Causes a widget to be unmapped if it’s currently mapped.
  *
@@ -2859,6 +2925,10 @@ gtk_widget_unmap (GtkWidget *widget)
       g_signal_emit (widget, widget_signals[UNMAP], 0);
 
       update_cursor_on_state_change (widget);
+
+      gtk_accessible_update_state (GTK_ACCESSIBLE (widget),
+                                   GTK_ACCESSIBLE_STATE_HIDDEN, TRUE,
+                                   -1);
 
       gtk_widget_pop_verify_invariants (widget);
       g_object_unref (widget);
@@ -2898,7 +2968,7 @@ unref_tick_callback_info (GtkWidget           *widget,
       priv->tick_callbacks = g_list_delete_link (priv->tick_callbacks, link);
       if (info->notify)
         info->notify (info->user_data);
-      g_slice_free (GtkTickCallbackInfo, info);
+      g_free (info);
     }
 
   if (priv->tick_callbacks == NULL && priv->clock_tick_id)
@@ -2973,10 +3043,11 @@ static guint tick_callback_id;
 
 /**
  * gtk_widget_add_tick_callback:
- * @widget: a `GtkWidget`
- * @callback: function to call for updating animations
- * @user_data: (closure): data to pass to @callback
- * @notify: function to call to free @user_data when the callback is removed.
+ * @widget: a widget
+ * @callback: (scope notified) (closure user_data) (destroy notify): function
+ *   to call for updating animations
+ * @user_data: data to pass to @callback
+ * @notify: function to call to free @user_data
  *
  * Queues an animation frame update and adds a callback to be called
  * before each frame.
@@ -2985,25 +3056,27 @@ static guint tick_callback_id;
  * (usually at the frame rate of the output device or as quickly as
  * the application can be repainted, whichever is slower). For this
  * reason, is most suitable for handling graphics that change every
- * frame or every few frames. The tick callback does not automatically
- * imply a relayout or repaint. If you want a repaint or relayout, and
- * aren’t changing widget properties that would trigger that (for example,
- * changing the text of a `GtkLabel`), then you will have to call
- * [method@Gtk.Widget.queue_resize] or [method@Gtk.Widget.queue_draw]
- * yourself.
+ * frame or every few frames.
+ *
+ * The tick callback does not automatically imply a relayout or repaint.
+ * If you want a repaint or relayout, and aren’t changing widget properties
+ * that would trigger that (for example, changing the text of a label),
+ * then you will have to call [method@Gtk.Widget.queue_resize] or
+ * [method@Gtk.Widget.queue_draw] yourself.
  *
  * [method@Gdk.FrameClock.get_frame_time] should generally be used
  * for timing continuous animations and
- * [method@Gdk.FrameTimings.get_predicted_presentation_time] if you are
- * trying to display isolated frames at particular times.
+ * [method@Gdk.FrameTimings.get_predicted_presentation_time] should be
+ * used if you are trying to display isolated frames at particular times.
  *
  * This is a more convenient alternative to connecting directly to the
- * [signal@Gdk.FrameClock::update] signal of `GdkFrameClock`, since you
- * don't have to worry about when a `GdkFrameClock` is assigned to a widget.
+ * [signal@Gdk.FrameClock::update] signal of the frame clock, since you
+ * don't have to worry about when a frame clock is assigned to a widget.
  *
- * Returns: an id for the connection of this callback. Remove the callback
- *   by passing the id returned from this function to
- *   [method@Gtk.Widget.remove_tick_callback]
+ * To remove a tick callback, pass the ID that is returned by this function
+ * to [method@Gtk.Widget.remove_tick_callback].
+ *
+ * Returns: an ID for this callback
  */
 guint
 gtk_widget_add_tick_callback (GtkWidget       *widget,
@@ -3030,7 +3103,7 @@ gtk_widget_add_tick_callback (GtkWidget       *widget,
         }
     }
 
-  info = g_slice_new0 (GtkTickCallbackInfo);
+  info = g_new0 (GtkTickCallbackInfo, 1);
 
   info->refcount = 1;
   info->id = ++tick_callback_id;
@@ -3046,11 +3119,11 @@ gtk_widget_add_tick_callback (GtkWidget       *widget,
 
 /**
  * gtk_widget_remove_tick_callback:
- * @widget: a `GtkWidget`
- * @id: an id returned by [method@Gtk.Widget.add_tick_callback]
+ * @widget: a widget
+ * @id: an ID returned by [method@Gtk.Widget.add_tick_callback]
  *
  * Removes a tick callback previously registered with
- * gtk_widget_add_tick_callback().
+ * [method@Gtk.Widget.add_tick_callback].
  */
 void
 gtk_widget_remove_tick_callback (GtkWidget *widget,
@@ -3096,7 +3169,7 @@ surface_transform_changed_callback_info_destroy (GtkSurfaceTransformChangedCallb
   if (info->notify)
     info->notify (info->user_data);
 
-  g_slice_free (GtkSurfaceTransformChangedCallbackInfo, info);
+  g_free (info);
 }
 
 static void
@@ -3143,7 +3216,7 @@ destroy_surface_transform_data (GtkWidget *widget)
 
   g_list_free_full (surface_transform_data->callbacks,
                     (GDestroyNotify) surface_transform_changed_callback_info_destroy);
-  g_slice_free (GtkWidgetSurfaceTransformData, surface_transform_data);
+  g_free (surface_transform_data);
   priv->surface_transform_data = NULL;
 }
 
@@ -3249,24 +3322,25 @@ ensure_surface_transform_data (GtkWidget *widget)
   GtkWidgetPrivate *priv = gtk_widget_get_instance_private (widget);
 
   if (!priv->surface_transform_data)
-    priv->surface_transform_data = g_slice_new0 (GtkWidgetSurfaceTransformData);
+    priv->surface_transform_data = g_new0 (GtkWidgetSurfaceTransformData, 1);
 
   return priv->surface_transform_data;
 }
 
 /**
  * gtk_widget_add_surface_transform_changed_callback:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  * @callback: a function to call when the surface transform changes
  * @user_data: (closure): data to pass to @callback
- * @notify: function to call to free @user_data when the callback is removed
+ * @notify: function to call to free @user_data
  *
  * Invokes the callback whenever the surface relative transform of
  * the widget changes.
  *
- * Returns: an id for the connection of this callback. Remove the
- *   callback by passing the id returned from this function to
- *   [method@Gtk.Widget.remove_surface_transform_changed_callback]
+ * To remove the callback, pass the ID that is returned by this function
+ * to [method@Gtk.Widget.remove_surface_transform_changed_callback].
+ *
+ * Returns: an ID for this callback
  */
 guint
 gtk_widget_add_surface_transform_changed_callback (GtkWidget                          *widget,
@@ -3291,7 +3365,7 @@ gtk_widget_add_surface_transform_changed_callback (GtkWidget                    
   if (!surface_transform_data->callbacks)
     sync_widget_surface_transform (widget);
 
-  info = g_slice_new0 (GtkSurfaceTransformChangedCallbackInfo);
+  info = g_new0 (GtkSurfaceTransformChangedCallbackInfo, 1);
 
   info->id = ++surface_transform_changed_callback_id;
   info->callback = callback;
@@ -3306,11 +3380,11 @@ gtk_widget_add_surface_transform_changed_callback (GtkWidget                    
 
 /**
  * gtk_widget_remove_surface_transform_changed_callback:
- * @widget: a `GtkWidget`
- * @id: an id returned by [method@Gtk.Widget.add_surface_transform_changed_callback]
+ * @widget: a widget
+ * @id: an ID returned by [method@Gtk.Widget.add_surface_transform_changed_callback]
  *
  * Removes a surface transform changed callback previously registered with
- * gtk_widget_add_surface_transform_changed_callback().
+ * [method@Gtk.Widget.add_surface_transform_changed_callback]
  */
 void
 gtk_widget_remove_surface_transform_changed_callback (GtkWidget *widget,
@@ -3346,7 +3420,7 @@ gtk_widget_remove_surface_transform_changed_callback (GtkWidget *widget,
     {
       if (surface_transform_data->tracked_parent)
         remove_parent_surface_transform_changed_listener (widget);
-      g_slice_free (GtkWidgetSurfaceTransformData, surface_transform_data);
+      g_free (surface_transform_data);
       priv->surface_transform_data = NULL;
     }
 }
@@ -3364,7 +3438,7 @@ gtk_widget_get_surface (GtkWidget *widget)
 
 /**
  * gtk_widget_realize:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
  * Creates the GDK resources associated with a widget.
  *
@@ -3410,20 +3484,23 @@ gtk_widget_realize (GtkWidget *widget)
 
   g_signal_emit (widget, widget_signals[REALIZE], 0);
 
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
   if (priv->context)
     gtk_style_context_set_scale (priv->context, gtk_widget_get_scale_factor (widget));
   else
     gtk_widget_get_style_context (widget);
+G_GNUC_END_IGNORE_DEPRECATIONS
 
   gtk_widget_pop_verify_invariants (widget);
 }
 
 /**
  * gtk_widget_unrealize:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Causes a widget to be unrealized (frees all GDK resources
- * associated with the widget).
+ * Causes a widget to be unrealized.
+ *
+ * This frees all GDK resources associated with the widget.
  *
  * This function is only useful in widget implementations.
  */
@@ -3451,39 +3528,13 @@ gtk_widget_unrealize (GtkWidget *widget)
   g_object_unref (widget);
 }
 
-void
-gtk_widget_get_surface_allocation (GtkWidget     *widget,
-                                  GtkAllocation *allocation)
-{
-  GtkNative *native;
-  graphene_rect_t bounds;
-  double nx, ny;
-
-  native = gtk_widget_get_native (widget);
-
-  g_assert (GTK_IS_WINDOW (native) || GTK_IS_POPOVER (native));
-  gtk_native_get_surface_transform (native, &nx, &ny);
-
-  if (gtk_widget_compute_bounds (widget, GTK_WIDGET (native), &bounds))
-    {
-      *allocation = (GtkAllocation) {
-        floorf (bounds.origin.x) + nx,
-        floorf (bounds.origin.y) + ny,
-        ceilf (bounds.size.width),
-        ceilf (bounds.size.height)
-      };
-    }
-  else
-    {
-      *allocation = (GtkAllocation) { 0, 0, 0, 0 };
-    }
-}
-
 /**
  * gtk_widget_queue_draw:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Schedules this widget to be redrawn in the paint phase
+ * Schedules this widget to be redrawn.
+ *
+ * The redraw will happen in the paint phase
  * of the current or the next frame.
  *
  * This means @widget's [vfunc@Gtk.Widget.snapshot]
@@ -3517,7 +3568,7 @@ gtk_widget_set_alloc_needed (GtkWidget *widget);
 
 /**
  * gtk_widget_queue_allocate:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
  * Flags the widget for a rerun of the [vfunc@Gtk.Widget.size_allocate]
  * function.
@@ -3551,7 +3602,7 @@ gtk_widget_get_resize_needed (GtkWidget *widget)
 
 /*
  * gtk_widget_queue_resize_internal:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
  * Queue a resize on a widget, and on all other widgets
  * grouped with this widget.
@@ -3577,7 +3628,7 @@ gtk_widget_queue_resize_internal (GtkWidget *widget)
   for (l = groups; l; l = l->next)
     {
       for (widgets = gtk_size_group_get_widgets (l->data); widgets; widgets = widgets->next)
-        gtk_widget_queue_resize_internal (widgets->data);
+        gtk_widget_queue_resize (widgets->data);
     }
 
   if (_gtk_widget_get_visible (widget))
@@ -3588,14 +3639,14 @@ gtk_widget_queue_resize_internal (GtkWidget *widget)
           if (GTK_IS_NATIVE (widget))
             gtk_widget_queue_allocate (parent);
           else
-            gtk_widget_queue_resize_internal (parent);
+            gtk_widget_queue_resize (parent);
         }
     }
 }
 
 /**
  * gtk_widget_queue_resize:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
  * Flags a widget to have its size renegotiated.
  *
@@ -3624,7 +3675,7 @@ gtk_widget_queue_resize (GtkWidget *widget)
 
 /**
  * gtk_widget_get_frame_clock:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
  * Obtains the frame clock for a widget.
  *
@@ -3637,19 +3688,19 @@ gtk_widget_queue_resize (GtkWidget *widget)
  * by calling [method@Gdk.FrameClock.get_frame_time] again during each repaint.
  *
  * [method@Gdk.FrameClock.request_phase] will result in a new frame on the
- * clock, but won’t necessarily repaint any widgets. To repaint a
- * widget, you have to use [method@Gtk.Widget.queue_draw] which invalidates
- * the widget (thus scheduling it to receive a draw on the next
- * frame). gtk_widget_queue_draw() will also end up requesting a frame
+ * clock, but won’t necessarily repaint any widgets. To repaint a widget,
+ * you have to use [method@Gtk.Widget.queue_draw] which invalidates the
+ * widget (thus scheduling it to receive a draw on the next frame).
+ * [method@Gtk.Widget.queue_draw] will also end up requesting a frame
  * on the appropriate frame clock.
  *
- * A widget’s frame clock will not change while the widget is
- * mapped. Reparenting a widget (which implies a temporary unmap) can
- * change the widget’s frame clock.
+ * A widget’s frame clock will not change while the widget is mapped.
+ * Reparenting a widget (which implies a temporary unmap) can change
+ * the widget’s frame clock.
  *
  * Unrealized widgets do not have a frame clock.
  *
- * Returns: (nullable) (transfer none): a `GdkFrameClock`
+ * Returns: (nullable) (transfer none): the frame clock
  */
 GdkFrameClock*
 gtk_widget_get_frame_clock (GtkWidget *widget)
@@ -3673,7 +3724,7 @@ gtk_widget_get_frame_clock (GtkWidget *widget)
 static int
 get_number (GtkCssValue *value)
 {
-  double d = _gtk_css_number_value_get (value, 100);
+  double d = gtk_css_number_value_get (value, 100);
 
   if (d < 1)
     return ceil (d);
@@ -3713,9 +3764,9 @@ get_box_padding (GtkCssStyle *style,
 
 /**
  * gtk_widget_size_allocate:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  * @allocation: position and size to be allocated to @widget
- * @baseline: The baseline of the child, or -1
+ * @baseline: the baseline of the child, or -1
  *
  * Allocates widget with a transformation that translates
  * the origin to the position in @allocation.
@@ -3754,7 +3805,8 @@ effective_align (GtkAlign         align,
       return direction == GTK_TEXT_DIR_RTL ? GTK_ALIGN_START : GTK_ALIGN_END;
     case GTK_ALIGN_FILL:
     case GTK_ALIGN_CENTER:
-    case GTK_ALIGN_BASELINE:
+    case GTK_ALIGN_BASELINE_FILL:
+    case GTK_ALIGN_BASELINE_CENTER:
     default:
       return align;
     }
@@ -3764,11 +3816,32 @@ static void
 adjust_for_align (GtkAlign  align,
                   int       natural_size,
                   int      *allocated_pos,
-                  int      *allocated_size)
+                  int      *allocated_size,
+                  int       nat_baseline,
+                  int      *allocated_baseline)
 {
   switch (align)
     {
-    case GTK_ALIGN_BASELINE:
+    case GTK_ALIGN_BASELINE_CENTER:
+      if (*allocated_size > natural_size &&
+          nat_baseline > -1 &&
+          *allocated_baseline > -1)
+        {
+          *allocated_pos = *allocated_baseline - nat_baseline;
+          *allocated_size = MIN (*allocated_size, natural_size);
+          *allocated_baseline = nat_baseline;
+          break;
+        }
+      G_GNUC_FALLTHROUGH;
+
+    case GTK_ALIGN_CENTER:
+      if (*allocated_size > natural_size)
+        {
+          *allocated_pos += (*allocated_size - natural_size) / 2;
+          *allocated_size = MIN (*allocated_size, natural_size);
+        }
+      break;
+    case GTK_ALIGN_BASELINE_FILL:
     case GTK_ALIGN_FILL:
     default:
       /* change nothing */
@@ -3784,91 +3857,203 @@ adjust_for_align (GtkAlign  align,
           *allocated_size = natural_size;
         }
       break;
-    case GTK_ALIGN_CENTER:
-      if (*allocated_size > natural_size)
-        {
-          *allocated_pos += (*allocated_size - natural_size) / 2;
-          *allocated_size = MIN (*allocated_size, natural_size);
-        }
-      break;
     }
 }
 
 static inline void
 gtk_widget_adjust_size_allocation (GtkWidget     *widget,
-                                   GtkAllocation *allocation)
+                                   GtkAllocation *allocation,
+                                   int           *baseline)
 {
   GtkWidgetPrivate *priv = gtk_widget_get_instance_private (widget);
-  int natural_width, natural_height;
+  GtkSizeRequestMode request_mode;
+  GtkAlign effective_halign;
+  int natural_width = -1, natural_height = -1, nat_baseline = -1;
   int min_width, min_height;
+  int outer_width, outer_height;
 
-  if (priv->halign == GTK_ALIGN_FILL && priv->valign == GTK_ALIGN_FILL)
-    return;
+  if (priv->halign == GTK_ALIGN_FILL &&
+      (priv->valign == GTK_ALIGN_FILL || priv->valign == GTK_ALIGN_BASELINE_FILL))
+    goto out;
 
   /* Note that adjust_for_align removes any margins from the
-   * allocated sizes and possibly limits them to the natural sizes */
+   * allocated sizes and possibly limits them to the natural sizes
+   */
 
-  if (priv->halign == GTK_ALIGN_FILL ||
-      (priv->valign != GTK_ALIGN_FILL &&
-       gtk_widget_get_request_mode (widget) == GTK_SIZE_REQUEST_HEIGHT_FOR_WIDTH))
+  request_mode = gtk_widget_get_request_mode (widget);
+  outer_width = allocation->width + priv->margin.left + priv->margin.right;
+  outer_height = allocation->height + priv->margin.top + priv->margin.bottom;
+  effective_halign = effective_align (priv->halign, _gtk_widget_get_direction (widget));
+
+  if (priv->halign == GTK_ALIGN_FILL)
+    {
+      gtk_widget_measure (widget, GTK_ORIENTATION_VERTICAL,
+                          outer_width,
+                          NULL, &natural_height,
+                          NULL, &nat_baseline);
+
+      adjust_for_align (priv->valign,
+                        natural_height - priv->margin.top - priv->margin.bottom,
+                        &allocation->y,
+                        &allocation->height,
+                        nat_baseline > -1 ? nat_baseline - priv->margin.top : -1,
+                        baseline);
+    }
+  else if (priv->valign == GTK_ALIGN_FILL ||
+           priv->valign == GTK_ALIGN_BASELINE_FILL)
     {
       gtk_widget_measure (widget, GTK_ORIENTATION_HORIZONTAL,
-                          allocation->height + priv->margin.top + priv->margin.bottom,
-                          &min_width, NULL, NULL, NULL);
+                          outer_height,
+                          NULL, &natural_width, NULL, NULL);
+
+      adjust_for_align (effective_halign,
+                        natural_width - priv->margin.left - priv->margin.right,
+                        &allocation->x,
+                        &allocation->width,
+                        -1, NULL);
+    }
+  /* Otherwise, both halign and valign are non-fill */
+  else if (request_mode == GTK_SIZE_REQUEST_CONSTANT_SIZE ||
+           request_mode == GTK_SIZE_REQUEST_HEIGHT_FOR_WIDTH)
+    {
       gtk_widget_measure (widget, GTK_ORIENTATION_HORIZONTAL,
                           -1,
                           NULL, &natural_width, NULL, NULL);
-      natural_width = MAX (min_width, natural_width);
-      adjust_for_align (effective_align (priv->halign, _gtk_widget_get_direction (widget)),
-                        natural_width - priv->margin.left - priv->margin.right,
-                        &allocation->x,
-                        &allocation->width);
-      gtk_widget_measure (widget, GTK_ORIENTATION_VERTICAL,
-                          allocation->width + priv->margin.left + priv->margin.right,
-                          &min_height, &natural_height, NULL, NULL);
+
+      if (natural_width < outer_width)
+        {
+          /* See if the widget got allocated enough vertical space
+           * for its natural width.
+           */
+          gtk_widget_measure (widget, GTK_ORIENTATION_VERTICAL,
+                              natural_width,
+                              &min_height, &natural_height,
+                              NULL, &nat_baseline);
+          if (min_height > outer_height)
+            {
+              /* Slow path: measure the widget width-for-height to find
+               * out how much we can shrink it horizontally.
+               */
+              gtk_widget_measure (widget, GTK_ORIENTATION_HORIZONTAL,
+                                  outer_height,
+                                  NULL, &natural_width, NULL, NULL);
+              /* We'll re-measure for this new width */
+              natural_height = -1;
+            }
+
+          adjust_for_align (effective_halign,
+                            natural_width - priv->margin.left - priv->margin.right,
+                            &allocation->x,
+                            &allocation->width,
+                            -1, NULL);
+        }
+
+      if (natural_height == -1)
+        gtk_widget_measure (widget, GTK_ORIENTATION_VERTICAL,
+                            allocation->width + priv->margin.left + priv->margin.right,
+                            NULL, &natural_height, NULL, &nat_baseline);
+
       adjust_for_align (priv->valign,
                         natural_height - priv->margin.top - priv->margin.bottom,
                         &allocation->y,
-                        &allocation->height);
+                        &allocation->height,
+                        nat_baseline > -1 ? nat_baseline - priv->margin.top : -1,
+                        baseline);
     }
-  else
+  else /* GTK_SIZE_REQUEST_WIDTH_FOR_HEIGHT */
     {
       gtk_widget_measure (widget, GTK_ORIENTATION_VERTICAL,
-                          allocation->width + priv->margin.left + priv->margin.right,
-                          &min_height, NULL, NULL, NULL);
-      gtk_widget_measure (widget, GTK_ORIENTATION_VERTICAL,
                           -1,
-                          NULL, &natural_height, NULL, NULL);
-      natural_height = MAX (min_height, natural_height);
-      adjust_for_align (priv->valign,
-                        natural_height - priv->margin.top - priv->margin.bottom,
-                        &allocation->y,
-                        &allocation->height);
-      gtk_widget_measure (widget, GTK_ORIENTATION_HORIZONTAL,
-                          allocation->height + priv->margin.top + priv->margin.bottom,
-                          &min_width, &natural_width, NULL, NULL);
-      adjust_for_align (effective_align (priv->halign, _gtk_widget_get_direction (widget)),
+                          NULL, &natural_height,
+                          NULL, &nat_baseline);
+
+      if (natural_height < outer_height)
+        {
+          /* See if the widget got allocated enough horizontal space
+           * for its natural height.
+           */
+          gtk_widget_measure (widget, GTK_ORIENTATION_HORIZONTAL,
+                              natural_height,
+                              &min_width, &natural_width,
+                              NULL, NULL);
+         if (min_width > outer_width)
+            {
+              /* Slow path: measure the widget height-for-width to find
+               * out how much we can shrink it vertically.
+               */
+              gtk_widget_measure (widget, GTK_ORIENTATION_VERTICAL,
+                                  outer_width,
+                                  NULL, &natural_height,
+                                  NULL, &nat_baseline);
+              /* We'll re-measure for this new height */
+              natural_width = -1;
+            }
+
+          adjust_for_align (priv->valign,
+                            natural_height - priv->margin.top - priv->margin.bottom,
+                            &allocation->y,
+                            &allocation->height,
+                            nat_baseline > -1 ? nat_baseline - priv->margin.top : -1,
+                            baseline);
+        }
+
+      if (natural_width == -1)
+        gtk_widget_measure (widget, GTK_ORIENTATION_HORIZONTAL,
+                            allocation->height + priv->margin.top + priv->margin.bottom,
+                            NULL, &natural_width, NULL, NULL);
+
+      adjust_for_align (effective_halign,
                         natural_width - priv->margin.left - priv->margin.right,
                         &allocation->x,
-                        &allocation->width);
+                        &allocation->width,
+                        -1, NULL);
+    }
+
+out:
+  if (priv->valign != GTK_ALIGN_BASELINE_FILL &&
+      priv->valign != GTK_ALIGN_BASELINE_CENTER)
+    *baseline = -1;
+}
+
+static void
+gtk_widget_ensure_allocate_on_children (GtkWidget *widget)
+{
+  GtkWidgetPrivate *priv = gtk_widget_get_instance_private (widget);
+  GtkWidget *child;
+
+  g_assert (!priv->resize_needed);
+  g_assert (!priv->alloc_needed);
+
+  if (!priv->alloc_needed_on_child)
+    return;
+
+  priv->alloc_needed_on_child = FALSE;
+
+  for (child = _gtk_widget_get_first_child (widget);
+       child != NULL;
+       child = _gtk_widget_get_next_sibling (child))
+    {
+      if (gtk_widget_should_layout (child))
+        gtk_widget_ensure_allocate (child);
     }
 }
 
 /**
  * gtk_widget_allocate:
- * @widget: A `GtkWidget`
- * @width: New width of @widget
- * @height: New height of @widget
- * @baseline: New baseline of @widget, or -1
- * @transform: (transfer full) (nullable): Transformation to be applied to @widget
+ * @widget: a widget
+ * @width: new width
+ * @height: new height
+ * @baseline: new baseline, or -1
+ * @transform: (transfer full) (nullable): transformation to be applied
  *
- * This function is only used by `GtkWidget` subclasses, to
- * assign a size, position and (optionally) baseline to their
- * child widgets.
+ * Assigns size, position, (optionally) a baseline and transform
+ * to a child widget.
  *
  * In this function, the allocation and baseline may be adjusted.
  * The given allocation will be forced to be bigger than the
  * widget's minimum size, as well as at least 0×0 in size.
+ *
+ * This function is only used by widget implementations.
  *
  * For a version that does not take a transform, see
  * [method@Gtk.Widget.size_allocate].
@@ -3911,7 +4096,11 @@ gtk_widget_allocate (GtkWidget    *widget,
   if (!GTK_IS_SCROLLABLE (widget))
     {
       int min;
-      gtk_widget_measure (widget, GTK_ORIENTATION_VERTICAL, width, &min, NULL, NULL, NULL);
+      GtkSizeRequestMode mode = gtk_widget_get_request_mode (widget);
+
+      gtk_widget_measure (widget, GTK_ORIENTATION_VERTICAL,
+                          (mode != GTK_SIZE_REQUEST_WIDTH_FOR_HEIGHT) ? width : -1,
+                          &min, NULL, NULL, NULL);
       if (min > height)
         {
           g_critical ("Allocation height too small. Tried to allocate %dx%d, but %s %p needs "
@@ -3920,7 +4109,9 @@ gtk_widget_allocate (GtkWidget    *widget,
                       gtk_widget_get_name (widget), widget,
                       width, min);
         }
-      gtk_widget_measure (widget, GTK_ORIENTATION_HORIZONTAL, height, &min, NULL, NULL, NULL);
+      gtk_widget_measure (widget, GTK_ORIENTATION_HORIZONTAL,
+                          (mode != GTK_SIZE_REQUEST_HEIGHT_FOR_WIDTH) ? height : -1,
+                          &min, NULL, NULL, NULL);
       if (min > width)
         {
           g_critical ("Allocation width too small. Tried to allocate %dx%d, but %s %p needs "
@@ -3936,14 +4127,14 @@ gtk_widget_allocate (GtkWidget    *widget,
   /* Preserve request/allocate ordering */
   priv->alloc_needed = FALSE;
 
-  baseline_changed = priv->allocated_size_baseline != baseline;
+  baseline_changed = priv->allocated_baseline != baseline;
   transform_changed = !gsk_transform_equal (priv->allocated_transform, transform);
 
   gsk_transform_unref (priv->allocated_transform);
   priv->allocated_transform = gsk_transform_ref (transform);
   priv->allocated_width = width;
   priv->allocated_height = height;
-  priv->allocated_size_baseline = baseline;
+  priv->allocated_baseline = baseline;
 
   if (_gtk_widget_get_direction (widget) == GTK_TEXT_DIR_LTR)
     adjusted.x = priv->margin.left;
@@ -3955,7 +4146,7 @@ gtk_widget_allocate (GtkWidget    *widget,
   if (baseline >= 0)
     baseline -= priv->margin.top;
 
-  gtk_widget_adjust_size_allocation (widget, &adjusted);
+  gtk_widget_adjust_size_allocation (widget, &adjusted, &baseline);
 
   if (adjusted.width < 0 || adjusted.height < 0)
     {
@@ -4020,70 +4211,69 @@ gtk_widget_allocate (GtkWidget    *widget,
   size_changed = (priv->width != adjusted.width) || (priv->height != adjusted.height);
 
   if (!alloc_needed && !size_changed && !baseline_changed)
-    goto skip_allocate;
-
-  priv->width = adjusted.width;
-  priv->height = adjusted.height;
-  priv->baseline = baseline;
-
-  if (priv->layout_manager != NULL)
     {
-      gtk_layout_manager_allocate (priv->layout_manager, widget,
-                                   priv->width,
-                                   priv->height,
-                                   baseline);
+      gtk_widget_ensure_allocate_on_children (widget);
     }
   else
     {
-      GTK_WIDGET_GET_CLASS (widget)->size_allocate (widget,
-                                                    priv->width,
-                                                    priv->height,
-                                                    baseline);
+      priv->width = adjusted.width;
+      priv->height = adjusted.height;
+      priv->baseline = baseline;
+
+      priv->alloc_needed_on_child = FALSE;
+
+      if (priv->layout_manager != NULL)
+        {
+          gtk_layout_manager_allocate (priv->layout_manager, widget,
+                                       priv->width,
+                                       priv->height,
+                                       baseline);
+        }
+      else
+        {
+          GTK_WIDGET_GET_CLASS (widget)->size_allocate (widget,
+                                                        priv->width,
+                                                        priv->height,
+                                                        baseline);
+        }
+
+      /* Size allocation is god... after consulting god, no further requests or allocations are needed */
+      if (GTK_DISPLAY_DEBUG_CHECK (_gtk_widget_get_display (widget), GEOMETRY) &&
+          gtk_widget_get_resize_needed (widget))
+        {
+          g_warning ("%s %p or a child called gtk_widget_queue_resize() during size_allocate().",
+                     gtk_widget_get_name (widget), widget);
+        }
+
+      gtk_widget_ensure_resize (widget);
+      priv->alloc_needed = FALSE;
+
+      gtk_widget_update_paintables (widget);
+
+      if (size_changed)
+        gtk_accessible_bounds_changed (GTK_ACCESSIBLE (widget));
+
+      if (size_changed || baseline_changed)
+        gtk_widget_queue_draw (widget);
     }
 
-  /* Size allocation is god... after consulting god, no further requests or allocations are needed */
-#ifdef G_ENABLE_DEBUG
-  if (GTK_DISPLAY_DEBUG_CHECK (_gtk_widget_get_display (widget), GEOMETRY) &&
-      gtk_widget_get_resize_needed (widget))
-    {
-      g_warning ("%s %p or a child called gtk_widget_queue_resize() during size_allocate().",
-                 gtk_widget_get_name (widget), widget);
-    }
-#endif
-
-  gtk_widget_ensure_resize (widget);
-  priv->alloc_needed = FALSE;
-  priv->alloc_needed_on_child = FALSE;
-
-  gtk_widget_update_paintables (widget);
-
-  if (size_changed)
-    gtk_accessible_bounds_changed (GTK_ACCESSIBLE (widget));
-
-skip_allocate:
-  if (size_changed || baseline_changed)
-    gtk_widget_queue_draw (widget);
-  else if (transform_changed && priv->parent)
+  if (transform_changed && priv->parent)
     gtk_widget_queue_draw (priv->parent);
 
 out:
-  if (priv->alloc_needed_on_child)
-    gtk_widget_ensure_allocate (widget);
-
   gtk_widget_pop_verify_invariants (widget);
 }
 
 /**
  * gtk_widget_common_ancestor:
- * @widget_a: a `GtkWidget`
- * @widget_b: a `GtkWidget`
+ * @widget_a: a widget
+ * @widget_b: another widget
  *
- * Find the common ancestor of @widget_a and @widget_b that
- * is closest to the two widgets.
+ * Finds the nearest common ancestor of @widget_a and @widget_b.
  *
  * Returns: (nullable): the closest common ancestor of @widget_a and
- *   @widget_b or %NULL if @widget_a and @widget_b do not
- *   share a common ancestor.
+ *   @widget_b or `NULL` if @widget_a and @widget_b do not
+ *   share a common ancestor
  */
 GtkWidget *
 gtk_widget_common_ancestor (GtkWidget *widget_a,
@@ -4134,22 +4324,24 @@ gtk_widget_common_ancestor (GtkWidget *widget_a,
 
 /**
  * gtk_widget_translate_coordinates:
- * @src_widget:  a `GtkWidget`
- * @dest_widget: a `GtkWidget`
- * @src_x: X position relative to @src_widget
- * @src_y: Y position relative to @src_widget
- * @dest_x: (out) (optional): location to store X position relative to @dest_widget
- * @dest_y: (out) (optional): location to store Y position relative to @dest_widget
+ * @src_widget:  a widget
+ * @dest_widget: another widget
+ * @src_x: X position in widget coordinates of @src_widget
+ * @src_y: Y position in widget coordinates of @src_widget
+ * @dest_x: (out) (optional): location to store X position in widget coordinates of @dest_widget
+ * @dest_y: (out) (optional): location to store Y position in widget coordinates of @dest_widget
  *
- * Translate coordinates relative to @src_widget’s allocation
+ * Translates coordinates relative to @src_widget’s allocation
  * to coordinates relative to @dest_widget’s allocations.
  *
  * In order to perform this operation, both widget must share
- * a common ancestor.
+ * a common ancestor. If that is not the case, @dest_x and @dest_y
+ * are set to 0 and false is returned.
  *
- * Returns: %FALSE if @src_widget and @dest_widget have no common
- *   ancestor. In this case, 0 is stored in *@dest_x and *@dest_y.
- *   Otherwise %TRUE.
+ * Returns: true if @src_widget and @dest_widget have a common
+ *   ancestor, false otherwise
+ *
+ * Deprecated: 4.12: Use [method@Gtk.Widget.compute_point] instead
  */
 gboolean
 gtk_widget_translate_coordinates (GtkWidget  *src_widget,
@@ -4177,20 +4369,21 @@ gtk_widget_translate_coordinates (GtkWidget  *src_widget,
 
 /**
  * gtk_widget_compute_point:
- * @widget: the `GtkWidget` to query
- * @target: the `GtkWidget` to transform into
+ * @widget: the widget to query
+ * @target: the widget to transform into
  * @point: a point in @widget's coordinate system
- * @out_point: (out caller-allocates): Set to the corresponding coordinates in
+ * @out_point: (out caller-allocates): set to the corresponding coordinates in
  *   @target's coordinate system
  *
  * Translates the given @point in @widget's coordinates to coordinates
- * relative to @target’s coordinate system.
+ * in @target’s coordinate system.
  *
  * In order to perform this operation, both widgets must share a
- * common ancestor.
+ * a common ancestor. If that is not the case, @out_point is set
+ * to (0, 0) and false is returned.
  *
- * Returns: %TRUE if the point could be determined, %FALSE on failure.
- *   In this case, 0 is stored in @out_point.
+ * Returns: true if @src_widget and @dest_widget have a common
+ *   ancestor, false otherwise
  */
 gboolean
 gtk_widget_compute_point (GtkWidget              *widget,
@@ -4220,20 +4413,19 @@ gtk_widget_compute_point (GtkWidget              *widget,
  * @keyval: key value of binding to install
  * @mods: key modifier of binding to install
  * @callback: the callback to call upon activation
- * @format_string: (nullable): GVariant format string for arguments
- *   or %NULL for no arguments
+ * @format_string: (nullable): `GVariant` format string for arguments
  * @...: arguments, as given by format string
  *
  * Creates a new shortcut for @widget_class that calls the given @callback
- * with arguments read according to @format_string.
+ * with arguments according to @format_string.
  *
  * The arguments and format string must be provided in the same way as
- * with g_variant_new().
+ * with [ctor@GLib.Variant.new].
  *
  * This function is a convenience wrapper around
  * [method@Gtk.WidgetClass.add_shortcut] and must be called during class
- * initialization. It does not provide for user_data, if you need that,
- * you will have to use [method@GtkWidgetClass.add_shortcut] with a custom
+ * initialization. It does not provide for user data, if you need that,
+ * you will have to use [method@Gtk.WidgetClass.add_shortcut] with a custom
  * shortcut.
  */
 void
@@ -4270,15 +4462,14 @@ gtk_widget_class_add_binding (GtkWidgetClass  *widget_class,
  * @keyval: key value of binding to install
  * @mods: key modifier of binding to install
  * @signal: the signal to execute
- * @format_string: (nullable): GVariant format string for arguments
- *   or %NULL for no arguments
+ * @format_string: (nullable): `GVariant` format string for arguments
  * @...: arguments, as given by format string
  *
  * Creates a new shortcut for @widget_class that emits the given action
  * @signal with arguments read according to @format_string.
  *
  * The arguments and format string must be provided in the same way as
- * with g_variant_new().
+ * with [ctor@GLib.Variant.new].
  *
  * This function is a convenience wrapper around
  * [method@Gtk.WidgetClass.add_shortcut] and must be called during class
@@ -4320,15 +4511,14 @@ gtk_widget_class_add_binding_signal (GtkWidgetClass  *widget_class,
  * @keyval: key value of binding to install
  * @mods: key modifier of binding to install
  * @action_name: the action to activate
- * @format_string: (nullable): GVariant format string for arguments
- *   or %NULL for no arguments
+ * @format_string: (nullable): `GVariant` format string for arguments
  * @...: arguments, as given by format string
  *
  * Creates a new shortcut for @widget_class that activates the given
  * @action_name with arguments read according to @format_string.
  *
  * The arguments and format string must be provided in the same way as
- * with g_variant_new().
+ * with [ctor@GLib.Variant.new].
  *
  * This function is a convenience wrapper around
  * [method@Gtk.WidgetClass.add_shortcut] and must be called during class
@@ -4366,14 +4556,14 @@ gtk_widget_class_add_binding_action (GtkWidgetClass  *widget_class,
 /**
  * gtk_widget_class_add_shortcut:
  * @widget_class: the class to add the shortcut to
- * @shortcut: (transfer none): the `GtkShortcut` to add
+ * @shortcut: (transfer none): the shortcut to add
  *
  * Installs a shortcut in @widget_class.
  *
  * Every instance created for @widget_class or its subclasses will
  * inherit this shortcut and trigger it.
  *
- * Shortcuts added this way will be triggered in the %GTK_PHASE_BUBBLE
+ * Shortcuts added this way will be triggered in the [enum@Gtk.PropagationPhase.bubble]
  * phase, which means they may also trigger if child widgets have focus.
  *
  * This function must only be used in class initialization functions
@@ -4395,14 +4585,12 @@ gtk_widget_class_add_shortcut (GtkWidgetClass *widget_class,
 
 /**
  * gtk_widget_mnemonic_activate:
- * @widget: a `GtkWidget`
- * @group_cycling: %TRUE if there are other widgets with the same mnemonic
+ * @widget: a widget
+ * @group_cycling: true if there are other widgets with the same mnemonic
  *
- * Emits the ::mnemonic-activate signal.
+ * Emits the [signal@Gtk.Widget::mnemonic-activate] signal.
  *
- * See [signal@Gtk.Widget::mnemonic-activate].
- *
- * Returns: %TRUE if the signal has been handled
+ * Returns: true if the signal has been handled
  */
 gboolean
 gtk_widget_mnemonic_activate (GtkWidget *widget,
@@ -4426,11 +4614,13 @@ gtk_widget_mnemonic_activate (GtkWidget *widget,
 
 /*< private >
  * gtk_widget_can_activate:
- * @self: a `GtkWidget`
+ * @self: a widget
  *
- * Checks whether a `GtkWidget` can be activated.
+ * Checks whether a widget can be activated.
  *
  * To activate a widget, use [method@Gtk.Widget.activate].
+ *
+ * Returns: true if the widget can be activated
  */
 gboolean
 gtk_widget_can_activate (GtkWidget *self)
@@ -4522,7 +4712,8 @@ gtk_widget_run_controllers (GtkWidget           *widget,
               is_gesture = GTK_IS_GESTURE (controller);
               this_handled = gtk_event_controller_handle_event (controller, event, target, x, y);
 
-#ifdef G_ENABLE_DEBUG
+              gtk_inspector_trace_event (event, phase, widget, controller, target, this_handled);
+
               if (GTK_DEBUG_CHECK (KEYBINDINGS))
                 {
                   GdkEventType type = gdk_event_get_event_type (event);
@@ -4536,7 +4727,6 @@ gtk_widget_run_controllers (GtkWidget           *widget,
                                  gtk_event_controller_get_name (controller));
                     }
                 }
-#endif
 
               handled |= this_handled;
 
@@ -4721,11 +4911,11 @@ gtk_widget_event (GtkWidget *widget,
 
 /**
  * gtk_widget_class_get_activate_signal:
- * @widget_class: a `GtkWidgetClass`
+ * @widget_class: a widget class
  *
  * Retrieves the signal id for the activation signal.
  *
- * the activation signal is set using
+ * The activation signal is set using
  * [method@Gtk.WidgetClass.set_activate_signal].
  *
  * Returns: a signal id, or 0 if the widget class does not
@@ -4741,16 +4931,15 @@ gtk_widget_class_get_activate_signal (GtkWidgetClass *widget_class)
 
 /**
  * gtk_widget_class_set_activate_signal:
- * @widget_class: a `GtkWidgetClass`
+ * @widget_class: a widget class
  * @signal_id: the id for the activate signal
  *
- * Sets the `GtkWidgetClass.activate_signal` field with the
- * given @signal_id.
+ * Sets the activation signal for a widget class.
  *
  * The signal will be emitted when calling [method@Gtk.Widget.activate].
  *
- * The @signal_id must have been registered with `g_signal_new()`
- * or g_signal_newv() before calling this function.
+ * The @signal_id must have been registered with [function.GObject.signal_new]
+ * or [func@GObject.signal_newv] before calling this function.
  */
 void
 gtk_widget_class_set_activate_signal (GtkWidgetClass *widget_class,
@@ -4764,16 +4953,17 @@ gtk_widget_class_set_activate_signal (GtkWidgetClass *widget_class,
 
 /**
  * gtk_widget_class_set_activate_signal_from_name:
- * @widget_class: a `GtkWidgetClass`
+ * @widget_class: a widget class
  * @signal_name: the name of the activate signal of @widget_type
  *
- * Sets the `GtkWidgetClass.activate_signal` field with the signal id for
- * the given @signal_name.
+ * Sets the activation signal for a widget class.
+ *
+ * The signal id will by looked up by @signal_name.
  *
  * The signal will be emitted when calling [method@Gtk.Widget.activate].
  *
- * The @signal_name of @widget_type must have been registered with
- * g_signal_new() or g_signal_newv() before calling this function.
+ * The @signal_name must have been registered with [function.GObject.signal_new]
+ * or [func@GObject.signal_newv] before calling this function.
  */
 void
 gtk_widget_class_set_activate_signal_from_name (GtkWidgetClass *widget_class,
@@ -4798,24 +4988,24 @@ gtk_widget_class_set_activate_signal_from_name (GtkWidgetClass *widget_class,
 
 /**
  * gtk_widget_activate:
- * @widget: a `GtkWidget` that’s activatable
+ * @widget: a widget that is activatable
  *
- * For widgets that can be “activated” (buttons, menu items, etc.),
- * this function activates them.
+ * Activates the widget.
  *
  * The activation will emit the signal set using
- * [method@Gtk.WidgetClass.set_activate_signal] during class initialization.
+ * [method@Gtk.WidgetClass.set_activate_signal]
+ * during class initialization.
  *
  * Activation is what happens when you press <kbd>Enter</kbd>
- * on a widget during key navigation.
+ * on a widget.
  *
- * If you wish to handle the activation keybinding yourself, it is
- * recommended to use [method@Gtk.WidgetClass.add_shortcut] with an action
- * created with [ctor@Gtk.SignalAction.new].
+ * If you wish to handle the activation keybinding yourself,
+ * it is recommended to use [method@Gtk.WidgetClass.add_shortcut]
+ * with an action created with [ctor@Gtk.SignalAction.new].
  *
- * If @widget isn't activatable, the function returns %FALSE.
+ * If @widget is not activatable, the function returns false.
  *
- * Returns: %TRUE if the widget was activatable
+ * Returns: true if the widget was activated
  */
 gboolean
 gtk_widget_activate (GtkWidget *widget)
@@ -4836,18 +5026,19 @@ gtk_widget_activate (GtkWidget *widget)
 
 /**
  * gtk_widget_grab_focus:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Causes @widget to have the keyboard focus for the `GtkWindow` it's inside.
+ * Causes @widget to have the keyboard focus for the window
+ * that it belongs to.
  *
  * If @widget is not focusable, or its [vfunc@Gtk.Widget.grab_focus]
  * implementation cannot transfer the focus to a descendant of @widget
- * that is focusable, it will not take focus and %FALSE will be returned.
+ * that is focusable, it will not take focus and false will be returned.
  *
  * Calling [method@Gtk.Widget.grab_focus] on an already focused widget
- * is allowed, should not have an effect, and return %TRUE.
+ * is allowed, should not have an effect, and return true.
  *
- * Returns: %TRUE if focus is now inside @widget.
+ * Returns: true if focus is now inside @widget
  */
 gboolean
 gtk_widget_grab_focus (GtkWidget *widget)
@@ -5099,18 +5290,18 @@ gtk_widget_real_keynav_failed (GtkWidget        *widget,
 }
 
 /**
- * gtk_widget_set_can_focus: (attributes org.gtk.Method.set_property=can-focus)
- * @widget: a `GtkWidget`
- * @can_focus: whether or not the input focus can enter
+ * gtk_widget_set_can_focus:
+ * @widget: a widget
+ * @can_focus: whether the input focus can enter
  *   the widget or any of its children
  *
- * Specifies whether the input focus can enter the widget
- * or any of its children.
+ * Sets whether the input focus can enter the widget or
+ * any of its children.
  *
- * Applications should set @can_focus to %FALSE to mark a
+ * Applications should set @can_focus to false to mark a
  * widget as for pointer/touch use only.
  *
- * Note that having @can_focus be %TRUE is only one of the
+ * Note that having @can_focus be true is only one of the
  * necessary conditions for being focusable. A widget must
  * also be sensitive and focusable and not have an ancestor
  * that is marked as not can-focus in order to receive input
@@ -5137,15 +5328,15 @@ gtk_widget_set_can_focus (GtkWidget *widget,
 }
 
 /**
- * gtk_widget_get_can_focus: (attributes org.gtk.Method.get_property=can-focus)
- * @widget: a `GtkWidget`
+ * gtk_widget_get_can_focus:
+ * @widget: a widget
  *
- * Determines whether the input focus can enter @widget or any
+ * Determines whether the input focus can enter the widget or any
  * of its children.
  *
- * See [method@Gtk.Widget.set_focusable].
+ * See [method@Gtk.Widget.set_can_focus].
  *
- * Returns: %TRUE if the input focus can enter @widget, %FALSE otherwise
+ * Returns: true if the input focus can enter @widget
  */
 gboolean
 gtk_widget_get_can_focus (GtkWidget *widget)
@@ -5158,16 +5349,16 @@ gtk_widget_get_can_focus (GtkWidget *widget)
 }
 
 /**
- * gtk_widget_set_focusable: (attributes org.gtk.Method.set_property=focusable)
- * @widget: a `GtkWidget`
+ * gtk_widget_set_focusable:
+ * @widget: a widget
  * @focusable: whether or not @widget can own the input focus
  *
- * Specifies whether @widget can own the input focus.
+ * Sets whether the widget can own the input focus.
  *
- * Widget implementations should set @focusable to %TRUE in
+ * Widget implementations should set @focusable to true in
  * their init() function if they want to receive keyboard input.
  *
- * Note that having @focusable be %TRUE is only one of the
+ * Note that having @focusable be true is only one of the
  * necessary conditions for being focusable. A widget must
  * also be sensitive and can-focus and not have an ancestor
  * that is marked as not can-focus in order to receive input
@@ -5191,20 +5382,21 @@ gtk_widget_set_focusable (GtkWidget *widget,
 
   gtk_widget_queue_resize (widget);
 
-  gtk_accessible_platform_changed (GTK_ACCESSIBLE (widget), GTK_ACCESSIBLE_PLATFORM_CHANGE_FOCUSABLE);
+  gtk_accessible_update_platform_state (GTK_ACCESSIBLE (widget),
+                                        GTK_ACCESSIBLE_PLATFORM_STATE_FOCUSABLE);
 
   g_object_notify_by_pspec (G_OBJECT (widget), widget_props[PROP_FOCUSABLE]);
 }
 
 /**
- * gtk_widget_get_focusable: (attributes org.gtk.Method.get_property=focusable)
- * @widget: a `GtkWidget`
+ * gtk_widget_get_focusable:
+ * @widget: a widget
  *
- * Determines whether @widget can own the input focus.
+ * Determines whether the widget can own the input focus.
  *
  * See [method@Gtk.Widget.set_focusable].
  *
- * Returns: %TRUE if @widget can own the input focus, %FALSE otherwise
+ * Returns: true if @widget can own the input focus
  */
 gboolean
 gtk_widget_get_focusable (GtkWidget *widget)
@@ -5217,8 +5409,8 @@ gtk_widget_get_focusable (GtkWidget *widget)
 }
 
 /**
- * gtk_widget_has_focus: (attributes org.gtk.Method.get_property=has-focus)
- * @widget: a `GtkWidget`
+ * gtk_widget_has_focus:
+ * @widget: a widget
  *
  * Determines if the widget has the global input focus.
  *
@@ -5226,7 +5418,7 @@ gtk_widget_get_focusable (GtkWidget *widget)
  * having the global input focus, and only having the focus
  * within a toplevel.
  *
- * Returns: %TRUE if the widget has the global input focus.
+ * Returns: true if the widget has the global input focus
  */
 gboolean
 gtk_widget_has_focus (GtkWidget *widget)
@@ -5240,7 +5432,7 @@ gtk_widget_has_focus (GtkWidget *widget)
 
 /**
  * gtk_widget_has_visible_focus:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
  * Determines if the widget should show a visible indication that
  * it has the global input focus.
@@ -5253,7 +5445,7 @@ gtk_widget_has_focus (GtkWidget *widget)
  * To find out if the widget has the global input focus, use
  * [method@Gtk.Widget.has_focus].
  *
- * Returns: %TRUE if the widget should display a “focus rectangle”
+ * Returns: true if the widget should display a “focus rectangle”
  */
 gboolean
 gtk_widget_has_visible_focus (GtkWidget *widget)
@@ -5280,7 +5472,7 @@ gtk_widget_has_visible_focus (GtkWidget *widget)
 
 /**
  * gtk_widget_is_focus:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
  * Determines if the widget is the focus widget within its
  * toplevel.
@@ -5290,7 +5482,7 @@ gtk_widget_has_visible_focus (GtkWidget *widget)
  * will only be set if the toplevel widget additionally has the
  * global input focus.
  *
- * Returns: %TRUE if the widget is the focus widget.
+ * Returns: true if the widget is the focus widget
  */
 gboolean
 gtk_widget_is_focus (GtkWidget *widget)
@@ -5306,8 +5498,8 @@ gtk_widget_is_focus (GtkWidget *widget)
 }
 
 /**
- * gtk_widget_set_focus_on_click: (attributes org.gtk.Method.set_property=focus-on-click)
- * @widget: a `GtkWidget`
+ * gtk_widget_set_focus_on_click:
+ * @widget: a widget
  * @focus_on_click: whether the widget should grab focus when clicked
  *   with the mouse
  *
@@ -5337,15 +5529,15 @@ gtk_widget_set_focus_on_click (GtkWidget *widget,
 }
 
 /**
- * gtk_widget_get_focus_on_click: (attributes org.gtk.Method.get_property=focus-on-click)
- * @widget: a `GtkWidget`
+ * gtk_widget_get_focus_on_click:
+ * @widget: a widget
  *
  * Returns whether the widget should grab focus when it is clicked
  * with the mouse.
  *
  * See [method@Gtk.Widget.set_focus_on_click].
  *
- * Returns: %TRUE if the widget should grab focus when it is
+ * Returns: true if the widget should grab focus when it is
  *   clicked with the mouse
  */
 gboolean
@@ -5359,14 +5551,14 @@ gtk_widget_get_focus_on_click (GtkWidget *widget)
 }
 
 /**
- * gtk_widget_has_default: (attributes org.gtk.Method.get_property=has-default)
- * @widget: a `GtkWidget`
+ * gtk_widget_has_default:
+ * @widget: a widget
  *
- * Determines whether @widget is the current default widget
+ * Determines whether the widget is the current default widget
  * within its toplevel.
  *
- * Returns: %TRUE if @widget is the current default widget
- *   within its toplevel, %FALSE otherwise
+ * Returns: true if @widget is the current default widget
+ *   within its toplevel
  */
 gboolean
 gtk_widget_has_default (GtkWidget *widget)
@@ -5393,11 +5585,11 @@ _gtk_widget_set_has_default (GtkWidget *widget,
 }
 
 /**
- * gtk_widget_set_receives_default: (attributes org.gtk.Method.set_property=receives-default)
- * @widget: a `GtkWidget`
- * @receives_default: whether or not @widget can be a default widget.
+ * gtk_widget_set_receives_default:
+ * @widget: a widget
+ * @receives_default: whether or not @widget can be a default widget
  *
- * Specifies whether @widget will be treated as the default
+ * Sets whether the widget will be treated as the default
  * widget within its toplevel when it has the focus, even if
  * another widget is the default.
  */
@@ -5418,17 +5610,16 @@ gtk_widget_set_receives_default (GtkWidget *widget,
 }
 
 /**
- * gtk_widget_get_receives_default: (attributes org.gtk.Method.get_property=receives-default)
- * @widget: a `GtkWidget`
+ * gtk_widget_get_receives_default:
+ * @widget: a widget
  *
- * Determines whether @widget is always treated as the default widget
+ * Determines whether the widget is always treated as the default widget
  * within its toplevel when it has the focus, even if another widget
  * is the default.
  *
  * See [method@Gtk.Widget.set_receives_default].
  *
- * Returns: %TRUE if @widget acts as the default widget when focused,
- *   %FALSE otherwise
+ * Returns: true if @widget acts as the default widget when focused
  */
 gboolean
 gtk_widget_get_receives_default (GtkWidget *widget)
@@ -5442,14 +5633,14 @@ gtk_widget_get_receives_default (GtkWidget *widget)
 
 /*< private >
  * gtk_widget_has_grab:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
  * Determines whether the widget is currently grabbing events, so it
  * is the only widget receiving input events (keyboard and mouse).
  *
  * See also gtk_grab_add().
  *
- * Returns: %TRUE if the widget is in the grab_widgets stack
+ * Returns: true if the widget is in the grab widgets stack
  */
 gboolean
 gtk_widget_has_grab (GtkWidget *widget)
@@ -5471,8 +5662,8 @@ _gtk_widget_set_has_grab (GtkWidget *widget,
 }
 
 /**
- * gtk_widget_set_name: (attributes org.gtk.Method.set_property=name)
- * @widget: a `GtkWidget`
+ * gtk_widget_set_name:
+ * @widget: a widget
  * @name: name for the widget
  *
  * Sets a widgets name.
@@ -5504,15 +5695,14 @@ gtk_widget_set_name (GtkWidget  *widget,
 }
 
 /**
- * gtk_widget_get_name: (attributes org.gtk.Method.get_property=name)
- * @widget: a `GtkWidget`
+ * gtk_widget_get_name:
+ * @widget: a widget
  *
  * Retrieves the name of a widget.
  *
  * See [method@Gtk.Widget.set_name] for the significance of widget names.
  *
- * Returns: name of the widget. This string is owned by GTK and
- *   should not be modified or freed
+ * Returns: name of the widget
  */
 const char *
 gtk_widget_get_name (GtkWidget *widget)
@@ -5558,16 +5748,16 @@ gtk_widget_update_state_flags (GtkWidget     *widget,
 
 /**
  * gtk_widget_set_state_flags:
- * @widget: a `GtkWidget`
- * @flags: State flags to turn on
- * @clear: Whether to clear state before turning on @flags
+ * @widget: a widget
+ * @flags: state flags to turn on
+ * @clear: whether to clear state before turning on @flags
  *
  * Turns on flag values in the current widget state.
  *
  * Typical widget states are insensitive, prelighted, etc.
  *
- * This function accepts the values %GTK_STATE_FLAG_DIR_LTR and
- * %GTK_STATE_FLAG_DIR_RTL but ignores them. If you want to set
+ * This function accepts the values [flags@Gtk.StateFlags.dir-ltr] and
+ * [flags@Gtk.StateFlags.dir-rtl] but ignores them. If you want to set
  * the widget's direction, use [method@Gtk.Widget.set_direction].
  *
  * This function is for use in widget implementations.
@@ -5597,8 +5787,8 @@ gtk_widget_set_state_flags (GtkWidget     *widget,
 
 /**
  * gtk_widget_unset_state_flags:
- * @widget: a `GtkWidget`
- * @flags: State flags to turn off
+ * @widget: a widget
+ * @flags: state flags to turn off
  *
  * Turns off flag values for the current widget state.
  *
@@ -5622,11 +5812,11 @@ gtk_widget_unset_state_flags (GtkWidget     *widget,
 
 /**
  * gtk_widget_get_state_flags:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
  * Returns the widget state as a flag set.
  *
- * It is worth mentioning that the effective %GTK_STATE_FLAG_INSENSITIVE
+ * It is worth mentioning that the effective [flags@Gtk.StateFlags.insensitive]
  * state will be returned, that is, also based on parent insensitivity,
  * even if @widget itself is sensitive.
  *
@@ -5634,7 +5824,7 @@ gtk_widget_unset_state_flags (GtkWidget     *widget,
  * [flags@Gtk.StateFlags] to pass to a [class@Gtk.StyleContext]
  * method, you should look at [method@Gtk.StyleContext.get_state].
  *
- * Returns: The state flags for widget
+ * Returns: the state flags of widget
  */
 GtkStateFlags
 gtk_widget_get_state_flags (GtkWidget *widget)
@@ -5647,18 +5837,14 @@ gtk_widget_get_state_flags (GtkWidget *widget)
 }
 
 /**
- * gtk_widget_set_visible: (attributes org.gtk.Method.set_property=visible)
- * @widget: a `GtkWidget`
+ * gtk_widget_set_visible:
+ * @widget: a widget
  * @visible: whether the widget should be shown or not
  *
  * Sets the visibility state of @widget.
  *
- * Note that setting this to %TRUE doesn’t mean the widget is
+ * Note that setting this to true doesn’t mean the widget is
  * actually viewable, see [method@Gtk.Widget.get_visible].
- *
- * This function simply calls [method@Gtk.Widget.show] or
- * [method@Gtk.Widget.hide] but is nicer to use when the
- * visibility of the widget depends on some condition.
  */
 void
 gtk_widget_set_visible (GtkWidget *widget,
@@ -5666,10 +5852,12 @@ gtk_widget_set_visible (GtkWidget *widget,
 {
   g_return_if_fail (GTK_IS_WIDGET (widget));
 
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
   if (visible)
     gtk_widget_show (widget);
   else
     gtk_widget_hide (widget);
+G_GNUC_END_IGNORE_DEPRECATIONS
 }
 
 void
@@ -5685,7 +5873,7 @@ _gtk_widget_set_visible_flag (GtkWidget *widget,
       g_clear_pointer (&priv->allocated_transform, gsk_transform_unref);
       priv->allocated_width = 0;
       priv->allocated_height = 0;
-      priv->allocated_size_baseline = 0;
+      priv->allocated_baseline = 0;
       g_clear_pointer (&priv->transform, gsk_transform_unref);
       priv->width = 0;
       priv->height = 0;
@@ -5694,8 +5882,8 @@ _gtk_widget_set_visible_flag (GtkWidget *widget,
 }
 
 /**
- * gtk_widget_get_visible: (attributes org.gtk.Method.get_property=visible)
- * @widget: a `GtkWidget`
+ * gtk_widget_get_visible:
+ * @widget: a widget
  *
  * Determines whether the widget is visible.
  *
@@ -5708,7 +5896,7 @@ _gtk_widget_set_visible_flag (GtkWidget *widget,
  *
  * See [method@Gtk.Widget.set_visible].
  *
- * Returns: %TRUE if the widget is visible
+ * Returns: true if the widget is visible
  */
 gboolean
 gtk_widget_get_visible (GtkWidget *widget)
@@ -5722,7 +5910,7 @@ gtk_widget_get_visible (GtkWidget *widget)
 
 /**
  * gtk_widget_is_visible:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
  * Determines whether the widget and all its parents are marked as
  * visible.
@@ -5732,7 +5920,7 @@ gtk_widget_get_visible (GtkWidget *widget)
  * See also [method@Gtk.Widget.get_visible] and
  * [method@Gtk.Widget.set_visible].
  *
- * Returns: %TRUE if the widget and all its parents are visible
+ * Returns: true if the widget and all its parents are visible
  */
 gboolean
 gtk_widget_is_visible (GtkWidget *widget)
@@ -5754,13 +5942,13 @@ gtk_widget_is_visible (GtkWidget *widget)
 
 /**
  * gtk_widget_is_drawable:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Determines whether @widget can be drawn to.
+ * Determines whether the widget can be drawn to.
  *
  * A widget can be drawn if it is mapped and visible.
  *
- * Returns: %TRUE if @widget is drawable, %FALSE otherwise
+ * Returns: true if @widget is drawable
  */
 gboolean
 gtk_widget_is_drawable (GtkWidget *widget)
@@ -5773,11 +5961,11 @@ gtk_widget_is_drawable (GtkWidget *widget)
 
 /**
  * gtk_widget_get_realized:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Determines whether @widget is realized.
+ * Determines whether the widget is realized.
  *
- * Returns: %TRUE if @widget is realized, %FALSE otherwise
+ * Returns: true if @widget is realized
  */
 gboolean
 gtk_widget_get_realized (GtkWidget *widget)
@@ -5791,11 +5979,11 @@ gtk_widget_get_realized (GtkWidget *widget)
 
 /**
  * gtk_widget_get_mapped:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Whether the widget is mapped.
+ * Returns whether the widget is mapped.
  *
- * Returns: %TRUE if the widget is mapped, %FALSE otherwise.
+ * Returns: true if the widget is mapped
  */
 gboolean
 gtk_widget_get_mapped (GtkWidget *widget)
@@ -5808,11 +5996,11 @@ gtk_widget_get_mapped (GtkWidget *widget)
 }
 
 /**
- * gtk_widget_set_sensitive: (attributes org.gtk.Method.set_property=sensitive)
- * @widget: a `GtkWidget`
- * @sensitive: %TRUE to make the widget sensitive
+ * gtk_widget_set_sensitive:
+ * @widget: a widget
+ * @sensitive: true to make the widget sensitive
  *
- * Sets the sensitivity of a widget.
+ * Sets the sensitivity of the widget.
  *
  * A widget is sensitive if the user can interact with it.
  * Insensitive widgets are “grayed out” and the user can’t
@@ -5873,8 +6061,8 @@ gtk_widget_set_sensitive (GtkWidget *widget,
 }
 
 /**
- * gtk_widget_get_sensitive: (attributes org.gtk.Method.get_property=sensitive)
- * @widget: a `GtkWidget`
+ * gtk_widget_get_sensitive:
+ * @widget: a widget
  *
  * Returns the widget’s sensitivity.
  *
@@ -5885,7 +6073,7 @@ gtk_widget_set_sensitive (GtkWidget *widget,
  * by both its own and its parent widget’s sensitivity.
  * See [method@Gtk.Widget.is_sensitive].
  *
- * Returns: %TRUE if the widget is sensitive
+ * Returns: true if the widget is sensitive
  */
 gboolean
 gtk_widget_get_sensitive (GtkWidget *widget)
@@ -5899,14 +6087,14 @@ gtk_widget_get_sensitive (GtkWidget *widget)
 
 /**
  * gtk_widget_is_sensitive:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
  * Returns the widget’s effective sensitivity.
  *
  * This means it is sensitive itself and also its
  * parent widget is sensitive.
  *
- * Returns: %TRUE if the widget is effectively sensitive
+ * Returns: true if the widget is effectively sensitive
  */
 gboolean
 gtk_widget_is_sensitive (GtkWidget *widget)
@@ -5931,6 +6119,9 @@ gtk_widget_reposition_after (GtkWidget *widget,
 
   prev_parent = priv->parent;
   prev_previous = priv->prev_sibling;
+
+  if (priv->parent == parent && previous_sibling == prev_previous)
+    return;
 
   if (priv->parent != NULL && priv->parent != parent)
     {
@@ -6070,11 +6261,11 @@ gtk_widget_reposition_after (GtkWidget *widget,
 }
 
 /**
- * gtk_widget_set_parent: (attributes org.gtk.Method.set_property=parent)
- * @widget: a `GtkWidget`
+ * gtk_widget_set_parent:
+ * @widget: a widget
  * @parent: parent widget
  *
- * Sets @parent as the parent widget of @widget.
+ * Sets the parent widget of the widget.
  *
  * This takes care of details such as updating the state and style
  * of the child to reflect its new location and resizing the parent.
@@ -6097,10 +6288,10 @@ gtk_widget_set_parent (GtkWidget *widget,
 }
 
 /**
- * gtk_widget_get_parent: (attributes org.gtk.Method.get_property=parent)
- * @widget: a `GtkWidget`
+ * gtk_widget_get_parent:
+ * @widget: a widget
  *
- * Returns the parent widget of @widget.
+ * Returns the parent widget of the widget.
  *
  * Returns: (transfer none) (nullable): the parent widget of @widget
  */
@@ -6115,12 +6306,12 @@ gtk_widget_get_parent (GtkWidget *widget)
 }
 
 /**
- * gtk_widget_get_root: (attributes org.gtk.Method.get_property=root)
- * @widget: a `GtkWidget`
+ * gtk_widget_get_root:
+ * @widget: a widget
  *
- * Returns the `GtkRoot` widget of @widget.
+ * Returns the `GtkRoot` widget of the widget.
  *
- * This function will return %NULL if the widget is not contained
+ * This function will return `NULL` if the widget is not contained
  * inside a widget tree with a root widget.
  *
  * `GtkRoot` widgets will return themselves here.
@@ -6137,11 +6328,11 @@ gtk_widget_get_root (GtkWidget *widget)
 
 /**
  * gtk_widget_get_native:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Returns the nearest `GtkNative` ancestor of @widget.
+ * Returns the nearest `GtkNative` ancestor of the widget.
  *
- * This function will return %NULL if the widget is not
+ * This function will return `NULL` if the widget is not
  * contained inside a widget tree with a native ancestor.
  *
  * `GtkNative` widgets will return themselves here.
@@ -6344,10 +6535,12 @@ gtk_widget_peek_pango_context (GtkWidget *widget)
 
 /**
  * gtk_widget_get_pango_context:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Gets a `PangoContext` with the appropriate font map, font description,
- * and base direction for this widget.
+ * Gets a `PangoContext` that is configured for the widget.
+ *
+ * The `PangoContext` will have the appropriate font map, font description,
+ * and base direction set.
  *
  * Unlike the context returned by [method@Gtk.Widget.create_pango_context],
  * this context is owned by the widget (it can be used until the screen
@@ -6356,7 +6549,7 @@ gtk_widget_peek_pango_context (GtkWidget *widget)
  * This can be tracked by listening to changes of the
  * [property@Gtk.Widget:root] property on the widget.
  *
- * Returns: (transfer none): the `PangoContext` for the widget.
+ * Returns: (transfer none): the `PangoContext` for the widget
  */
 PangoContext *
 gtk_widget_get_pango_context (GtkWidget *widget)
@@ -6402,8 +6595,8 @@ gtk_widget_update_pango_context (GtkWidget        *widget,
   GtkCssStyle *style = gtk_css_node_get_style (priv->cssnode);
   PangoFontDescription *font_desc;
   GtkSettings *settings;
-  cairo_font_options_t *font_options;
   guint old_serial;
+  GtkFontRendering font_rendering;
 
   old_serial = pango_context_get_serial (context);
 
@@ -6411,41 +6604,58 @@ gtk_widget_update_pango_context (GtkWidget        *widget,
   pango_context_set_font_description (context, font_desc);
   pango_font_description_free (font_desc);
 
-  settings = gtk_widget_get_settings (widget);
-
-  if (settings &&
-      cairo_version () >= CAIRO_VERSION_ENCODE (1, 17, 4))
-    {
-      gboolean hint_font_metrics;
-
-      g_object_get (settings, "gtk-hint-font-metrics", &hint_font_metrics, NULL);
-      pango_context_set_round_glyph_positions (context, hint_font_metrics);
-    }
-
   if (direction != GTK_TEXT_DIR_NONE)
     pango_context_set_base_dir (context, direction == GTK_TEXT_DIR_LTR
                                          ? PANGO_DIRECTION_LTR
                                          : PANGO_DIRECTION_RTL);
 
-  pango_cairo_context_set_resolution (context, _gtk_css_number_value_get (style->core->dpi, 100));
+  pango_cairo_context_set_resolution (context, gtk_css_number_value_get (style->core->dpi, 100));
 
-  font_options = (cairo_font_options_t*)g_object_get_qdata (G_OBJECT (widget), quark_font_options);
-  if (settings && font_options)
+  pango_context_set_font_map (context, gtk_widget_get_effective_font_map (widget));
+
+  settings = gtk_widget_get_settings (widget);
+
+  if (settings)
+    g_object_get (settings, "gtk-font-rendering", &font_rendering, NULL);
+  else
+    font_rendering = GTK_FONT_RENDERING_AUTOMATIC;
+
+  if (font_rendering == GTK_FONT_RENDERING_MANUAL)
+    {
+      gboolean hint_font_metrics;
+      cairo_font_options_t *font_options, *options;
+
+      options = cairo_font_options_copy (gtk_settings_get_font_options (settings));
+      font_options = (cairo_font_options_t *) g_object_get_qdata (G_OBJECT (widget), quark_font_options);
+      if (font_options)
+        cairo_font_options_merge (options, font_options);
+
+      g_object_get (settings, "gtk-hint-font-metrics", &hint_font_metrics, NULL);
+
+      cairo_font_options_set_hint_metrics (options,
+                                           hint_font_metrics == 1 ? CAIRO_HINT_METRICS_ON
+                                                                  : CAIRO_HINT_METRICS_OFF);
+
+      pango_context_set_round_glyph_positions (context, hint_font_metrics);
+      pango_cairo_context_set_font_options (context, options);
+
+      cairo_font_options_destroy (options);
+    }
+  else
     {
       cairo_font_options_t *options;
 
-      options = cairo_font_options_copy (gtk_settings_get_font_options (settings));
-      cairo_font_options_merge (options, font_options);
+      options = cairo_font_options_create ();
+
+      cairo_font_options_set_antialias (options, CAIRO_ANTIALIAS_GRAY);
+      cairo_font_options_set_hint_metrics (options, CAIRO_HINT_METRICS_OFF);
+      cairo_font_options_set_hint_style (options, CAIRO_HINT_STYLE_SLIGHT);
+
+      pango_context_set_round_glyph_positions (context, FALSE);
       pango_cairo_context_set_font_options (context, options);
+
       cairo_font_options_destroy (options);
     }
-  else if (settings)
-    {
-      pango_cairo_context_set_font_options (context,
-                                            gtk_settings_get_font_options (settings));
-    }
-
-  pango_context_set_font_map (context, gtk_widget_get_effective_font_map (widget));
 
   return old_serial != pango_context_get_serial (context);
 }
@@ -6459,20 +6669,22 @@ gtk_widget_update_default_pango_context (GtkWidget *widget)
     return;
 
   if (gtk_widget_update_pango_context (widget, context, _gtk_widget_get_direction (widget)))
-    gtk_widget_queue_draw (widget);
+    gtk_widget_queue_resize (widget);
 }
 
 /**
  * gtk_widget_set_font_options:
- * @widget: a `GtkWidget`
- * @options: (nullable): a `cairo_font_options_t`
+ * @widget: a widget
+ * @options: (nullable): a `cairo_font_options_t` struct
  *   to unset any previously set default font options
  *
- * Sets the `cairo_font_options_t` used for Pango rendering
- * in this widget.
+ * Sets the `cairo_font_options_t` used for text rendering
+ * in the widget.
  *
  * When not set, the default font options for the `GdkDisplay`
  * will be used.
+ *
+ * Deprecated: 4.16
  */
 void
 gtk_widget_set_font_options (GtkWidget                  *widget,
@@ -6496,14 +6708,15 @@ gtk_widget_set_font_options (GtkWidget                  *widget,
 
 /**
  * gtk_widget_get_font_options:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Returns the `cairo_font_options_t` of widget.
+ * Returns the `cairo_font_options_t` of the widget.
  *
  * Seee [method@Gtk.Widget.set_font_options].
  *
- * Returns: (transfer none) (nullable): the `cairo_font_options_t`
- *   of widget
+ * Returns: (transfer none) (nullable): the `cairo_font_options_t` of widget
+ *
+ * Deprecated: 4.16
  */
 const cairo_font_options_t *
 gtk_widget_get_font_options (GtkWidget *widget)
@@ -6526,11 +6739,10 @@ gtk_widget_set_font_map_recurse (GtkWidget *widget, gpointer user_data)
 
 /**
  * gtk_widget_set_font_map:
- * @widget: a `GtkWidget`
- * @font_map: (nullable): a `PangoFontMap`, or %NULL to unset any
- *   previously set font map
+ * @widget: a widget
+ * @font_map: (nullable): a `PangoFontMap`
  *
- * Sets the font map to use for Pango rendering.
+ * Sets the font map to use for text rendering in the widget.
  *
  * The font map is the object that is used to look up fonts.
  * Setting a custom font map can be useful in special situations,
@@ -6563,13 +6775,13 @@ gtk_widget_set_font_map (GtkWidget    *widget,
 
 /**
  * gtk_widget_get_font_map:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Gets the font map of @widget.
+ * Gets the font map of the widget.
  *
  * See [method@Gtk.Widget.set_font_map].
  *
- * Returns: (transfer none) (nullable): A `PangoFontMap`
+ * Returns: (transfer none) (nullable): the font map of @widget
  */
 PangoFontMap *
 gtk_widget_get_font_map (GtkWidget *widget)
@@ -6581,11 +6793,12 @@ gtk_widget_get_font_map (GtkWidget *widget)
 
 /**
  * gtk_widget_create_pango_context:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Creates a new `PangoContext` with the appropriate font map,
- * font options, font description, and base direction for drawing
- * text for this widget.
+ * Creates a new `PangoContext` that is configured for the widget.
+ *
+ * The `PangoContext` will have the appropriate font map,
+ * font options, font description, and base direction set.
  *
  * See also [method@Gtk.Widget.get_pango_context].
  *
@@ -6607,15 +6820,16 @@ gtk_widget_create_pango_context (GtkWidget *widget)
 
 /**
  * gtk_widget_create_pango_layout:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  * @text: (nullable): text to set on the layout
  *
- * Creates a new `PangoLayout` with the appropriate font map,
- * font description, and base direction for drawing text for
- * this widget.
+ * Creates a new `PangoLayout` that is configured for the widget.
+ *
+ * The `PangoLayout` will have the appropriate font map,
+ * font description, and base direction set.
  *
  * If you keep a `PangoLayout` created in this way around,
- * you need to re-create it when the widget `PangoContext`
+ * you need to re-create it when the widgets `PangoContext`
  * is replaced. This can be tracked by listening to changes
  * of the [property@Gtk.Widget:root] property on the widget.
  *
@@ -6641,16 +6855,16 @@ gtk_widget_create_pango_layout (GtkWidget  *widget,
 
 /**
  * gtk_widget_set_child_visible:
- * @widget: a `GtkWidget`
- * @child_visible: if %TRUE, @widget should be mapped along
- *   with its parent.
+ * @widget: a widget
+ * @child_visible: whether @widget should be mapped along
+ *   with its parent
  *
- * Sets whether @widget should be mapped along with its parent.
+ * Sets whether the widget should be mapped along with its parent.
  *
  * The child visibility can be set for widget before it is added
  * to a container with [method@Gtk.Widget.set_parent], to avoid
  * mapping children unnecessary before immediately unmapping them.
- * However it will be reset to its default state of %TRUE when the
+ * However it will be reset to its default state of true when the
  * widget is removed from a container.
  *
  * Note that changing the child visibility of a widget does not
@@ -6659,7 +6873,7 @@ gtk_widget_create_pango_layout (GtkWidget  *widget,
  * not they are mapped. If this is not the case, the container
  * can queue a resize itself.
  *
- * This function is only useful for container implementations
+ * This function is only useful for widget implementations
  * and should never be called by an application.
  */
 void
@@ -6708,17 +6922,17 @@ gtk_widget_set_child_visible (GtkWidget *widget,
 
 /**
  * gtk_widget_get_child_visible:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Gets the value set with gtk_widget_set_child_visible().
+ * Gets the value set with [method@Gtk.Widget.set_child_visible].
  *
  * If you feel a need to use this function, your code probably
  * needs reorganization.
  *
- * This function is only useful for container implementations
+ * This function is only useful for widget implementations
  * and should never be called by an application.
  *
- * Returns: %TRUE if the widget is mapped with the parent.
+ * Returns: true if the widget is mapped with the parent
  */
 gboolean
 gtk_widget_get_child_visible (GtkWidget *widget)
@@ -6737,19 +6951,31 @@ _gtk_widget_scale_changed (GtkWidget *widget)
 
   g_return_if_fail (GTK_IS_WIDGET (widget));
 
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
   if (priv->context)
     gtk_style_context_set_scale (priv->context, gtk_widget_get_scale_factor (widget));
+G_GNUC_END_IGNORE_DEPRECATIONS
+
+  gtk_widget_update_default_pango_context (widget);
 
   g_object_notify_by_pspec (G_OBJECT (widget), widget_props[PROP_SCALE_FACTOR]);
-
-  gtk_widget_queue_draw (widget);
 
   gtk_widget_forall (widget, (GtkCallback)_gtk_widget_scale_changed, NULL);
 }
 
+void
+gtk_widget_monitor_changed (GtkWidget *widget)
+{
+  g_return_if_fail (GTK_IS_WIDGET (widget));
+
+  gtk_widget_update_default_pango_context (widget);
+
+  gtk_widget_forall (widget, (GtkCallback)gtk_widget_monitor_changed, NULL);
+}
+
 /**
- * gtk_widget_get_scale_factor: (attributes org.gtk.Method.get_property=scale-factor)
- * @widget: a `GtkWidget`
+ * gtk_widget_get_scale_factor:
+ * @widget: a widget
  *
  * Retrieves the internal scale factor that maps from window
  * coordinates to the actual device pixels.
@@ -6759,63 +6985,47 @@ _gtk_widget_scale_changed (GtkWidget *widget)
  *
  * See [method@Gdk.Surface.get_scale_factor].
  *
+ * Note that modern systems may support *fractional* scaling,
+ * where the scale factor is not an integer. On such systems,
+ * this function will return the next higher integer value,
+ * but you probably want to use [method@Gdk.Surface.get_scale]
+ * to get the fractional scale value.
+ *
  * Returns: the scale factor for @widget
  */
 int
 gtk_widget_get_scale_factor (GtkWidget *widget)
 {
-  GtkWidget *root;
+  GdkSurface *surface;
   GdkDisplay *display;
-  GdkMonitor *monitor;
 
   g_return_val_if_fail (GTK_IS_WIDGET (widget), 1);
 
-  if (_gtk_widget_get_realized (widget))
-    {
-      GdkSurface *surface = gtk_widget_get_surface (widget);
+  surface = gtk_widget_get_surface (widget);
+  if (surface)
+    return gdk_surface_get_scale_factor (surface);
 
-      if (surface)
-        return gdk_surface_get_scale_factor (surface);
-    }
-
-  root = (GtkWidget *)_gtk_widget_get_root (widget);
-  if (root && root != widget)
-    return gtk_widget_get_scale_factor (root);
-
-  /* else fall back to something that is more likely to be right than
-   * just returning 1:
-   */
   display = _gtk_widget_get_display (widget);
   if (display)
-    {
-      monitor = g_list_model_get_item (gdk_display_get_monitors (display), 0);
-      if (monitor)
-        {
-          int result = gdk_monitor_get_scale_factor (monitor);
-          g_object_unref (monitor);
-          return result;
-        }
-    }
+    return gdk_display_guess_scale_factor (display);
 
   return 1;
 }
 
 /**
  * gtk_widget_get_display:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Get the `GdkDisplay` for the toplevel window associated with
- * this widget.
+ * Get the display for the window that the widget belongs to.
  *
  * This function can only be called after the widget has been
- * added to a widget hierarchy with a `GtkWindow` at the top.
+ * added to a widget hierarchy with a `GtkRoot` at the top.
  *
- * In general, you should only create display specific
+ * In general, you should only create display-specific
  * resources when a widget has been realized, and you should
  * free those resources when the widget is unrealized.
  *
- * Returns: (transfer none): the `GdkDisplay` for the toplevel
- *   for this widget.
+ * Returns: (transfer none): the display for this widget
  */
 GdkDisplay *
 gtk_widget_get_display (GtkWidget *widget)
@@ -6827,31 +7037,31 @@ gtk_widget_get_display (GtkWidget *widget)
 
 /**
  * gtk_widget_child_focus:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  * @direction: direction of focus movement
  *
  * Called by widgets as the user moves around the window using
  * keyboard shortcuts.
  *
- * The @direction argument indicates what kind of motion is taking place (up,
- * down, left, right, tab forward, tab backward).
+ * The @direction argument indicates what kind of motion is taking
+ * place (up, down, left, right, tab forward, tab backward).
  *
- * This function calls the [vfunc@Gtk.Widget.focus] virtual function; widgets
- * can override the virtual function in order to implement appropriate focus
- * behavior.
+ * This function calls the [vfunc@Gtk.Widget.focus] virtual function;
+ * widgets can override the virtual function in order to implement
+ * appropriate focus behavior.
  *
- * The default `focus()` virtual function for a widget should return `TRUE` if
- * moving in @direction left the focus on a focusable location inside that
- * widget, and `FALSE` if moving in @direction moved the focus outside the
- * widget. When returning `TRUE`, widgets normally call [method@Gtk.Widget.grab_focus]
- * to place the focus accordingly; when returning `FALSE`, they don’t modify
- * the current focus location.
+ * The default `focus()` virtual function for a widget should return
+ * true if moving in @direction left the focus on a focusable location
+ * inside that widget, and false if moving in @direction moved the focus
+ * outside the widget. When returning true, widgets normally call
+ * [method@Gtk.Widget.grab_focus] to place the focus accordingly;
+ * when returning false, they don’t modify the current focus location.
  *
  * This function is used by custom widget implementations; if you're
  * writing an app, you’d use [method@Gtk.Widget.grab_focus] to move
  * the focus to a particular widget.
  *
- * Returns: %TRUE if focus ended up inside @widget
+ * Returns: true if focus ended up inside @widget
  */
 gboolean
 gtk_widget_child_focus (GtkWidget       *widget,
@@ -6874,40 +7084,41 @@ gtk_widget_child_focus (GtkWidget       *widget,
 
 /**
  * gtk_widget_keynav_failed:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  * @direction: direction of focus movement
  *
- * Emits the `::keynav-failed` signal on the widget.
+ * Emits the [signal@Gtk.Widget::keynav-failed] signal on the widget.
  *
  * This function should be called whenever keyboard navigation
  * within a single widget hits a boundary.
  *
  * The return value of this function should be interpreted
  * in a way similar to the return value of
- * [method@Gtk.Widget.child_focus]. When %TRUE is returned,
- * stay in the widget, the failed keyboard  navigation is OK
+ * [method@Gtk.Widget.child_focus]. When true is returned,
+ * stay in the widget, the failed keyboard navigation is ok
  * and/or there is nowhere we can/should move the focus to.
- * When %FALSE is returned, the caller should continue with
+ * When false is returned, the caller should continue with
  * keyboard navigation outside the widget, e.g. by calling
  * [method@Gtk.Widget.child_focus] on the widget’s toplevel.
  *
  * The default [signal@Gtk.Widget::keynav-failed] handler returns
- * %FALSE for %GTK_DIR_TAB_FORWARD and %GTK_DIR_TAB_BACKWARD.
- * For the other values of `GtkDirectionType` it returns %TRUE.
+ * false for [enum@Gtk.DirectionType.tab-forward] and
+ * [enum@Gtk.DirectionType.tab-backward]. For the other values
+ * of [enum@Gtk.DirectionType] it returns true.
  *
- * Whenever the default handler returns %TRUE, it also calls
+ * Whenever the default handler returns true, it also calls
  * [method@Gtk.Widget.error_bell] to notify the user of the
  * failed keyboard navigation.
  *
- * A use case for providing an own implementation of ::keynav-failed
+ * A use case for providing an own implementation of `::keynav-failed`
  * (either by connecting to it or by overriding it) would be a row of
  * [class@Gtk.Entry] widgets where the user should be able to navigate
  * the entire row with the cursor keys, as e.g. known from user
  * interfaces that require entering license keys.
  *
- * Returns: %TRUE if stopping keyboard navigation is fine, %FALSE
+ * Returns: true if stopping keyboard navigation is fine, false
  *   if the emitting widget should try to handle the keyboard
- *   navigation attempt in its parent container(s).
+ *   navigation attempt in its parent widget
  */
 gboolean
 gtk_widget_keynav_failed (GtkWidget        *widget,
@@ -6925,11 +7136,11 @@ gtk_widget_keynav_failed (GtkWidget        *widget,
 
 /**
  * gtk_widget_error_bell:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Notifies the user about an input-related error on this widget.
+ * Notifies the user about an input-related error on the widget.
  *
- * If the [property@Gtk.Settings:gtk-error-bell] setting is %TRUE,
+ * If the [property@Gtk.Settings:gtk-error-bell] setting is true,
  * it calls [method@Gdk.Surface.beep], otherwise it does nothing.
  *
  * Note that the effect of [method@Gdk.Surface.beep] can be configured
@@ -6992,11 +7203,11 @@ gtk_widget_set_usize_internal (GtkWidget *widget,
 
 /**
  * gtk_widget_set_size_request:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  * @width: width @widget should request, or -1 to unset
  * @height: height @widget should request, or -1 to unset
  *
- * Sets the minimum size of a widget.
+ * Sets the minimum size of the widget.
  *
  * That is, the widget’s size request will be at least @width
  * by @height. You can use this function to force a widget to
@@ -7010,9 +7221,8 @@ gtk_widget_set_usize_internal (GtkWidget *widget,
  *
  * Note the inherent danger of setting any fixed size - themes,
  * translations into other languages, different fonts, and user action
- * can all change the appropriate size for a given widget. So, it's
- * basically impossible to hardcode a size that will always be
- * correct.
+ * can all change the appropriate size for a given widget. So, it is
+ * basically impossible to hardcode a size that will always work.
  *
  * The size request of a widget is the smallest size a widget can
  * accept while still functioning well and drawing itself correctly.
@@ -7047,19 +7257,20 @@ gtk_widget_set_size_request (GtkWidget *widget,
 
 /**
  * gtk_widget_get_size_request:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  * @width: (out) (optional): return location for width
  * @height: (out) (optional): return location for height
  *
- * Gets the size request that was explicitly set for the widget using
- * gtk_widget_set_size_request().
+ * Gets the size request that was explicitly set for the widget.
  *
  * A value of -1 stored in @width or @height indicates that that
  * dimension has not been set explicitly and the natural requisition
- * of the widget will be used instead. See
- * [method@Gtk.Widget.set_size_request]. To get the size a widget will
- * actually request, call [method@Gtk.Widget.measure] instead of
- * this function.
+ * of the widget will be used instead.
+ *
+ * See [method@Gtk.Widget.set_size_request].
+ *
+ * To get the size a widget will actually request, call
+ * [method@Gtk.Widget.measure] instead of this function.
  */
 void
 gtk_widget_get_size_request (GtkWidget *widget,
@@ -7079,10 +7290,9 @@ gtk_widget_get_size_request (GtkWidget *widget,
 
 /*< private >
  * gtk_widget_has_size_request:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Returns if the widget has a size request set (anything besides -1 for height
- * or width)
+ * Returns whether the widget has a size request set.
  */
 gboolean
 gtk_widget_has_size_request (GtkWidget *widget)
@@ -7094,10 +7304,10 @@ gtk_widget_has_size_request (GtkWidget *widget)
 
 /**
  * gtk_widget_get_ancestor:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  * @widget_type: ancestor type
  *
- * Gets the first ancestor of @widget with type @widget_type.
+ * Gets the first ancestor of the widget with type @widget_type.
  *
  * For example, `gtk_widget_get_ancestor (widget, GTK_TYPE_BOX)`
  * gets the first `GtkBox` that’s an ancestor of @widget. No
@@ -7127,16 +7337,16 @@ gtk_widget_get_ancestor (GtkWidget *widget,
 
 /**
  * gtk_widget_get_settings:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Gets the settings object holding the settings used for this widget.
+ * Gets the settings object holding the settings used for the widget.
  *
  * Note that this function can only be called when the `GtkWidget`
  * is attached to a toplevel, since the settings object is specific
- * to a particular `GdkDisplay`. If you want to monitor the widget for
+ * to a particular display. If you want to monitor the widget for
  * changes in its settings, connect to the `notify::display` signal.
  *
- * Returns: (transfer none): the relevant `GtkSettings` object
+ * Returns: (transfer none): the relevant settings object
  */
 GtkSettings*
 gtk_widget_get_settings (GtkWidget *widget)
@@ -7148,14 +7358,13 @@ gtk_widget_get_settings (GtkWidget *widget)
 
 /**
  * gtk_widget_is_ancestor:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  * @ancestor: another `GtkWidget`
  *
- * Determines whether @widget is somewhere inside @ancestor,
- * possibly with intermediate containers.
+ * Determines whether the widget is a descendent of @ancestor.
  *
- * Returns: %TRUE if @ancestor contains @widget as a child,
- *   grandchild, great grandchild, etc.
+ * Returns: true if @ancestor contains @widget as a child,
+ *   grandchild, great grandchild, etc
  */
 gboolean
 gtk_widget_is_ancestor (GtkWidget *widget,
@@ -7213,22 +7422,24 @@ gtk_widget_emit_direction_changed (GtkWidget        *widget,
 
 /**
  * gtk_widget_set_direction:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  * @dir: the new direction
  *
- * Sets the reading direction on a particular widget.
+ * Sets the reading direction on the widget.
  *
  * This direction controls the primary direction for widgets
  * containing text, and also the direction in which the children
  * of a container are packed. The ability to set the direction is
  * present in order so that correct localization into languages with
- * right-to-left reading directions can be done. Generally, applications
- * will let the default reading direction present, except for containers
- * where the containers are arranged in an order that is explicitly
- * visual rather than logical (such as buttons for text justification).
+ * right-to-left reading directions can be done.
  *
- * If the direction is set to %GTK_TEXT_DIR_NONE, then the value
- * set by [func@Gtk.Widget.set_default_direction] will be used.
+ * Generally, applications will let the default reading direction
+ * prevail, except for widgets where the children are arranged in
+ * an order that is explicitly visual rather than logical (such as
+ * buttons for text justification).
+ *
+ * If the direction is set to [enum@Gtk.TextDirection.none], then
+ * the value set by [func@Gtk.Widget.set_default_direction] will be used.
  */
 void
 gtk_widget_set_direction (GtkWidget        *widget,
@@ -7250,13 +7461,13 @@ gtk_widget_set_direction (GtkWidget        *widget,
 
 /**
  * gtk_widget_get_direction:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Gets the reading direction for a particular widget.
+ * Gets the reading direction for the widget.
  *
  * See [method@Gtk.Widget.set_direction].
  *
- * Returns: the reading direction for the widget.
+ * Returns: the reading direction for the widget
  */
 GtkTextDirection
 gtk_widget_get_direction (GtkWidget *widget)
@@ -7295,7 +7506,8 @@ gtk_widget_set_default_direction_recurse (GtkWidget        *widget,
 
 /**
  * gtk_widget_set_default_direction:
- * @dir: the new default direction. This cannot be %GTK_TEXT_DIR_NONE.
+ * @dir: the new default direction, either [enum@Gtk.TextDirection.ltr]
+ *   or [enum@Gtk.TextDirection.rtl]
  *
  * Sets the default reading direction for widgets.
  *
@@ -7330,11 +7542,11 @@ gtk_widget_set_default_direction (GtkTextDirection dir)
 /**
  * gtk_widget_get_default_direction:
  *
- * Obtains the current default reading direction.
+ * Obtains the default reading direction.
  *
  * See [func@Gtk.Widget.set_default_direction].
  *
- * Returns: the current default direction.
+ * Returns: the current default direction
  */
 GtkTextDirection
 gtk_widget_get_default_direction (void)
@@ -7348,7 +7560,6 @@ gtk_widget_dispose (GObject *object)
   GtkWidget *widget = GTK_WIDGET (object);
   GtkWidgetPrivate *priv = gtk_widget_get_instance_private (widget);
   GSList *sizegroups;
-  GtkATContext *at_context;
 
   if (priv->muxer != NULL)
     g_object_run_dispose (G_OBJECT (priv->muxer));
@@ -7398,9 +7609,11 @@ gtk_widget_dispose (GObject *object)
       gtk_size_group_remove_widget (size_group, widget);
     }
 
-  at_context = gtk_accessible_get_at_context (GTK_ACCESSIBLE (widget));
-  if (at_context != NULL)
-    gtk_at_context_unrealize (at_context);
+  if (priv->at_context != NULL)
+    {
+      gtk_at_context_unrealize (priv->at_context);
+      g_clear_object (&priv->at_context);
+    }
 
   g_clear_object (&priv->muxer);
 
@@ -7433,6 +7646,7 @@ gtk_widget_real_destroy (GtkWidget *object)
     {
       GtkWidgetClass *class;
       GSList *l;
+      GHashTable *auto_children;
 
 #ifdef G_ENABLE_CONSISTENCY_CHECKS
       GSList *assertions = NULL;
@@ -7467,7 +7681,7 @@ gtk_widget_real_destroy (GtkWidget *object)
                                                                          child_class->name);
                   if (G_IS_OBJECT (child_object))
                     {
-                      FinalizeAssertion *assertion = g_slice_new0 (FinalizeAssertion);
+                      FinalizeAssertion *assertion = g_new0 (FinalizeAssertion, 1);
                       assertion->child_class = child_class;
                       assertion->widget_type = class_type;
                       assertion->object = child_object;
@@ -7481,33 +7695,28 @@ gtk_widget_real_destroy (GtkWidget *object)
         }
 #endif /* G_ENABLE_CONSISTENCY_CHECKS */
 
-      /* Release references to all automated children */
-      g_object_set_qdata (G_OBJECT (widget), quark_auto_children, NULL);
+      /* Prepare to release references to all automated children */
+      auto_children = g_object_steal_qdata (G_OBJECT (widget), quark_auto_children);
 
-#ifdef G_ENABLE_CONSISTENCY_CHECKS
-      for (l = assertions; l; l = l->next)
-        {
-          FinalizeAssertion *assertion = l->data;
-
-          if (!assertion->did_finalize)
-            g_critical ("Automated component '%s' of class '%s' did not finalize in dispose()"
-            "Current reference count is %d",
-            assertion->child_class->name,
-            g_type_name (assertion->widget_type),
-            assertion->object->ref_count);
-
-          g_slice_free (FinalizeAssertion, assertion);
-        }
-      g_slist_free (assertions);
-#endif /* G_ENABLE_CONSISTENCY_CHECKS */
-
-      /* Set any automatic private data pointers to NULL */
+      /* Set any automatic private data pointers to NULL and release child references */
       for (class = GTK_WIDGET_GET_CLASS (widget);
            GTK_IS_WIDGET_CLASS (class);
            class = g_type_class_peek_parent (class))
         {
+          GHashTable *auto_child_hash = NULL;
+
           if (!class->priv->template)
             continue;
+
+          if (auto_children)
+            {
+              GType type = G_TYPE_FROM_CLASS (class);
+
+              g_hash_table_steal_extended (auto_children,
+                                           GSIZE_TO_POINTER (type),
+                                           NULL,
+                                           (gpointer *) &auto_child_hash);
+            }
 
           for (l = class->priv->template->children; l; l = l->next)
             {
@@ -7521,8 +7730,34 @@ gtk_widget_real_destroy (GtkWidget *object)
                   field_p = G_STRUCT_MEMBER_P (widget, child_class->offset);
                   (* (gpointer *) field_p) = NULL;
                 }
+
+              /* Release the references in order after setting the pointer to NULL */
+              if (auto_child_hash)
+                g_hash_table_remove (auto_child_hash, child_class->name);
             }
+
+          g_clear_pointer (&auto_child_hash, g_hash_table_unref);
         }
+
+      /* Free the child reference hash table */
+      g_clear_pointer (&auto_children, g_hash_table_unref);
+
+#ifdef G_ENABLE_CONSISTENCY_CHECKS
+      for (l = assertions; l; l = l->next)
+        {
+          FinalizeAssertion *assertion = l->data;
+
+          if (!assertion->did_finalize)
+            g_critical ("Automated component '%s' of class '%s' did not finalize in dispose()"
+            "Current reference count is %d",
+            assertion->child_class->name,
+            g_type_name (assertion->widget_type),
+            assertion->object->ref_count);
+
+          g_free (assertion);
+        }
+      g_slist_free (assertions);
+#endif /* G_ENABLE_CONSISTENCY_CHECKS */
     }
 
   /* Callers of add_mnemonic_label() should disconnect on ::destroy */
@@ -7574,14 +7809,20 @@ gtk_widget_finalize (GObject *object)
   if (_gtk_widget_get_first_child (widget) != NULL)
     {
       GtkWidget *child;
-      g_warning ("Finalizing %s %p, but it still has children left:",
-                 gtk_widget_get_name (widget), widget);
+      GString *s;
+
+      s = g_string_new (NULL);
+      g_string_append_printf (s, "Finalizing %s %p, but it still has children left:",
+                              gtk_widget_get_name (widget), widget);
       for (child = _gtk_widget_get_first_child (widget);
            child != NULL;
            child = _gtk_widget_get_next_sibling (child))
         {
-          g_warning ("   - %s %p", gtk_widget_get_name (child), child);
+          g_string_append_printf (s, "\n   - %s %p",
+                                  gtk_widget_get_name (child), child);
         }
+      g_warning ("%s", s->str);
+      g_string_free (s, TRUE);
     }
 
   if (g_object_is_floating (object))
@@ -7746,7 +7987,7 @@ gtk_widget_adjust_baseline_request (GtkWidget *widget,
 
 /*
  * _gtk_widget_list_devices:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
  * Returns the list of pointer `GdkDevice`s that are currently
  * on top of @widget. Free the list
@@ -7932,14 +8173,12 @@ gtk_widget_propagate_state (GtkWidget          *widget,
  *
  * The struct is initialized to zero.
  *
- * Returns: a new empty `GtkRequisition`. The newly
- *   allocated `GtkRequisition` should be freed with
- *   [method@Gtk.Requisition.free]
+ * Returns: a new empty `GtkRequisition`
  */
 GtkRequisition *
 gtk_requisition_new (void)
 {
-  return g_slice_new0 (GtkRequisition);
+  return g_new0 (GtkRequisition, 1);
 }
 
 /**
@@ -7953,7 +8192,9 @@ gtk_requisition_new (void)
 GtkRequisition *
 gtk_requisition_copy (const GtkRequisition *requisition)
 {
-  return g_slice_dup (GtkRequisition, requisition);
+  GtkRequisition *copy = g_new (GtkRequisition, 1);
+  memcpy (copy, requisition, sizeof (GtkRequisition));
+  return copy;
 }
 
 /**
@@ -7965,7 +8206,7 @@ gtk_requisition_copy (const GtkRequisition *requisition)
 void
 gtk_requisition_free (GtkRequisition *requisition)
 {
-  g_slice_free (GtkRequisition, requisition);
+  g_free (requisition);
 }
 
 G_DEFINE_BOXED_TYPE (GtkRequisition, gtk_requisition,
@@ -8018,12 +8259,12 @@ gtk_widget_update_computed_expand (GtkWidget *widget)
 
 /**
  * gtk_widget_queue_compute_expand:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Mark @widget as needing to recompute its expand flags.
+ * Marks the widget as needing to recompute its expand flags.
  *
  * Call this function when setting legacy expand child
- * properties on the child of a container.
+ * properties on the child of a widget.
  *
  * See [method@Gtk.Widget.compute_expand].
  */
@@ -8068,13 +8309,13 @@ gtk_widget_queue_compute_expand (GtkWidget *widget)
 
 /**
  * gtk_widget_compute_expand:
- * @widget: the widget
+ * @widget: a widget
  * @orientation: expand direction
  *
- * Computes whether a container should give this widget
+ * Computes whether a parent widget should give this widget
  * extra space when possible.
  *
- * Containers should check this, rather than looking at
+ * Widgets with children should check this, rather than looking at
  * [method@Gtk.Widget.get_hexpand] or [method@Gtk.Widget.get_vexpand].
  *
  * This function already checks whether the widget is visible, so
@@ -8186,19 +8427,18 @@ gtk_widget_set_expand_set (GtkWidget      *widget,
 }
 
 /**
- * gtk_widget_get_hexpand: (attributes org.gtk.Method.get_property=hexpand)
- * @widget: the widget
+ * gtk_widget_get_hexpand:
+ * @widget: a widget
  *
  * Gets whether the widget would like any available extra horizontal
  * space.
  *
- * When a user resizes a `GtkWindow`, widgets with expand=TRUE
- * generally receive the extra space. For example, a list or
- * scrollable area or document in your window would often be set to
- * expand.
+ * When a user resizes a window, widgets with expand set to true generally
+ * receive the extra space. For example, a list or scrollable area
+ * or document in your window would often be set to expand.
  *
- * Containers should use [method@Gtk.Widget.compute_expand] rather
- * than this function, to see whether a widget, or any of its children,
+ * Widgets with children should use [method@Gtk.Widget.compute_expand]
+ * rather than this function, to see whether any of its children,
  * has the expand flag set. If any child of a widget wants to
  * expand, the parent may ask to expand also.
  *
@@ -8219,17 +8459,16 @@ gtk_widget_get_hexpand (GtkWidget *widget)
 }
 
 /**
- * gtk_widget_set_hexpand: (attributes org.gtk.Method.set_property=hexpand)
- * @widget: the widget
+ * gtk_widget_set_hexpand:
+ * @widget: a widget
  * @expand: whether to expand
  *
  * Sets whether the widget would like any available extra horizontal
  * space.
  *
- * When a user resizes a `GtkWindow`, widgets with expand=TRUE
- * generally receive the extra space. For example, a list or
- * scrollable area or document in your window would often be set to
- * expand.
+ * When a user resizes a window, widgets with expand set to true generally
+ * receive the extra space. For example, a list or scrollable area
+ * or document in your window would often be set to expand.
  *
  * Call this function to set the expand flag if you would like your
  * widget to become larger horizontally when the window has extra
@@ -8238,15 +8477,15 @@ gtk_widget_get_hexpand (GtkWidget *widget)
  * By default, widgets automatically expand if any of their children
  * want to expand. (To see if a widget will automatically expand given
  * its current children and state, call [method@Gtk.Widget.compute_expand].
- * A container can decide how the expandability of children affects the
- * expansion of the container by overriding the compute_expand virtual
- * method on `GtkWidget`.).
+ * A widget can decide how the expandability of children affects its
+ * own expansion by overriding the `compute_expand` virtual method on
+ * `GtkWidget`.).
  *
  * Setting hexpand explicitly with this function will override the
  * automatic expand behavior.
  *
  * This function forces the widget to expand or not to expand,
- * regardless of children.  The override occurs because
+ * regardless of children. The override occurs because
  * [method@Gtk.Widget.set_hexpand] sets the hexpand-set property (see
  * [method@Gtk.Widget.set_hexpand_set]) which causes the widget’s hexpand
  * value to be used, rather than looking at children and widget state.
@@ -8261,11 +8500,10 @@ gtk_widget_set_hexpand (GtkWidget      *widget,
 }
 
 /**
- * gtk_widget_get_hexpand_set: (attributes org.gtk.Method.get_property=hexpand-set)
- * @widget: the widget
+ * gtk_widget_get_hexpand_set:
+ * @widget: a widget
  *
- * Gets whether gtk_widget_set_hexpand() has been used
- * to explicitly set the expand flag on this widget.
+ * Gets whether the `hexpand` flag has been explicitly set.
  *
  * If [property@Gtk.Widget:hexpand] property is set, then it
  * overrides any computed expand value based on child widgets.
@@ -8288,8 +8526,8 @@ gtk_widget_get_hexpand_set (GtkWidget      *widget)
 }
 
 /**
- * gtk_widget_set_hexpand_set: (attributes org.gtk.Method.set_property=hexpand-set)
- * @widget: the widget
+ * gtk_widget_set_hexpand_set:
+ * @widget: a widget
  * @set: value for hexpand-set property
  *
  * Sets whether the hexpand flag will be used.
@@ -8318,8 +8556,8 @@ gtk_widget_set_hexpand_set (GtkWidget      *widget,
 
 
 /**
- * gtk_widget_get_vexpand: (attributes org.gtk.Method.get_property=vexpand)
- * @widget: the widget
+ * gtk_widget_get_vexpand:
+ * @widget: a widget
  *
  * Gets whether the widget would like any available extra vertical
  * space.
@@ -8339,8 +8577,8 @@ gtk_widget_get_vexpand (GtkWidget *widget)
 }
 
 /**
- * gtk_widget_set_vexpand: (attributes org.gtk.Method.set_property=vexpand)
- * @widget: the widget
+ * gtk_widget_set_vexpand:
+ * @widget: a widget
  * @expand: whether to expand
  *
  * Sets whether the widget would like any available extra vertical
@@ -8358,11 +8596,10 @@ gtk_widget_set_vexpand (GtkWidget      *widget,
 }
 
 /**
- * gtk_widget_get_vexpand_set: (attributes org.gtk.Method.get_property=vexpand-set)
- * @widget: the widget
+ * gtk_widget_get_vexpand_set:
+ * @widget: a widget
  *
- * Gets whether gtk_widget_set_vexpand() has been used to
- * explicitly set the expand flag on this widget.
+ * Gets whether the `vexpand` flag has been explicitly set.
  *
  * See [method@Gtk.Widget.get_hexpand_set] for more detail.
  *
@@ -8379,7 +8616,7 @@ gtk_widget_get_vexpand_set (GtkWidget      *widget)
 }
 
 /**
- * gtk_widget_set_vexpand_set: (attributes org.gtk.Method.set_property=vexpand-set)
+ * gtk_widget_set_vexpand_set:
  * @widget: the widget
  * @set: value for vexpand-set property
  *
@@ -8401,12 +8638,10 @@ gtk_widget_set_vexpand_set (GtkWidget      *widget,
  */
 
 static GtkATContext *
-gtk_widget_accessible_get_at_context (GtkAccessible *accessible)
+create_at_context (GtkWidget *self)
 {
-  GtkWidget *self = GTK_WIDGET (accessible);
   GtkWidgetPrivate *priv = gtk_widget_get_instance_private (self);
-  GtkWidgetClass *widget_class = GTK_WIDGET_GET_CLASS (self);
-  GtkWidgetClassPrivate *class_priv = widget_class->priv;
+  GtkWidgetClassPrivate *class_priv = GTK_WIDGET_GET_CLASS (self)->priv;
   GtkAccessibleRole role;
 
   if (priv->in_destruction)
@@ -8417,26 +8652,47 @@ gtk_widget_accessible_get_at_context (GtkAccessible *accessible)
       return NULL;
     }
 
-  if (priv->at_context != NULL)
-    return priv->at_context;
-
   /* Widgets have two options to set the accessible role: either they
    * define it in their class_init() function, and the role applies to
    * all instances; or an instance is created with the :accessible-role
-   * property (from GtkAccessible) set to anything other than the default
+   * property (from GtkAccessible) set to anything other than the initial
    * GTK_ACCESSIBLE_ROLE_WIDGET value.
    *
    * In either case, the accessible role cannot be set post-construction.
    */
+
   if (priv->accessible_role != GTK_ACCESSIBLE_ROLE_WIDGET)
     role = priv->accessible_role;
   else
     role = class_priv->accessible_role;
 
   priv->accessible_role = role;
-  priv->at_context = gtk_at_context_create (role, accessible, gdk_display_get_default ());
 
-  return priv->at_context;
+  return gtk_at_context_create (role, GTK_ACCESSIBLE (self), gdk_display_get_default ());
+}
+
+static GtkATContext *
+gtk_widget_accessible_get_at_context (GtkAccessible *accessible)
+{
+  GtkWidget *self = GTK_WIDGET (accessible);
+  GtkWidgetPrivate *priv = gtk_widget_get_instance_private (self);
+
+  if (priv->in_destruction)
+    {
+      GTK_DEBUG (A11Y, "ATContext for widget “%s” [%p] accessed during destruction",
+                       G_OBJECT_TYPE_NAME (self),
+                       self);
+      return NULL;
+    }
+
+  if (priv->at_context != NULL)
+    return g_object_ref (priv->at_context);
+
+  priv->at_context = create_at_context (self);
+  if (priv->at_context != NULL)
+    return g_object_ref (priv->at_context);
+
+  return NULL;
 }
 
 static gboolean
@@ -8456,11 +8712,92 @@ gtk_widget_accessible_get_platform_state (GtkAccessible              *self,
     }
 }
 
+static GtkAccessible *
+gtk_widget_accessible_get_accessible_parent (GtkAccessible *self)
+{
+  GtkWidget *parent = _gtk_widget_get_parent (GTK_WIDGET (self));
+
+  if (parent == NULL)
+    return NULL;
+
+  return GTK_ACCESSIBLE (g_object_ref (parent));
+}
+
+static GtkAccessible *
+gtk_widget_accessible_get_next_accessible_sibling (GtkAccessible *self)
+{
+  GtkWidget *sibling = _gtk_widget_get_next_sibling (GTK_WIDGET (self));
+
+  if (sibling == NULL)
+    return NULL;
+
+  return GTK_ACCESSIBLE (g_object_ref (sibling));
+}
+
+static GtkAccessible *
+gtk_widget_accessible_get_first_accessible_child (GtkAccessible *self)
+{
+  GtkWidget *child = _gtk_widget_get_first_child (GTK_WIDGET (self));
+
+  if (child == NULL)
+    return NULL;
+
+  return GTK_ACCESSIBLE (g_object_ref (child));
+}
+
+static gboolean
+gtk_widget_accessible_get_bounds (GtkAccessible *self,
+                                  int           *x,
+                                  int           *y,
+                                  int           *width,
+                                  int           *height)
+{
+  GtkWidget *widget;
+  GtkWidget *parent;
+  GtkWidget *bounds_relative_to;
+  graphene_rect_t bounds = GRAPHENE_RECT_INIT_ZERO;
+
+  widget = GTK_WIDGET (self);
+  if (!gtk_widget_get_realized (widget))
+    return FALSE;
+
+  parent = gtk_widget_get_parent (widget);
+  if (parent != NULL)
+    {
+      bounds_relative_to = parent;
+    }
+  else
+    {
+      bounds_relative_to = widget;
+    }
+
+  if (!gtk_widget_compute_bounds (widget, bounds_relative_to, &bounds))
+    {
+      *x = 0;
+      *y = 0;
+      *width = 0;
+      *height = 0;
+    }
+  else
+    {
+      *x = floorf (graphene_rect_get_x (&bounds));
+      *y = floorf (graphene_rect_get_y (&bounds));
+      *width = ceil (*x + graphene_rect_get_width (&bounds)) - *x;
+      *height = ceil (*y + graphene_rect_get_height (&bounds)) - *y;
+    }
+
+  return TRUE;
+}
+
 static void
 gtk_widget_accessible_interface_init (GtkAccessibleInterface *iface)
 {
   iface->get_at_context = gtk_widget_accessible_get_at_context;
   iface->get_platform_state = gtk_widget_accessible_get_platform_state;
+  iface->get_accessible_parent = gtk_widget_accessible_get_accessible_parent;
+  iface->get_first_accessible_child = gtk_widget_accessible_get_first_accessible_child;
+  iface->get_next_accessible_sibling = gtk_widget_accessible_get_next_accessible_sibling;
+  iface->get_bounds = gtk_widget_accessible_get_bounds;
 }
 
 static void
@@ -8496,7 +8833,6 @@ gtk_widget_buildable_interface_init (GtkBuildableIface *iface)
   iface->set_id = gtk_widget_buildable_set_id;
   iface->get_id = gtk_widget_buildable_get_id;
   iface->get_internal_child = gtk_widget_buildable_get_internal_child;
-  iface->parser_finished = gtk_widget_buildable_parser_finished;
   iface->custom_tag_start = gtk_widget_buildable_custom_tag_start;
   iface->custom_tag_end = gtk_widget_buildable_custom_tag_end;
   iface->custom_finished = gtk_widget_buildable_custom_finished;
@@ -8557,11 +8893,6 @@ gtk_widget_buildable_get_internal_child (GtkBuildable *buildable,
   return NULL;
 }
 
-static void
-gtk_widget_buildable_parser_finished (GtkBuildable *buildable,
-                                      GtkBuilder   *builder)
-{
-}
 
 typedef struct
 {
@@ -8809,6 +9140,7 @@ accessibility_start_element (GtkBuildableParseContext  *context,
     {
       const char *name = NULL;
       const char *ctx = NULL;
+      const char *translatable_string = NULL;
       gboolean translatable = FALSE;
       AccessibilityAttributeInfo *pinfo;
 
@@ -8820,9 +9152,17 @@ accessibility_start_element (GtkBuildableParseContext  *context,
 
       if (!g_markup_collect_attributes (element_name, names, values, error,
                                         G_MARKUP_COLLECT_STRING, "name", &name,
-                                        G_MARKUP_COLLECT_BOOLEAN | G_MARKUP_COLLECT_OPTIONAL, "translatable", &translatable,
+                                        G_MARKUP_COLLECT_STRING | G_MARKUP_COLLECT_OPTIONAL, "translatable", &translatable_string,
+                                        G_MARKUP_COLLECT_STRING | G_MARKUP_COLLECT_OPTIONAL, "comments", NULL, /* ignore, just for translators */
                                         G_MARKUP_COLLECT_STRING | G_MARKUP_COLLECT_OPTIONAL, "context", &ctx,
                                         G_MARKUP_COLLECT_INVALID))
+        {
+          _gtk_builder_prefix_error (accessibility_data->builder, context, error);
+          return;
+        }
+
+      if (translatable_string &&
+          !gtk_builder_parse_translatable (translatable_string, &translatable, error))
         {
           _gtk_builder_prefix_error (accessibility_data->builder, context, error);
           return;
@@ -8925,7 +9265,7 @@ gtk_widget_buildable_custom_tag_start (GtkBuildable       *buildable,
     {
       StyleParserData *data;
 
-      data = g_slice_new0 (StyleParserData);
+      data = g_new0 (StyleParserData, 1);
       data->builder = builder;
 
       *parser = style_parser;
@@ -8938,7 +9278,7 @@ gtk_widget_buildable_custom_tag_start (GtkBuildable       *buildable,
     {
       LayoutParserData *data;
 
-      data = g_slice_new0 (LayoutParserData);
+      data = g_new0 (LayoutParserData, 1);
       data->builder = builder;
       data->object = (GObject *) g_object_ref (buildable);
 
@@ -8952,7 +9292,7 @@ gtk_widget_buildable_custom_tag_start (GtkBuildable       *buildable,
     {
       AccessibilityParserData *data;
 
-      data = g_slice_new0 (AccessibilityParserData);
+      data = g_new0 (AccessibilityParserData, 1);
       data->builder = builder;
       data->object = (GObject *) g_object_ref (buildable);
 
@@ -9197,6 +9537,8 @@ gtk_widget_buildable_finish_accessibility_properties (GtkWidget *widget,
     }
 
   g_slist_free_full (attributes, accessibility_attribute_info_free);
+
+  g_object_unref (context);
 }
 
 static void
@@ -9215,7 +9557,7 @@ gtk_widget_buildable_custom_finished (GtkBuildable *buildable,
         gtk_widget_add_css_class (GTK_WIDGET (buildable), (const char *)l->data);
 
       g_slist_free_full (style_data->classes, g_free);
-      g_slice_free (StyleParserData, style_data);
+      g_free (style_data);
     }
   else if (strcmp (tagname, "layout") == 0)
     {
@@ -9230,7 +9572,7 @@ gtk_widget_buildable_custom_finished (GtkBuildable *buildable,
       /* Free the unapplied properties, if any */
       g_slist_free_full (layout_data->properties, layout_property_info_free);
       g_object_unref (layout_data->object);
-      g_slice_free (LayoutParserData, layout_data);
+      g_free (layout_data);
     }
   else if (strcmp (tagname, "accessibility") == 0)
     {
@@ -9246,20 +9588,21 @@ gtk_widget_buildable_custom_finished (GtkBuildable *buildable,
       g_slist_free_full (accessibility_data->states,
                          accessibility_attribute_info_free);
       g_object_unref (accessibility_data->object);
-      g_slice_free (AccessibilityParserData, accessibility_data);
+      g_free (accessibility_data);
     }
 }
 
 /**
- * gtk_widget_get_halign: (attributes org.gtk.Method.get_property=halign)
- * @widget: a `GtkWidget`
+ * gtk_widget_get_halign:
+ * @widget: a widget
  *
- * Gets the horizontal alignment of @widget.
+ * Gets the horizontal alignment of the widget.
  *
  * For backwards compatibility reasons this method will never return
- * %GTK_ALIGN_BASELINE, but instead it will convert it to
- * %GTK_ALIGN_FILL. Baselines are not supported for horizontal
- * alignment.
+ * one of the baseline alignments, but instead it will convert it to
+ * [enum@Gtk.Align.fill] or [enum@Gtk.Align.center].
+ *
+ * Baselines are not supported for horizontal alignment.
  *
  * Returns: the horizontal alignment of @widget
  */
@@ -9270,17 +9613,19 @@ gtk_widget_get_halign (GtkWidget *widget)
 
   g_return_val_if_fail (GTK_IS_WIDGET (widget), GTK_ALIGN_FILL);
 
-  if (priv->halign == GTK_ALIGN_BASELINE)
+  if (priv->halign == GTK_ALIGN_BASELINE_FILL)
     return GTK_ALIGN_FILL;
+  else if (priv->halign == GTK_ALIGN_BASELINE_CENTER)
+    return GTK_ALIGN_CENTER;
   return priv->halign;
 }
 
 /**
- * gtk_widget_set_halign: (attributes org.gtk.Method.set_property=halign)
- * @widget: a `GtkWidget`
+ * gtk_widget_set_halign:
+ * @widget: a widget
  * @align: the horizontal alignment
  *
- * Sets the horizontal alignment of @widget.
+ * Sets the horizontal alignment of the widget.
  */
 void
 gtk_widget_set_halign (GtkWidget *widget,
@@ -9299,10 +9644,10 @@ gtk_widget_set_halign (GtkWidget *widget,
 }
 
 /**
- * gtk_widget_get_valign: (attributes org.gtk.Method.get_property=valign)
- * @widget: a `GtkWidget`
+ * gtk_widget_get_valign:
+ * @widget: a widget
  *
- * Gets the vertical alignment of @widget.
+ * Gets the vertical alignment of the widget.
  *
  * Returns: the vertical alignment of @widget
  */
@@ -9317,11 +9662,11 @@ gtk_widget_get_valign (GtkWidget *widget)
 }
 
 /**
- * gtk_widget_set_valign: (attributes org.gtk.Method.set_property=valign)
- * @widget: a `GtkWidget`
+ * gtk_widget_set_valign:
+ * @widget: a widget
  * @align: the vertical alignment
  *
- * Sets the vertical alignment of @widget.
+ * Sets the vertical alignment of the widget.
  */
 void
 gtk_widget_set_valign (GtkWidget *widget,
@@ -9340,10 +9685,10 @@ gtk_widget_set_valign (GtkWidget *widget,
 }
 
 /**
- * gtk_widget_get_margin_start: (attributes org.gtk.Method.get_property=margin-start)
- * @widget: a `GtkWidget`
+ * gtk_widget_get_margin_start:
+ * @widget: a widget
  *
- * Gets the start margin of @widget.
+ * Gets the start margin of the widget.
  *
  * Returns: The start margin of @widget
  */
@@ -9358,11 +9703,11 @@ gtk_widget_get_margin_start (GtkWidget *widget)
 }
 
 /**
- * gtk_widget_set_margin_start: (attributes org.gtk.Method.set_property=margin-start)
- * @widget: a `GtkWidget`
+ * gtk_widget_set_margin_start:
+ * @widget: a widget
  * @margin: the start margin
  *
- * Sets the start margin of @widget.
+ * Sets the start margin of the widget.
  */
 void
 gtk_widget_set_margin_start (GtkWidget *widget,
@@ -9384,10 +9729,10 @@ gtk_widget_set_margin_start (GtkWidget *widget,
 }
 
 /**
- * gtk_widget_get_margin_end: (attributes org.gtk.Method.get_property=margin-end)
- * @widget: a `GtkWidget`
+ * gtk_widget_get_margin_end:
+ * @widget: a widget
  *
- * Gets the end margin of @widget.
+ * Gets the end margin of the widget.
  *
  * Returns: The end margin of @widget
  */
@@ -9402,11 +9747,11 @@ gtk_widget_get_margin_end (GtkWidget *widget)
 }
 
 /**
- * gtk_widget_set_margin_end: (attributes org.gtk.Method.set_property=margin-end)
- * @widget: a `GtkWidget`
+ * gtk_widget_set_margin_end:
+ * @widget: a widget
  * @margin: the end margin
  *
- * Sets the end margin of @widget.
+ * Sets the end margin of the widget.
  */
 void
 gtk_widget_set_margin_end (GtkWidget *widget,
@@ -9428,10 +9773,10 @@ gtk_widget_set_margin_end (GtkWidget *widget,
 }
 
 /**
- * gtk_widget_get_margin_top: (attributes org.gtk.Method.get_property=margin-top)
- * @widget: a `GtkWidget`
+ * gtk_widget_get_margin_top:
+ * @widget: a widget
  *
- * Gets the top margin of @widget.
+ * Gets the top margin of the widget.
  *
  * Returns: The top margin of @widget
  */
@@ -9446,11 +9791,11 @@ gtk_widget_get_margin_top (GtkWidget *widget)
 }
 
 /**
- * gtk_widget_set_margin_top: (attributes org.gtk.Method.set_property=margin-top)
- * @widget: a `GtkWidget`
+ * gtk_widget_set_margin_top:
+ * @widget: a widget
  * @margin: the top margin
  *
- * Sets the top margin of @widget.
+ * Sets the top margin of the widget.
  */
 void
 gtk_widget_set_margin_top (GtkWidget *widget,
@@ -9470,10 +9815,10 @@ gtk_widget_set_margin_top (GtkWidget *widget,
 }
 
 /**
- * gtk_widget_get_margin_bottom: (attributes org.gtk.Method.get_property=margin-bottom)
- * @widget: a `GtkWidget`
+ * gtk_widget_get_margin_bottom:
+ * @widget: a widget
  *
- * Gets the bottom margin of @widget.
+ * Gets the bottom margin of the widget.
  *
  * Returns: The bottom margin of @widget
  */
@@ -9488,11 +9833,11 @@ gtk_widget_get_margin_bottom (GtkWidget *widget)
 }
 
 /**
- * gtk_widget_set_margin_bottom: (attributes org.gtk.Method.set_property=margin-bottom)
- * @widget: a `GtkWidget`
+ * gtk_widget_set_margin_bottom:
+ * @widget: a widget
  * @margin: the bottom margin
  *
- * Sets the bottom margin of @widget.
+ * Sets the bottom margin of the widget.
  */
 void
 gtk_widget_set_margin_bottom (GtkWidget *widget,
@@ -9513,12 +9858,12 @@ gtk_widget_set_margin_bottom (GtkWidget *widget,
 
 /**
  * gtk_widget_get_clipboard:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Gets the clipboard object for @widget.
+ * Gets the clipboard object for the widget.
  *
  * This is a utility function to get the clipboard object for the
- * `GdkDisplay` that @widget is using.
+ * display that @widget is using.
  *
  * Note that this function always works, even when @widget is not
  * realized yet.
@@ -9535,12 +9880,12 @@ gtk_widget_get_clipboard (GtkWidget *widget)
 
 /**
  * gtk_widget_get_primary_clipboard:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Gets the primary clipboard of @widget.
+ * Gets the primary clipboard of the widget.
  *
  * This is a utility function to get the primary clipboard object
- * for the `GdkDisplay` that @widget is using.
+ * for the display that @widget is using.
  *
  * Note that this function always works, even when @widget is not
  * realized yet.
@@ -9557,7 +9902,7 @@ gtk_widget_get_primary_clipboard (GtkWidget *widget)
 
 /**
  * gtk_widget_list_mnemonic_labels:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
  * Returns the widgets for which this widget is the target of a
  * mnemonic.
@@ -9572,8 +9917,7 @@ gtk_widget_get_primary_clipboard (GtkWidget *widget)
  * first, and then unref all the widgets afterwards.
 
  * Returns: (element-type GtkWidget) (transfer container): the list
- *   of mnemonic labels; free this list with g_list_free() when you
- *   are done with it.
+ *   of mnemonic labels
  */
 GList *
 gtk_widget_list_mnemonic_labels (GtkWidget *widget)
@@ -9591,15 +9935,16 @@ gtk_widget_list_mnemonic_labels (GtkWidget *widget)
 
 /**
  * gtk_widget_add_mnemonic_label:
- * @widget: a `GtkWidget`
- * @label: a `GtkWidget` that acts as a mnemonic label for @widget
+ * @widget: a widget
+ * @label: a widget that acts as a mnemonic label for @widget
  *
  * Adds a widget to the list of mnemonic labels for this widget.
  *
- * See [method@Gtk.Widget.list_mnemonic_labels]. Note the
- * list of mnemonic labels for the widget is cleared when the
- * widget is destroyed, so the caller must make sure to update
- * its internal state at this point as well.
+ * See [method@Gtk.Widget.list_mnemonic_labels].
+ *
+ * Note that the list of mnemonic labels for the widget is cleared
+ * when the widget is destroyed, so the caller must make sure
+ * to update its internal state at this point as well.
  */
 void
 gtk_widget_add_mnemonic_label (GtkWidget *widget,
@@ -9629,14 +9974,14 @@ gtk_widget_add_mnemonic_label (GtkWidget *widget,
 
 /**
  * gtk_widget_remove_mnemonic_label:
- * @widget: a `GtkWidget`
- * @label: a `GtkWidget` that was previously set as a mnemonic
- *   label for @widget with [method@Gtk.Widget.add_mnemonic_label]
+ * @widget: a widget
+ * @label: a widget that is a mnemonic label for @widget
  *
  * Removes a widget from the list of mnemonic labels for this widget.
  *
- * See [method@Gtk.Widget.list_mnemonic_labels]. The widget must
- * have previously been added to the list with
+ * See [method@Gtk.Widget.list_mnemonic_labels].
+ *
+ * The widget must have previously been added to the list with
  * [method@Gtk.Widget.add_mnemonic_label].
  */
 void
@@ -9677,10 +10022,9 @@ gtk_widget_remove_mnemonic_label (GtkWidget *widget,
 
 /**
  * gtk_widget_trigger_tooltip_query:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Triggers a tooltip query on the display where the toplevel
- * of @widget is located.
+ * Triggers a tooltip query on the display of the widget.
  */
 void
 gtk_widget_trigger_tooltip_query (GtkWidget *widget)
@@ -9689,11 +10033,11 @@ gtk_widget_trigger_tooltip_query (GtkWidget *widget)
 }
 
 /**
- * gtk_widget_set_tooltip_text: (attributes org.gtk.Method.set_property=tooltip-text)
- * @widget: a `GtkWidget`
+ * gtk_widget_set_tooltip_text:
+ * @widget: a widget
  * @text: (nullable): the contents of the tooltip for @widget
  *
- * Sets @text as the contents of the tooltip.
+ * Sets the contents of the tooltip for the widget.
  *
  * If @text contains any markup, it will be escaped.
  *
@@ -9736,10 +10080,6 @@ gtk_widget_set_tooltip_text (GtkWidget  *widget,
   priv->tooltip_text = tooltip_text;
   priv->tooltip_markup = tooltip_markup;
 
-  gtk_accessible_update_property (GTK_ACCESSIBLE (widget),
-                                  GTK_ACCESSIBLE_PROPERTY_DESCRIPTION, priv->tooltip_text,
-                                  -1);
-
   gtk_widget_set_has_tooltip (widget, priv->tooltip_text != NULL);
   if (_gtk_widget_get_visible (widget))
     gtk_widget_trigger_tooltip_query (widget);
@@ -9752,10 +10092,10 @@ gtk_widget_set_tooltip_text (GtkWidget  *widget,
 }
 
 /**
- * gtk_widget_get_tooltip_text: (attributes org.gtk.Method.get_property=tooltip-text)
- * @widget: a `GtkWidget`
+ * gtk_widget_get_tooltip_text:
+ * @widget: a widget
  *
- * Gets the contents of the tooltip for @widget.
+ * Gets the contents of the tooltip for the widget.
  *
  * If the @widget's tooltip was set using
  * [method@Gtk.Widget.set_tooltip_markup],
@@ -9774,12 +10114,13 @@ gtk_widget_get_tooltip_text (GtkWidget *widget)
 }
 
 /**
- * gtk_widget_set_tooltip_markup: (attributes org.gtk.Method.set_property=tooltip-markup)
- * @widget: a `GtkWidget`
+ * gtk_widget_set_tooltip_markup:
+ * @widget: a widget
  * @markup: (nullable): the contents of the tooltip for @widget
  *
- * Sets @markup as the contents of the tooltip, which is marked
- * up with Pango markup.
+ * Sets the contents of the tooltip for widget.
+ *
+ * @markup must contain Pango markup.
  *
  * This function will take care of setting the
  * [property@Gtk.Widget:has-tooltip] as a side effect, and of the
@@ -9839,14 +10180,14 @@ gtk_widget_set_tooltip_markup (GtkWidget  *widget,
 }
 
 /**
- * gtk_widget_get_tooltip_markup: (attributes org.gtk.Method.get_property=tooltip-markup)
- * @widget: a `GtkWidget`
+ * gtk_widget_get_tooltip_markup:
+ * @widget: a widget
  *
- * Gets the contents of the tooltip for @widget.
+ * Gets the contents of the tooltip for the widget.
  *
  * If the tooltip has not been set using
  * [method@Gtk.Widget.set_tooltip_markup], this
- * function returns %NULL.
+ * function returns `NULL`.
  *
  * Returns: (nullable): the tooltip text
  */
@@ -9861,11 +10202,11 @@ gtk_widget_get_tooltip_markup (GtkWidget *widget)
 }
 
 /**
- * gtk_widget_set_has_tooltip: (attributes org.gtk.Method.set_property=has-tooltip)
- * @widget: a `GtkWidget`
- * @has_tooltip: whether or not @widget has a tooltip.
+ * gtk_widget_set_has_tooltip:
+ * @widget: a widget
+ * @has_tooltip: whether or not @widget has a tooltip
  *
- * Sets the `has-tooltip` property on @widget to @has_tooltip.
+ * Sets the `has-tooltip` property on the widget.
  */
 void
 gtk_widget_set_has_tooltip (GtkWidget *widget,
@@ -9886,12 +10227,12 @@ gtk_widget_set_has_tooltip (GtkWidget *widget,
 }
 
 /**
- * gtk_widget_get_has_tooltip: (attributes org.gtk.Method.get_property=has-tooltip)
- * @widget: a `GtkWidget`
+ * gtk_widget_get_has_tooltip:
+ * @widget: a widget
  *
  * Returns the current value of the `has-tooltip` property.
  *
- * Returns: current value of `has-tooltip` on @widget.
+ * Returns: current value of `has-tooltip` on @widget
  */
 gboolean
 gtk_widget_get_has_tooltip (GtkWidget *widget)
@@ -9905,12 +10246,12 @@ gtk_widget_get_has_tooltip (GtkWidget *widget)
 
 /**
  * gtk_widget_get_allocation:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  * @allocation: (out): a pointer to a `GtkAllocation` to copy to
  *
  * Retrieves the widget’s allocation.
  *
- * Note, when implementing a layout container: a widget’s allocation
+ * Note, when implementing a layout widget: a widget’s allocation
  * will be its “adjusted” allocation, that is, the widget’s parent
  * typically calls [method@Gtk.Widget.size_allocate] with an allocation,
  * and that allocation is then adjusted (to handle margin
@@ -9920,9 +10261,12 @@ gtk_widget_get_has_tooltip (GtkWidget *widget)
  * guaranteed to be completely contained within the
  * [method@Gtk.Widget.size_allocate] allocation, however.
  *
- * So a layout container is guaranteed that its children stay inside
+ * So a layout widget is guaranteed that its children stay inside
  * the assigned bounds, but not that they have exactly the bounds the
- * container assigned.
+ * widget assigned.
+ *
+ * Deprecated: 4.12: Use [method@Gtk.Widget.compute_bounds],
+ * [method@Gtk.Widget.get_width] or [method@Gtk.Widget.get_height] instead.
  */
 void
 gtk_widget_get_allocation (GtkWidget     *widget,
@@ -9956,12 +10300,12 @@ gtk_widget_get_allocation (GtkWidget     *widget,
  * @x: X coordinate to test, relative to @widget's origin
  * @y: Y coordinate to test, relative to @widget's origin
  *
- * Tests if the point at (@x, @y) is contained in @widget.
+ * Tests if a given point is contained in the widget.
  *
- * The coordinates for (@x, @y) must be in widget coordinates, so
+ * The coordinates for (x, y) must be in widget coordinates, so
  * (0, 0) is assumed to be the top left of @widget's content area.
  *
- * Returns: %TRUE if @widget contains (@x, @y).
+ * Returns: true if @widget contains the point (x, y)
  */
 gboolean
 gtk_widget_contains (GtkWidget  *widget,
@@ -10082,27 +10426,26 @@ gtk_widget_do_pick (GtkWidget    *widget,
 /**
  * gtk_widget_pick:
  * @widget: the widget to query
- * @x: X coordinate to test, relative to @widget's origin
- * @y: Y coordinate to test, relative to @widget's origin
- * @flags: Flags to influence what is picked
+ * @x: x coordinate to test, relative to @widget's origin
+ * @y: y coordinate to test, relative to @widget's origin
+ * @flags: flags to influence what is picked
  *
- * Finds the descendant of @widget closest to the point (@x, @y).
+ * Finds the descendant of the widget closest to a point.
  *
- * The point must be given in widget coordinates, so (0, 0) is assumed
- * to be the top left of @widget's content area.
+ * The point (x, y) must be given in widget coordinates, so (0, 0)
+ * is assumed to be the top left of @widget's content area.
  *
- * Usually widgets will return %NULL if the given coordinate is not
+ * Usually widgets will return `NULL` if the given coordinate is not
  * contained in @widget checked via [method@Gtk.Widget.contains].
  * Otherwise they will recursively try to find a child that does
- * not return %NULL. Widgets are however free to customize their
+ * not return `NULL`. Widgets are however free to customize their
  * picking algorithm.
  *
  * This function is used on the toplevel to determine the widget
  * below the mouse cursor for purposes of hover highlighting and
  * delivering events.
  *
- * Returns: (nullable) (transfer none): The widget descendant at
- *   the given point
+ * Returns: (nullable) (transfer none): the widget's descendant at (x, y)
  */
 GtkWidget *
 gtk_widget_pick (GtkWidget    *widget,
@@ -10120,7 +10463,7 @@ gtk_widget_pick (GtkWidget    *widget,
 
 /**
  * gtk_widget_compute_transform:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  * @target: the target widget that the matrix will transform to
  * @out_transform: (out caller-allocates): location to
  *   store the final transformation
@@ -10132,7 +10475,10 @@ gtk_widget_pick (GtkWidget    *widget,
  * when @widget and @target do not share a common ancestor. In that
  * case @out_transform gets set to the identity matrix.
  *
- * Returns: %TRUE if the transform could be computed, %FALSE otherwise
+ * To learn more about widget coordinate systems, see the coordinate
+ * system [overview](coordinates.html).
+ *
+ * Returns: true if the transform could be computed
  */
 gboolean
 gtk_widget_compute_transform (GtkWidget         *widget,
@@ -10168,7 +10514,6 @@ gtk_widget_compute_transform (GtkWidget         *widget,
     {
       GtkWidgetPrivate *priv = gtk_widget_get_instance_private (iter);
       gsk_transform_to_matrix (priv->transform, &tmp);
-
       graphene_matrix_multiply (&transform, &tmp, &transform);
     }
 
@@ -10184,7 +10529,6 @@ gtk_widget_compute_transform (GtkWidget         *widget,
     {
       GtkWidgetPrivate *priv = gtk_widget_get_instance_private (iter);
       gsk_transform_to_matrix (priv->transform, &tmp);
-
       graphene_matrix_multiply (&inverse, &tmp, &inverse);
     }
   if (!graphene_matrix_inverse (&inverse, &inverse))
@@ -10200,22 +10544,24 @@ gtk_widget_compute_transform (GtkWidget         *widget,
 
 /**
  * gtk_widget_compute_bounds:
- * @widget: the `GtkWidget` to query
- * @target: the `GtkWidget`
+ * @widget: the widget to query
+ * @target: the target widget
  * @out_bounds: (out caller-allocates): the rectangle taking the bounds
  *
  * Computes the bounds for @widget in the coordinate space of @target.
  *
- * FIXME: Explain what "bounds" are.
+ * The bounds of widget are (the bounding box of) the region that it is
+ * expected to draw in. See the [coordinate system](coordinates.html)
+ * overview to learn more.
  *
- * If the operation is successful, %TRUE is returned. If @widget has no
+ * If the operation is successful, true is returned. If @widget has no
  * bounds or the bounds cannot be expressed in @target's coordinate space
- * (for example if both widgets are in different windows), %FALSE is
+ * (for example if both widgets are in different windows), false is
  * returned and @bounds is set to the zero rectangle.
  *
  * It is valid for @widget and @target to be the same widget.
  *
- * Returns: %TRUE if the bounds could be computed
+ * Returns: true if the bounds could be computed
  */
 gboolean
 gtk_widget_compute_bounds (GtkWidget       *widget,
@@ -10247,9 +10593,14 @@ gtk_widget_compute_bounds (GtkWidget       *widget,
  * gtk_widget_get_allocated_width:
  * @widget: the widget to query
  *
- * Returns the width that has currently been allocated to @widget.
+ * Returns the width that has currently been allocated to the widget.
+ *
+ * To learn more about widget sizes, see the coordinate
+ * system [overview](coordinates.html).
  *
  * Returns: the width of the @widget
+ *
+ * Deprecated: 4.12: Use [method@Gtk.Widget.get_width] instead
  */
 int
 gtk_widget_get_allocated_width (GtkWidget *widget)
@@ -10267,9 +10618,14 @@ gtk_widget_get_allocated_width (GtkWidget *widget)
  * gtk_widget_get_allocated_height:
  * @widget: the widget to query
  *
- * Returns the height that has currently been allocated to @widget.
+ * Returns the height that has currently been allocated to the widget.
+ *
+ * To learn more about widget sizes, see the coordinate
+ * system [overview](coordinates.html).
  *
  * Returns: the height of the @widget
+ *
+ * Deprecated: 4.12: Use [method@Gtk.Widget.get_height] instead
  */
 int
 gtk_widget_get_allocated_height (GtkWidget *widget)
@@ -10287,16 +10643,38 @@ gtk_widget_get_allocated_height (GtkWidget *widget)
  * gtk_widget_get_allocated_baseline:
  * @widget: the widget to query
  *
- * Returns the baseline that has currently been allocated to @widget.
+ * Returns the baseline that has currently been allocated to the widget.
  *
  * This function is intended to be used when implementing handlers
  * for the `GtkWidget`Class.snapshot() function, and when allocating
  * child widgets in `GtkWidget`Class.size_allocate().
  *
  * Returns: the baseline of the @widget, or -1 if none
+ *
+ * Deprecated: 4.12: Use [method@Gtk.Widget.get_baseline] instead
  */
 int
 gtk_widget_get_allocated_baseline (GtkWidget *widget)
+{
+  return gtk_widget_get_baseline (widget);
+}
+
+/**
+ * gtk_widget_get_baseline:
+ * @widget: the widget to query
+ *
+ * Returns the baseline that has currently been allocated to the widget.
+ *
+ * This function is intended to be used when implementing handlers
+ * for the `GtkWidgetClass.snapshot()` function, and when allocating
+ * child widgets in `GtkWidgetClass.size_allocate()`.
+ *
+ * Returns: the baseline of the @widget, or -1 if none
+ *
+ * Since: 4.12
+ */
+int
+gtk_widget_get_baseline (GtkWidget *widget)
 {
   GtkWidgetPrivate *priv = gtk_widget_get_instance_private (widget);
   GtkCssStyle *style;
@@ -10316,11 +10694,11 @@ gtk_widget_get_allocated_baseline (GtkWidget *widget)
 }
 
 /**
- * gtk_widget_set_opacity: (attributes org.gtk.Method.set_property=opacity)
- * @widget: a `GtkWidget`
+ * gtk_widget_set_opacity:
+ * @widget: a widget
  * @opacity: desired opacity, between 0 and 1
  *
- * Request the @widget to be rendered partially transparent.
+ * Requests the widget to be rendered partially transparent.
  *
  * An opacity of 0 is fully transparent and an opacity of 1
  * is fully opaque.
@@ -10328,8 +10706,8 @@ gtk_widget_get_allocated_baseline (GtkWidget *widget)
  * Opacity works on both toplevel widgets and child widgets, although
  * there are some limitations: For toplevel widgets, applying opacity
  * depends on the capabilities of the windowing system. On X11, this
- * has any effect only on X displays with a compositing manager,
- * see gdk_display_is_composited(). On Windows and Wayland it should
+ * has any effect only on X displays with a compositing manager, see
+ * [method@Gdk.Display.is_composited]. On Windows and Wayland it will
  * always work, although setting a window’s opacity after the window
  * has been shown may cause some flicker.
  *
@@ -10338,10 +10716,11 @@ gtk_widget_get_allocated_baseline (GtkWidget *widget)
  * appear translucent, since it is ultimatively rendered on that
  * toplevel. The opacity value itself is not inherited by child
  * widgets (since that would make widgets deeper in the hierarchy
- * progressively more translucent). As a consequence, [class@Gtk.Popover]s
- * and other [iface@Gtk.Native] widgets with their own surface will use their
- * own opacity value, and thus by default appear non-translucent,
- * even if they are attached to a toplevel that is translucent.
+ * progressively more translucent). As a consequence, [class@Gtk.Popover]
+ * instances and other [iface@Gtk.Native] widgets with their own surface
+ * will use their own opacity value, and thus by default appear
+ * non-translucent, even if they are attached to a toplevel that
+ * is translucent.
  */
 void
 gtk_widget_set_opacity (GtkWidget *widget,
@@ -10367,14 +10746,14 @@ gtk_widget_set_opacity (GtkWidget *widget,
 }
 
 /**
- * gtk_widget_get_opacity: (attributes org.gtk.Method.get_property=opacity)
- * @widget: a `GtkWidget`
+ * gtk_widget_get_opacity:
+ * @widget: a widget
  *
- * #Fetches the requested opacity for this widget.
+ * Fetches the requested opacity for the widget.
  *
  * See [method@Gtk.Widget.set_opacity].
  *
- * Returns: the requested opacity for this widget.
+ * Returns: the requested opacity for this widget
  */
 double
 gtk_widget_get_opacity (GtkWidget *widget)
@@ -10387,19 +10766,19 @@ gtk_widget_get_opacity (GtkWidget *widget)
 }
 
 /**
- * gtk_widget_set_overflow: (attributes org.gtk.Method.set_property=overflow)
- * @widget: a `GtkWidget`
- * @overflow: desired overflow
+ * gtk_widget_set_overflow:
+ * @widget: a widget
+ * @overflow: desired overflow value
  *
- * Sets how @widget treats content that is drawn outside the
- * widget's content area.
+ * Sets how the widget treats content that is drawn outside the
+ * it's content area.
  *
  * See the definition of [enum@Gtk.Overflow] for details.
  *
  * This setting is provided for widget implementations and
  * should not be used by application code.
  *
- * The default value is %GTK_OVERFLOW_VISIBLE.
+ * The default value is [enum@Gtk.Overflow.visible].
  */
 void
 gtk_widget_set_overflow (GtkWidget   *widget,
@@ -10420,12 +10799,12 @@ gtk_widget_set_overflow (GtkWidget   *widget,
 }
 
 /**
- * gtk_widget_get_overflow: (attributes org.gtk.Method.get_property=overflow)
- * @widget: a `GtkWidget`
+ * gtk_widget_get_overflow:
+ * @widget: a widget
  *
- * Returns the widgets overflow value.
+ * Returns the widget’s overflow value.
  *
- * Returns: The widget's overflow.
+ * Returns: The widget's overflow value
  **/
 GtkOverflow
 gtk_widget_get_overflow (GtkWidget *widget)
@@ -10448,26 +10827,31 @@ gtk_widget_set_has_focus (GtkWidget *widget,
 
   priv->has_focus = has_focus;
 
-  gtk_accessible_platform_changed (GTK_ACCESSIBLE (widget), GTK_ACCESSIBLE_PLATFORM_CHANGE_FOCUSED);
+  gtk_accessible_update_platform_state (GTK_ACCESSIBLE (widget),
+                                        GTK_ACCESSIBLE_PLATFORM_STATE_FOCUSED);
 
   g_object_notify_by_pspec (G_OBJECT (widget), widget_props[PROP_HAS_FOCUS]);
 }
 
 /**
  * gtk_widget_in_destruction:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
  * Returns whether the widget is currently being destroyed.
  *
  * This information can sometimes be used to avoid doing
  * unnecessary work.
  *
- * Returns: %TRUE if @widget is being destroyed
+ * Returns: true if @widget is being destroyed
  */
 gboolean
 gtk_widget_in_destruction (GtkWidget *widget)
 {
-  GtkWidgetPrivate *priv = gtk_widget_get_instance_private (widget);
+  GtkWidgetPrivate *priv;
+
+  g_return_val_if_fail (GTK_IS_WIDGET (widget), FALSE);
+
+  priv = gtk_widget_get_instance_private (widget);
 
   return priv->in_destruction;
 }
@@ -10498,7 +10882,10 @@ gtk_widget_set_alloc_needed (GtkWidget *widget)
         break;
 
       if (GTK_IS_NATIVE (widget))
-        gtk_native_queue_relayout (GTK_NATIVE (widget));
+        {
+          gtk_native_queue_relayout (GTK_NATIVE (widget));
+          return;
+        }
 
       widget = priv->parent;
       if (widget == NULL)
@@ -10543,21 +10930,12 @@ gtk_widget_ensure_allocate (GtkWidget *widget)
       gtk_widget_allocate (widget,
                            priv->allocated_width,
                            priv->allocated_height,
-                           priv->allocated_size_baseline,
+                           priv->allocated_baseline,
                            gsk_transform_ref (priv->allocated_transform));
     }
-  else if (priv->alloc_needed_on_child)
+  else
     {
-      GtkWidget *child;
-
-      priv->alloc_needed_on_child = FALSE;
-
-      for (child = _gtk_widget_get_first_child (widget);
-           child != NULL;
-           child = _gtk_widget_get_next_sibling (child))
-        {
-          gtk_widget_ensure_allocate (child);
-        }
+      gtk_widget_ensure_allocate_on_children (widget);
     }
 }
 
@@ -10706,14 +11084,16 @@ _gtk_widget_peek_style_context (GtkWidget *widget)
 
 /**
  * gtk_widget_get_style_context:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Returns the style context associated to @widget.
+ * Returns the style context associated to the widget.
  *
  * The returned object is guaranteed to be the same
  * for the lifetime of @widget.
  *
- * Returns: (transfer none): the widgets `GtkStyleContext`
+ * Returns: (transfer none): the widgets style context
+ *
+ * Deprecated: 4.10: Style contexts will be removed in GTK 5
  */
 GtkStyleContext *
 gtk_widget_get_style_context (GtkWidget *widget)
@@ -10728,11 +11108,13 @@ gtk_widget_get_style_context (GtkWidget *widget)
 
       priv->context = gtk_style_context_new_for_node (priv->cssnode);
 
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
       gtk_style_context_set_scale (priv->context, gtk_widget_get_scale_factor (widget));
 
       display = _gtk_widget_get_display (widget);
       if (display)
         gtk_style_context_set_display (priv->context, display);
+G_GNUC_END_IGNORE_DEPRECATIONS
     }
 
   return priv->context;
@@ -10795,12 +11177,11 @@ _gtk_widget_get_action_muxer (GtkWidget *widget,
 
 /**
  * gtk_widget_insert_action_group:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  * @name: the prefix for actions in @group
- * @group: (nullable): a `GActionGroup`, or %NULL to remove
- *   the previously inserted group for @name
+ * @group: (nullable): an action group
  *
- * Inserts @group into @widget.
+ * Inserts an action group into the widget's actions.
  *
  * Children of @widget that implement [iface@Gtk.Actionable] can
  * then be associated with actions in @group by setting their
@@ -10811,7 +11192,7 @@ _gtk_widget_get_action_muxer (GtkWidget *widget,
  * the same prefix will still be inherited from the parent, unless
  * the group contains an action with the same name.
  *
- * If @group is %NULL, a previously inserted group for @name is
+ * If @group is `NULL`, a previously inserted group for @name is
  * removed from @widget.
  */
 void
@@ -10840,7 +11221,7 @@ template_child_class_new (const char *name,
                           gboolean     internal_child,
                           gssize       offset)
 {
-  AutomaticChildClass *child_class = g_slice_new0 (AutomaticChildClass);
+  AutomaticChildClass *child_class = g_new0 (AutomaticChildClass, 1);
 
   child_class->name = g_strdup (name);
   child_class->internal_child = internal_child;
@@ -10892,7 +11273,7 @@ get_auto_child_hash (GtkWidget *widget,
 
 /**
  * gtk_widget_init_template:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
  * Creates and initializes child widgets defined in templates.
  *
@@ -10901,7 +11282,7 @@ get_auto_child_hash (GtkWidget *widget,
  * [method@Gtk.WidgetClass.set_template].
  *
  * It is important to call this function in the instance initializer
- * of a `GtkWidget` subclass and not in `GObject.constructed()` or
+ * of a widget subclass and not in `GObject.constructed()` or
  * `GObject.constructor()` for two reasons:
  *
  *  - derived widgets will assume that the composite widgets
@@ -11002,16 +11383,16 @@ out:
  * @widget: the widget with a template
  * @widget_type: the type of the widget to finalize the template for
  *
- * Clears the template children for the given widget.
+ * Clears the template children for the widget.
  *
- * This function is the opposite of [method@Gtk.Widget.init_template], and
- * it is used to clear all the template children from a widget instance.
- * If you bound a template child to a field in the instance structure, or
- * in the instance private data structure, the field will be set to `NULL`
- * after this function returns.
+ * This function is the opposite of [method@Gtk.Widget.init_template],
+ * and it is used to clear all the template children from a widget
+ * instance. If you bound a template child to a field in the instance
+ * structure, or in the instance private data structure, the field will
+ * be set to `NULL` after this function returns.
  *
  * You should call this function inside the `GObjectClass.dispose()`
- * implementation of any widget that called `gtk_widget_init_template()`.
+ * implementation of any widget that called [method@Gtk.Widget.init_template].
  * Typically, you will want to call this function last, right before
  * chaining up to the parent type's dispose implementation, e.g.
  *
@@ -11037,7 +11418,8 @@ gtk_widget_dispose_template (GtkWidget *widget,
   g_return_if_fail (GTK_IS_WIDGET (widget));
   g_return_if_fail (g_type_name (widget_type) != NULL);
 
-  GtkWidgetTemplate *template = GTK_WIDGET_GET_CLASS (widget)->priv->template;
+  GObjectClass *object_class = g_type_class_peek (widget_type);
+  GtkWidgetTemplate *template = GTK_WIDGET_CLASS (object_class)->priv->template;
   g_return_if_fail (template != NULL);
 
   /* Tear down the automatic child data */
@@ -11074,8 +11456,8 @@ gtk_widget_dispose_template (GtkWidget *widget,
 
 /**
  * gtk_widget_class_set_template:
- * @widget_class: A `GtkWidgetClass`
- * @template_bytes: A `GBytes` holding the `GtkBuilder` XML
+ * @widget_class: a widget class
+ * @template_bytes: `GBytes` holding the `GtkBuilder` XML
  *
  * This should be called at class initialization time to specify
  * the `GtkBuilder` XML to be used to extend a widget.
@@ -11099,7 +11481,7 @@ gtk_widget_class_set_template (GtkWidgetClass *widget_class,
   g_return_if_fail (widget_class->priv->template == NULL);
   g_return_if_fail (template_bytes != NULL);
 
-  widget_class->priv->template = g_slice_new0 (GtkWidgetTemplate);
+  widget_class->priv->template = g_new0 (GtkWidgetTemplate, 1);
   bytes_data = g_bytes_get_data (template_bytes, &bytes_size);
 
   if (_gtk_buildable_parser_is_precompiled (bytes_data, bytes_size))
@@ -11121,11 +11503,11 @@ gtk_widget_class_set_template (GtkWidgetClass *widget_class,
 
 /**
  * gtk_widget_class_set_template_from_resource:
- * @widget_class: A `GtkWidgetClass`
- * @resource_name: The name of the resource to load the template from
+ * @widget_class: a widget class
+ * @resource_name: resource path to load the template from
  *
  * A convenience function that calls [method@Gtk.WidgetClass.set_template]
- * with the contents of a `GResource`.
+ * with the contents of a resource.
  *
  * Note that any class that installs templates must call
  * [method@Gtk.Widget.init_template] in the widget’s instance
@@ -11164,15 +11546,16 @@ gtk_widget_class_set_template_from_resource (GtkWidgetClass    *widget_class,
 
 /**
  * gtk_widget_class_bind_template_callback_full:
- * @widget_class: A `GtkWidgetClass`
- * @callback_name: The name of the callback as expected in the template XML
- * @callback_symbol: (scope async): The callback symbol
+ * @widget_class: a widget class
+ * @callback_name: name of the callback as expected in the template XML
+ * @callback_symbol: (scope async): the callback symbol
  *
- * Declares a @callback_symbol to handle @callback_name from
- * the template XML defined for @widget_type.
+ * Associates a name to be used in GtkBuilder XML with a symbol.
  *
  * This function is not supported after [method@Gtk.WidgetClass.set_template_scope]
- * has been used on @widget_class. See [method@Gtk.BuilderCScope.add_callback_symbol].
+ * has been used on @widget_class.
+ *
+ * See [method@Gtk.BuilderCScope.add_callback_symbol].
  *
  * Note that this must be called from a composite widget classes
  * class initializer after calling [method@Gtk.WidgetClass.set_template].
@@ -11207,16 +11590,16 @@ gtk_widget_class_bind_template_callback_full (GtkWidgetClass *widget_class,
 
 /**
  * gtk_widget_class_set_template_scope:
- * @widget_class: A `GtkWidgetClass`
- * @scope: (transfer none): The `GtkBuilderScope` to use when loading
+ * @widget_class: a widget class
+ * @scope: (transfer none): `GtkBuilderScope` to use when loading
  *   the class template
  *
- * For use in language bindings, this will override the default
- * `GtkBuilderScope` to be used when parsing GtkBuilder XML from
- * this class’s template data.
+ * Overrides the default scope to be used when parsing the class template.
+ *
+ * This function is intended for language bindings.
  *
  * Note that this must be called from a composite widget classes class
- * initializer after calling [method@GtkWidgetClass.set_template].
+ * initializer after calling [method@Gtk.WidgetClass.set_template].
  */
 void
 gtk_widget_class_set_template_scope (GtkWidgetClass  *widget_class,
@@ -11232,16 +11615,16 @@ gtk_widget_class_set_template_scope (GtkWidgetClass  *widget_class,
 
 /**
  * gtk_widget_class_bind_template_child_full:
- * @widget_class: A `GtkWidgetClass`
- * @name: The “id” of the child defined in the template XML
- * @internal_child: Whether the child should be accessible as an “internal-child”
+ * @widget_class: a widget class
+ * @name: ID of the child defined in the template XML
+ * @internal_child: whether the child should be accessible as an “internal-child”
  *   when this class is used in GtkBuilder XML
- * @struct_offset: The structure offset into the composite widget’s instance
+ * @struct_offset: The offset into the composite widget’s instance
  *   public or private structure where the automated child pointer should be set,
- *   or 0 to not assign the pointer.
+ *   or 0 to not assign the pointer
  *
- * Automatically assign an object declared in the class template XML to
- * be set to a location on a freshly built instance’s private data, or
+ * Assigns an object declared in the class template XML to be set to
+ * a location on a freshly built instance’s private data, or
  * alternatively accessible via [method@Gtk.Widget.get_template_child].
  *
  * The struct can point either into the public instance, then you should
@@ -11250,14 +11633,14 @@ gtk_widget_class_set_template_scope (GtkWidgetClass  *widget_class,
  *
  * An explicit strong reference will be held automatically for the duration
  * of your instance’s life cycle, it will be released automatically when
- * `GObjectClass.dispose()` runs on your instance and if a @struct_offset
- * that is `!= 0` is specified, then the automatic location in your instance
- * public or private data will be set to %NULL. You can however access an
- * automated child pointer the first time your classes `GObjectClass.dispose()`
- * runs, or alternatively in [signal@Gtk.Widget::destroy].
+ * `GObjectClass.dispose()` runs on your instance and if a nonzero @struct_offset
+ * is specified, then the automatic location in your instance public or private
+ * data will be set to `NULL`. You can however access an automated child pointer
+ * the first time your classes `GObjectClass.dispose()` runs, or alternatively
+ * in [signal@Gtk.Widget::destroy].
  *
  * If @internal_child is specified, [vfunc@Gtk.Buildable.get_internal_child]
- * will be automatically implemented by the `GtkWidget` class so there is no
+ * will be automatically implemented by the widget class so there is no
  * need to implement it manually.
  *
  * The wrapper macros [func@Gtk.widget_class_bind_template_child],
@@ -11290,12 +11673,12 @@ gtk_widget_class_bind_template_child_full (GtkWidgetClass *widget_class,
 
 /**
  * gtk_widget_get_template_child:
- * @widget: A `GtkWidget`
+ * @widget: a widget
  * @widget_type: The `GType` to get a template child for
- * @name: The “id” of the child defined in the template XML
+ * @name: ID of the child defined in the template XML
  *
- * Fetch an object build from the template XML for @widget_type in
- * this @widget instance.
+ * Fetches an object build from the template XML for @widget_type in
+ * the widget.
  *
  * This will only report children which were previously declared
  * with [method@Gtk.WidgetClass.bind_template_child_full] or one of its
@@ -11305,7 +11688,7 @@ gtk_widget_class_bind_template_child_full (GtkWidgetClass *widget_class,
  * to the @widget_type which declared the child and is meant for language
  * bindings which cannot easily make use of the GObject structure offsets.
  *
- * Returns: (transfer none): The object built in the template XML with
+ * Returns: (transfer none): the object built in the template XML with
  *   the id @name
  */
 GObject *
@@ -11330,12 +11713,14 @@ gtk_widget_get_template_child (GtkWidget   *widget,
 
 /**
  * gtk_widget_activate_action_variant: (rename-to gtk_widget_activate_action)
- * @widget: a `GtkWidget`
+ * @widget: a widget
  * @name: the name of the action to activate
  * @args: (nullable): parameters to use
  *
- * Looks up the action in the action groups associated with
- * @widget and its ancestors, and activates it.
+ * Activates an action for the widget.
+ *
+ * The action is looked up in the action groups associated with
+ * @widget and its ancestors.
  *
  * If the action is in an action group added with
  * [method@Gtk.Widget.insert_action_group], the @name is expected
@@ -11343,10 +11728,9 @@ gtk_widget_get_template_child (GtkWidget   *widget,
  * inserted.
  *
  * The arguments must match the actions expected parameter type,
- * as returned by `g_action_get_parameter_type()`.
+ * as returned by [method@Gio.Action.get_parameter_type].
  *
- * Returns: %TRUE if the action was activated, %FALSE if the
- *   action does not exist.
+ * Returns: true if the action was activated
  */
 gboolean
 gtk_widget_activate_action_variant (GtkWidget  *widget,
@@ -11369,20 +11753,20 @@ gtk_widget_activate_action_variant (GtkWidget  *widget,
 
 /**
  * gtk_widget_activate_action:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  * @name: the name of the action to activate
- * @format_string: GVariant format string for arguments or %NULL
- *   for no arguments
+ * @format_string: (nullable): `GVariant` format string for arguments
  * @...: arguments, as given by format string
  *
- * Looks up the action in the action groups associated
- * with @widget and its ancestors, and activates it.
+ * Activates an action for the widget.
+ *
+ * The action is looked up in the action groups associated with
+ * @widget and its ancestors.
  *
  * This is a wrapper around [method@Gtk.Widget.activate_action_variant]
  * that constructs the @args variant according to @format_string.
  *
- * Returns: %TRUE if the action was activated, %FALSE if the action
- *   does not exist
+ * Returns: true if the action was activated
  */
 gboolean
 gtk_widget_activate_action (GtkWidget  *widget,
@@ -11413,9 +11797,12 @@ gtk_widget_activate_action (GtkWidget  *widget,
 
 /**
  * gtk_widget_activate_default:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Activates the `default.activate` action from @widget.
+ * Activates the `default.activate` action for the widget.
+ *
+ * The action is looked up in the same was as for
+ * [method@Gtk.Widget.activate_action].
  */
 void
 gtk_widget_activate_default (GtkWidget *widget)
@@ -11463,11 +11850,14 @@ gtk_widget_cancel_event_sequence (GtkWidget             *widget,
 
 /**
  * gtk_widget_add_controller:
- * @widget: a `GtkWidget`
- * @controller: (transfer full): a `GtkEventController` that hasn't been
+ * @widget: a widget
+ * @controller: (transfer full): an event controller that hasn't been
  *   added to a widget yet
  *
- * Adds @controller to @widget so that it will receive events.
+ * Adds an event controller to the widget.
+ *
+ * The event controllers of a widget handle the events that are
+ * propagated to the widget.
  *
  * You will usually want to call this function right after
  * creating any kind of [class@Gtk.EventController].
@@ -11492,13 +11882,13 @@ gtk_widget_add_controller (GtkWidget          *widget,
 
 /**
  * gtk_widget_remove_controller:
- * @widget: a `GtkWidget`
- * @controller: (transfer none): a `GtkEventController`
+ * @widget: a widget
+ * @controller: (transfer none): an event controller
  *
- * Removes @controller from @widget, so that it doesn't process
- * events anymore.
+ * Removes an event controller from the widget.
  *
- * It should not be used again.
+ * The removed event controller will not receive any more events,
+ * and should not be used again.
  *
  * Widgets will remove all event controllers automatically when they
  * are destroyed, there is normally no need to call this function.
@@ -11580,7 +11970,7 @@ gtk_widget_create_render_node (GtkWidget   *widget,
 
   style = gtk_css_node_get_style (priv->cssnode);
 
-  css_opacity = _gtk_css_number_value_get (style->other->opacity, 100);
+  css_opacity = gtk_css_number_value_get (style->other->opacity, 1);
   opacity = CLAMP (css_opacity, 0.0, 1.0) * priv->user_alpha / 255.0;
 
   if (opacity <= 0.0)
@@ -11626,7 +12016,7 @@ gtk_widget_create_render_node (GtkWidget   *widget,
 }
 
 static void
-gtk_widget_do_snapshot (GtkWidget *widget,
+gtk_widget_do_snapshot (GtkWidget   *widget,
                         GtkSnapshot *snapshot)
 {
   GtkWidgetPrivate *priv = gtk_widget_get_instance_private (widget);
@@ -11679,6 +12069,9 @@ gtk_widget_render (GtkWidget            *widget,
                    const cairo_region_t *region)
 {
   GtkWidgetPrivate *priv = gtk_widget_get_instance_private (widget);
+#ifdef HAVE_ACCESSKIT
+  GtkATContext *at_ctx;
+#endif
   GtkSnapshot *snapshot;
   GskRenderer *renderer;
   GskRenderNode *root;
@@ -11691,6 +12084,13 @@ gtk_widget_render (GtkWidget            *widget,
 
   if (!GTK_IS_NATIVE (widget))
     return;
+
+#ifdef HAVE_ACCESSKIT
+  at_ctx = gtk_accessible_get_at_context (GTK_ACCESSIBLE (widget));
+  if (GTK_IS_ACCESSKIT_CONTEXT (at_ctx))
+    gtk_accesskit_context_update_tree (GTK_ACCESSKIT_CONTEXT (at_ctx));
+  g_object_unref (at_ctx);
+#endif
 
   renderer = gtk_native_get_renderer (GTK_NATIVE (widget));
   if (renderer == NULL)
@@ -11705,7 +12105,7 @@ gtk_widget_render (GtkWidget            *widget,
   if (GDK_PROFILER_IS_RUNNING)
     {
       before_render = GDK_PROFILER_CURRENT_TIME;
-      gdk_profiler_add_mark (before_snapshot, (before_render - before_snapshot), "widget snapshot", "");
+      gdk_profiler_add_mark (before_snapshot, (before_render - before_snapshot), "Widget snapshot", "");
     }
 
   if (root != NULL)
@@ -11721,7 +12121,7 @@ gtk_widget_render (GtkWidget            *widget,
 
       gsk_render_node_unref (root);
 
-      gdk_profiler_end_mark (before_render, "widget render", "");
+      gdk_profiler_end_mark (before_render, "Widget render", "");
     }
 }
 
@@ -11735,9 +12135,9 @@ gtk_widget_child_observer_destroyed (gpointer widget)
 
 /**
  * gtk_widget_observe_children:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Returns a `GListModel` to track the children of @widget.
+ * Returns a list model to track the children of the widget.
  *
  * Calling this function will enable extra internal bookkeeping
  * to track children and emit signals on the returned listmodel.
@@ -11747,7 +12147,7 @@ gtk_widget_child_observer_destroyed (gpointer widget)
  * because of the slowdowns.
  *
  * Returns: (transfer full) (attributes element-type=GtkWidget):
- *   a `GListModel` tracking @widget's children
+ *   a list model tracking @widget's children
  */
 GListModel *
 gtk_widget_observe_children (GtkWidget *widget)
@@ -11807,10 +12207,9 @@ gtk_widget_controller_list_get_item (gpointer item,
 
 /**
  * gtk_widget_observe_controllers:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Returns a `GListModel` to track the [class@Gtk.EventController]s
- * of @widget.
+ * Returns a list model to track the event controllers of the widget.
  *
  * Calling this function will enable extra internal bookkeeping
  * to track controllers and emit signals on the returned listmodel.
@@ -11820,7 +12219,7 @@ gtk_widget_controller_list_get_item (gpointer item,
  * because of the slowdowns.
  *
  * Returns: (transfer full) (attributes element-type=GtkEventController):
- *   a `GListModel` tracking @widget's controllers
+ *   a list model tracking @widget's controllers
  */
 GListModel *
 gtk_widget_observe_controllers (GtkWidget *widget)
@@ -11845,13 +12244,13 @@ gtk_widget_observe_controllers (GtkWidget *widget)
 
 /**
  * gtk_widget_get_first_child:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Returns the widgets first child.
+ * Returns the widget’s first child.
  *
- * This API is primarily meant for widget implementations.
+ * This function is primarily meant for widget implementations.
  *
- * Returns: (transfer none) (nullable): The widget's first child
+ * Returns: (transfer none) (nullable): the widget's first child
  */
 GtkWidget *
 gtk_widget_get_first_child (GtkWidget *widget)
@@ -11865,13 +12264,13 @@ gtk_widget_get_first_child (GtkWidget *widget)
 
 /**
  * gtk_widget_get_last_child:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Returns the widgets last child.
+ * Returns the widget’s last child.
  *
- * This API is primarily meant for widget implementations.
+ * This function is primarily meant for widget implementations.
  *
- * Returns: (transfer none) (nullable): The widget's last child
+ * Returns: (transfer none) (nullable): the widget's last child
  */
 GtkWidget *
 gtk_widget_get_last_child (GtkWidget *widget)
@@ -11885,13 +12284,13 @@ gtk_widget_get_last_child (GtkWidget *widget)
 
 /**
  * gtk_widget_get_next_sibling:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Returns the widgets next sibling.
+ * Returns the widget’s next sibling.
  *
- * This API is primarily meant for widget implementations.
+ * This function is primarily meant for widget implementations.
  *
- * Returns: (transfer none) (nullable): The widget's next sibling
+ * Returns: (transfer none) (nullable): the widget's next sibling
  */
 GtkWidget *
 gtk_widget_get_next_sibling (GtkWidget *widget)
@@ -11905,13 +12304,13 @@ gtk_widget_get_next_sibling (GtkWidget *widget)
 
 /**
  * gtk_widget_get_prev_sibling:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Returns the widgets previous sibling.
+ * Returns the widget’s previous sibling.
  *
- * This API is primarily meant for widget implementations.
+ * This function is primarily meant for widget implementations.
  *
- * Returns: (transfer none) (nullable): The widget's previous sibling
+ * Returns: (transfer none) (nullable): the widget's previous sibling
  */
 GtkWidget *
 gtk_widget_get_prev_sibling (GtkWidget *widget)
@@ -11925,23 +12324,27 @@ gtk_widget_get_prev_sibling (GtkWidget *widget)
 
 /**
  * gtk_widget_insert_after:
- * @widget: a `GtkWidget`
- * @parent: the parent `GtkWidget` to insert @widget into
+ * @widget: a widget
+ * @parent: the parent widget to insert @widget into
  * @previous_sibling: (nullable): the new previous sibling of @widget
  *
- * Inserts @widget into the child widget list of @parent.
+ * Sets the parent widget of the widget.
+ *
+ * In contrast to [method@Gtk.Widget.set_parent], this function
+ * inserts @widget at a specific position into the list of children
+ * of the @parent widget.
  *
  * It will be placed after @previous_sibling, or at the beginning if
- * @previous_sibling is %NULL.
+ * @previous_sibling is `NULL`.
  *
- * After calling this function, `gtk_widget_get_prev_sibling(widget)`
+ * After calling this function, `gtk_widget_get_prev_sibling (widget)`
  * will return @previous_sibling.
  *
  * If @parent is already set as the parent widget of @widget, this
  * function can also be used to reorder @widget in the child widget
  * list of @parent.
  *
- * This API is primarily meant for widget implementations; if you are
+ * This function is primarily meant for widget implementations; if you are
  * just using a widget, you *must* use its own API for adding children.
  */
 void
@@ -11968,22 +12371,26 @@ gtk_widget_insert_after (GtkWidget *widget,
 
 /**
  * gtk_widget_insert_before:
- * @widget: a `GtkWidget`
- * @parent: the parent `GtkWidget` to insert @widget into
+ * @widget: a widget
+ * @parent: the parent widget to insert @widget into
  * @next_sibling: (nullable): the new next sibling of @widget
  *
- * Inserts @widget into the child widget list of @parent.
+ * Sets the parent widget of the widget.
+ *
+ * In contrast to [method@Gtk.Widget.set_parent], this function
+ * inserts @widget at a specific position into the list of children
+ * of the @parent widget.
  *
  * It will be placed before @next_sibling, or at the end if
- * @next_sibling is %NULL.
+ * @next_sibling is `NULL`.
  *
- * After calling this function, `gtk_widget_get_next_sibling(widget)`
+ * After calling this function, `gtk_widget_get_next_sibling (widget)`
  * will return @next_sibling.
  *
  * If @parent is already set as the parent widget of @widget, this function
  * can also be used to reorder @widget in the child widget list of @parent.
  *
- * This API is primarily meant for widget implementations; if you are
+ * This function is primarily meant for widget implementations; if you are
  * just using a widget, you *must* use its own API for adding children.
  */
 void
@@ -12029,13 +12436,13 @@ gtk_widget_forall (GtkWidget   *widget,
 
 /**
  * gtk_widget_snapshot_child:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  * @child: a child of @widget
- * @snapshot: `GtkSnapshot` as passed to the widget. In particular, no
- *   calls to gtk_snapshot_translate() or other transform calls should
- *   have been made.
+ * @snapshot: snapshot as passed to the widget. In particular, no
+ *   calls to [method@Gtk.Snapshot.translate] or other transform calls
+ *   should have been made
  *
- * Snapshot the a child of @widget.
+ * Snapshots a child of the widget.
  *
  * When a widget receives a call to the snapshot function,
  * it must send synthetic [vfunc@Gtk.Widget.snapshot] calls
@@ -12045,10 +12452,10 @@ gtk_widget_forall (GtkWidget   *widget,
  * gtk_widget_snapshot_child() once for each child, passing in
  * the @snapshot the widget received.
  *
- * gtk_widget_snapshot_child() takes care of translating the origin of
- * @snapshot, and deciding whether the child needs to be snapshot.
+ * This function takes care of translating the origin of @snapshot,
+ * and deciding whether the child needs to be snapshot.
  *
- * This function does nothing for children that implement `GtkNative`.
+ * It does nothing for children that implement `GtkNative`.
  */
 void
 gtk_widget_snapshot_child (GtkWidget   *widget,
@@ -12087,11 +12494,11 @@ gtk_widget_snapshot_child (GtkWidget   *widget,
 
 /**
  * gtk_widget_set_focus_child:
- * @widget: a `GtkWidget`
- * @child: (nullable): a direct child widget of @widget or %NULL
- *   to unset the focus child of @widget
+ * @widget: a widget
+ * @child: (nullable): a direct child widget of @widget
+ *   or `NULL` to unset the focus child
  *
- * Set @child as the current focus child of @widget.
+ * Set the focus child of the widget.
  *
  * This function is only suitable for widget implementations.
  * If you want a certain widget to get the input focus, call
@@ -12123,11 +12530,11 @@ gtk_widget_real_set_focus_child (GtkWidget *widget,
 
 /**
  * gtk_widget_get_focus_child:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
- * Returns the current focus child of @widget.
+ * Returns the focus child of the widget.
  *
- * Returns: (nullable) (transfer none): The current focus
+ * Returns: (nullable) (transfer none): the current focus
  *   child of @widget
  */
 GtkWidget *
@@ -12141,15 +12548,15 @@ gtk_widget_get_focus_child (GtkWidget *widget)
 }
 
 /**
- * gtk_widget_set_cursor: (attributes org.gtk.Method.set_property=cursor)
- * @widget: a `GtkWidget`
+ * gtk_widget_set_cursor:
+ * @widget: a widget
  * @cursor: (nullable): the new cursor
  *
- * Sets the cursor to be shown when pointer devices point
- * towards @widget.
+ * Sets the cursor to be shown when the pointer hovers over
+ * the widget.
  *
- * If the @cursor is NULL, @widget will use the cursor
- * inherited from the parent widget.
+ * If the @cursor is `NULL`, @widget will use the cursor
+ * inherited from its parent.
  */
 void
 gtk_widget_set_cursor (GtkWidget *widget,
@@ -12173,20 +12580,20 @@ gtk_widget_set_cursor (GtkWidget *widget,
 
 /**
  * gtk_widget_set_cursor_from_name:
- * @widget: a `GtkWidget`
- * @name: (nullable): The name of the cursor
+ * @widget: a widget
+ * @name: (nullable): the name of the cursor
  *
- * Sets a named cursor to be shown when pointer devices point
- * towards @widget.
+ * Sets the cursor to be shown when the pointer hovers over
+ * the widget.
  *
  * This is a utility function that creates a cursor via
  * [ctor@Gdk.Cursor.new_from_name] and then sets it on @widget
  * with [method@Gtk.Widget.set_cursor]. See those functions for
  * details.
  *
- * On top of that, this function allows @name to be %NULL, which
+ * On top of that, this function allows @name to be `NULL`, which
  * will do the same as calling [method@Gtk.Widget.set_cursor]
- * with a %NULL cursor.
+ * with a `NULL` cursor.
  */
 void
 gtk_widget_set_cursor_from_name (GtkWidget  *widget,
@@ -12209,15 +12616,15 @@ gtk_widget_set_cursor_from_name (GtkWidget  *widget,
 }
 
 /**
- * gtk_widget_get_cursor: (attributes org.gtk.Method.get_property=cursor)
- * @widget: a `GtkWidget`
+ * gtk_widget_get_cursor:
+ * @widget: a widget
  *
- * Queries the cursor set on @widget.
+ * Gets the cursor set on the widget.
  *
  * See [method@Gtk.Widget.set_cursor] for details.
  *
  * Returns: (nullable) (transfer none): the cursor
- *   currently in use or %NULL if the cursor is inherited
+ *   that is set on @widget
  */
 GdkCursor *
 gtk_widget_get_cursor (GtkWidget *widget)
@@ -12230,12 +12637,12 @@ gtk_widget_get_cursor (GtkWidget *widget)
 }
 
 /**
- * gtk_widget_set_can_target: (attributes org.gtk.Method.set_property=can-target)
- * @widget: a `GtkWidget`
+ * gtk_widget_set_can_target:
+ * @widget: a widget
  * @can_target: whether this widget should be able to
  *   receive pointer events
  *
- * Sets whether @widget can be the target of pointer events.
+ * Sets whether the widget can be the target of pointer events.
  */
 void
 gtk_widget_set_can_target (GtkWidget *widget,
@@ -12254,12 +12661,12 @@ gtk_widget_set_can_target (GtkWidget *widget,
 }
 
 /**
- * gtk_widget_get_can_target: (attributes org.gtk.Method.get_property=can-target)
- * @widget: a `GtkWidget`
+ * gtk_widget_get_can_target:
+ * @widget: a widget
  *
- * Queries whether @widget can be the target of pointer events.
+ * Queries whether the widget can be the target of pointer events.
  *
- * Returns: %TRUE if @widget can receive pointer events
+ * Returns: true if @widget can receive pointer events
  */
 gboolean
 gtk_widget_get_can_target (GtkWidget *widget)
@@ -12271,7 +12678,7 @@ gtk_widget_get_can_target (GtkWidget *widget)
 
 /**
  * gtk_widget_get_width:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
  * Returns the content width of the widget.
  *
@@ -12280,6 +12687,9 @@ gtk_widget_get_can_target (GtkWidget *widget)
  * should be using in [vfunc@Gtk.Widget.snapshot].
  *
  * For pointer events, see [method@Gtk.Widget.contains].
+ *
+ * To learn more about widget sizes, see the coordinate
+ * system [overview](coordinates.html).
  *
  * Returns: The width of @widget
  */
@@ -12295,7 +12705,7 @@ gtk_widget_get_width (GtkWidget *widget)
 
 /**
  * gtk_widget_get_height:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  *
  * Returns the content height of the widget.
  *
@@ -12304,6 +12714,9 @@ gtk_widget_get_width (GtkWidget *widget)
  * should be using in [vfunc@Gtk.Widget.snapshot].
  *
  * For pointer events, see [method@Gtk.Widget.contains].
+ *
+ * To learn more about widget sizes, see the coordinate
+ * system [overview](coordinates.html).
  *
  * Returns: The height of @widget
  */
@@ -12319,7 +12732,7 @@ gtk_widget_get_height (GtkWidget *widget)
 
 /**
  * gtk_widget_get_size:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  * @orientation: the orientation to query
  *
  * Returns the content width or height of the widget.
@@ -12327,29 +12740,34 @@ gtk_widget_get_height (GtkWidget *widget)
  * Which dimension is returned depends on @orientation.
  *
  * This is equivalent to calling [method@Gtk.Widget.get_width]
- * for %GTK_ORIENTATION_HORIZONTAL or [method@Gtk.Widget.get_height]
- * for %GTK_ORIENTATION_VERTICAL, but can be used when
+ * for [enum@Gtk.Orientation.horizontal] or [method@Gtk.Widget.get_height]
+ * for [enum@Gtk.Orientation.vertical], but can be used when
  * writing orientation-independent code, such as when
  * implementing [iface@Gtk.Orientable] widgets.
  *
- * Returns: The size of @widget in @orientation.
+ * To learn more about widget sizes, see the coordinate
+ * system [overview](coordinates.html).
+ *
+ * Returns: the size of @widget in @orientation
  */
 int
 gtk_widget_get_size (GtkWidget      *widget,
                      GtkOrientation  orientation)
 {
+  GtkWidgetPrivate *priv = gtk_widget_get_instance_private (widget);
+
   g_return_val_if_fail (GTK_IS_WIDGET (widget), 0);
 
   if (orientation == GTK_ORIENTATION_HORIZONTAL)
-    return gtk_widget_get_width (widget);
+    return priv->width;
   else
-    return gtk_widget_get_height (widget);
+    return priv->height;
 }
 
 /**
  * gtk_widget_class_set_layout_manager_type:
- * @widget_class: a `GtkWidgetClass`
- * @type: The object type that implements the `GtkLayoutManager`
+ * @widget_class: a widget class
+ * @type: the object type that implements the `GtkLayoutManager`
  *   for @widget_class
  *
  * Sets the type to be used for creating layout managers for
@@ -12376,14 +12794,14 @@ gtk_widget_class_set_layout_manager_type (GtkWidgetClass *widget_class,
 
 /**
  * gtk_widget_class_get_layout_manager_type:
- * @widget_class: a `GtkWidgetClass`
+ * @widget_class: a widget class
  *
  * Retrieves the type of the [class@Gtk.LayoutManager]
  * used by widgets of class @widget_class.
  *
  * See also: [method@Gtk.WidgetClass.set_layout_manager_type].
  *
- * Returns: type of a `GtkLayoutManager` subclass, or %G_TYPE_INVALID
+ * Returns: type of a `GtkLayoutManager` subclass, or `G_TYPE_INVALID`
  */
 GType
 gtk_widget_class_get_layout_manager_type (GtkWidgetClass *widget_class)
@@ -12398,12 +12816,12 @@ gtk_widget_class_get_layout_manager_type (GtkWidgetClass *widget_class)
 }
 
 /**
- * gtk_widget_set_layout_manager: (attributes org.gtk.Method.set_property=layout-manager)
- * @widget: a `GtkWidget`
- * @layout_manager: (nullable) (transfer full): a `GtkLayoutManager`
+ * gtk_widget_set_layout_manager:
+ * @widget: a widget
+ * @layout_manager: (nullable) (transfer full): a layout manager
  *
- * Sets the layout manager delegate instance that provides an
- * implementation for measuring and allocating the children of @widget.
+ * Sets the layout manager to use for measuring and allocating children
+ * of the widget.
  */
 void
 gtk_widget_set_layout_manager (GtkWidget        *widget,
@@ -12434,14 +12852,14 @@ gtk_widget_set_layout_manager (GtkWidget        *widget,
 }
 
 /**
- * gtk_widget_get_layout_manager: (attributes org.gtk.Method.get_property=layout-manager)
- * @widget: a `GtkWidget`
+ * gtk_widget_get_layout_manager:
+ * @widget: a widget
  *
- * Retrieves the layout manager used by @widget.
+ * Retrieves the layout manager of the widget.
  *
  * See [method@Gtk.Widget.set_layout_manager].
  *
- * Returns: (transfer none) (nullable): a `GtkLayoutManager`
+ * Returns: (transfer none) (nullable): the layout manager of @widget
  */
 GtkLayoutManager *
 gtk_widget_get_layout_manager (GtkWidget *widget)
@@ -12457,13 +12875,14 @@ gtk_widget_get_layout_manager (GtkWidget *widget)
  * gtk_widget_should_layout:
  * @widget: a widget
  *
- * Returns whether @widget should contribute to
+ * Returns whether the widget should contribute to
  * the measuring and allocation of its parent.
  *
- * This is %FALSE for invisible children, but also
- * for children that have their own surface.
+ * This is false for invisible children, but also
+ * for children that have their own surface, such
+ * as [class@Gtk.Popover] instances.
  *
- * Returns: %TRUE if child should be included in
+ * Returns: true if child should be included in
  *   measuring and allocating
  */
 gboolean
@@ -12494,16 +12913,18 @@ gtk_widget_class_add_action (GtkWidgetClass  *widget_class,
 
 /**
  * gtk_widget_class_install_action:
- * @widget_class: a `GtkWidgetClass`
+ * @widget_class: a widget class
  * @action_name: a prefixed action name, such as "clipboard.paste"
  * @parameter_type: (nullable): the parameter type
  * @activate: (scope notified): callback to use when the action is activated
  *
- * This should be called at class initialization time to specify
- * actions to be added for all instances of this class.
+ * Adds an action for all instances of a widget class.
+ *
+ * This function should be called at class initialization time.
  *
  * Actions installed by this function are stateless. The only state
- * they have is whether they are enabled or not.
+ * they have is whether they are enabled or not (which can be changed
+ * with [method@Gtk.Widget.action_set_enabled]).
  */
 void
 gtk_widget_class_install_action (GtkWidgetClass              *widget_class,
@@ -12558,15 +12979,15 @@ determine_type (GParamSpec *pspec)
 
 /**
  * gtk_widget_class_install_property_action:
- * @widget_class: a `GtkWidgetClass`
+ * @widget_class: a widget class
  * @action_name: name of the action
- * @property_name: name of the property in instances of @widget_class
- *   or any parent class.
+ * @property_name: name of a property in instances of @widget_class
+ *   or any parent class
  *
  * Installs an action called @action_name on @widget_class and
  * binds its state to the value of the @property_name property.
  *
- * This function will perform a few santity checks on the property selected
+ * This function will perform a few sanity checks on the property selected
  * via @property_name. Namely, the property must exist, must be readable,
  * writable and must not be construct-only. There are also restrictions
  * on the type of the given property, it must be boolean, int, unsigned int,
@@ -12627,12 +13048,12 @@ gtk_widget_class_install_property_action (GtkWidgetClass *widget_class,
 
 /**
  * gtk_widget_action_set_enabled:
- * @widget: a `GtkWidget`
+ * @widget: a widget
  * @action_name: action name, such as "clipboard.paste"
  * @enabled: whether the action is now enabled
  *
- * Enable or disable an action installed with
- * gtk_widget_class_install_action().
+ * Enables or disables an action installed with
+ * [method@Gtk.WidgetClass.install_action].
  */
 void
 gtk_widget_action_set_enabled (GtkWidget  *widget,
@@ -12649,15 +13070,15 @@ gtk_widget_action_set_enabled (GtkWidget  *widget,
 
 /**
  * gtk_widget_class_query_action:
- * @widget_class: a `GtkWidget` class
+ * @widget_class: a widget class
  * @index_: position of the action to query
  * @owner: (out) (transfer none): return location for the type where the action was defined
  * @action_name: (out) (transfer none): return location for the action name
  * @parameter_type: (out) (transfer none) (nullable): return location for the parameter type
  * @property_name: (out) (transfer none) (nullable): return location for the property name
  *
- * Returns details about the @index_-th action that has been
- * installed for @widget_class during class initialization.
+ * Returns details about an action that has been
+ * installed for @widget_class.
  *
  * See [method@Gtk.WidgetClass.install_action] for details on
  * how to install actions.
@@ -12666,8 +13087,7 @@ gtk_widget_action_set_enabled (GtkWidget  *widget,
  * by parent classes. You can identify those by looking
  * at @owner.
  *
- * Returns: %TRUE if the action was found, %FALSE if @index_
- *   is out of range
+ * Returns: true if the action was found
  */
 gboolean
 gtk_widget_class_query_action (GtkWidgetClass      *widget_class,
@@ -12700,10 +13120,10 @@ gtk_widget_class_query_action (GtkWidgetClass      *widget_class,
 }
 
 /**
- * gtk_widget_get_css_name: (attributes org.gtk.Method.get_property=css-name)
- * @self: a `GtkWidget`
+ * gtk_widget_get_css_name:
+ * @self: a widget
  *
- * Returns the CSS name that is used for @self.
+ * Returns the CSS name of the widget.
  *
  * Returns: (transfer none): the CSS name
  */
@@ -12719,13 +13139,12 @@ gtk_widget_get_css_name (GtkWidget *self)
 
 /**
  * gtk_widget_add_css_class:
- * @widget: a `GtkWidget`
- * @css_class: The style class to add to @widget, without
- *   the leading '.' used for notation of style classes
+ * @widget: a widget
+ * @css_class: style class to add to @widget, without the leading period
  *
- * Adds a style class to @widget.
+ * Adds a style class to the widget.
  *
- * After calling this function, the widgets style will match
+ * After calling this function, the widget’s style will match
  * for @css_class, according to CSS matching rules.
  *
  * Use [method@Gtk.Widget.remove_css_class] to remove the
@@ -12742,17 +13161,16 @@ gtk_widget_add_css_class (GtkWidget  *widget,
   g_return_if_fail (css_class[0] != '\0');
   g_return_if_fail (css_class[0] != '.');
 
-  gtk_css_node_add_class (priv->cssnode, g_quark_from_string (css_class));
-  g_object_notify_by_pspec (G_OBJECT (widget), widget_props[PROP_CSS_CLASSES]);
+  if (gtk_css_node_add_class (priv->cssnode, g_quark_from_string (css_class)))
+    g_object_notify_by_pspec (G_OBJECT (widget), widget_props[PROP_CSS_CLASSES]);
 }
 
 /**
  * gtk_widget_remove_css_class:
- * @widget: a `GtkWidget`
- * @css_class: The style class to remove from @widget, without
- *   the leading '.' used for notation of style classes
+ * @widget: a widget
+ * @css_class: style class to remove from @widget, without the leading period
  *
- * Removes a style from @widget.
+ * Removes a style from the widget.
  *
  * After this, the style of @widget will stop matching for @css_class.
  */
@@ -12772,20 +13190,18 @@ gtk_widget_remove_css_class (GtkWidget  *widget,
   if (!class_quark)
     return;
 
-  gtk_css_node_remove_class (priv->cssnode, class_quark);
-  g_object_notify_by_pspec (G_OBJECT (widget), widget_props[PROP_CSS_CLASSES]);
+  if (gtk_css_node_remove_class (priv->cssnode, class_quark))
+    g_object_notify_by_pspec (G_OBJECT (widget), widget_props[PROP_CSS_CLASSES]);
 }
 
 /**
  * gtk_widget_has_css_class:
- * @widget: a `GtkWidget`
- * @css_class: A style class, without the leading '.'
- *   used for notation of style classes
+ * @widget: a widget
+ * @css_class: style class, without the leading period
  *
- * Returns whether @css_class is currently applied to @widget.
+ * Returns whether a style class is currently applied to the widget.
  *
- * Returns: %TRUE if @css_class is currently applied to @widget,
- *   %FALSE otherwise.
+ * Returns: true if @css_class is currently applied to @widget
  */
 gboolean
 gtk_widget_has_css_class (GtkWidget  *widget,
@@ -12807,14 +13223,13 @@ gtk_widget_has_css_class (GtkWidget  *widget,
 }
 
 /**
- * gtk_widget_get_css_classes: (attributes org.gtk.Method.get_property=css-classes)
- * @widget: a `GtkWidget`
+ * gtk_widget_get_css_classes:
+ * @widget: a widget
  *
- * Returns the list of style classes applied to @widget.
+ * Returns the list of style classes applied to the widget.
  *
- * Returns: (transfer full): a %NULL-terminated list of
- *   css classes currently applied to @widget. The returned
- *   list must freed using g_strfreev().
+ * Returns: (transfer full): a `NULL`-terminated list of
+ *   css classes currently applied to @widget
  */
 char **
 gtk_widget_get_css_classes (GtkWidget *widget)
@@ -12839,13 +13254,12 @@ gtk_widget_get_css_classes (GtkWidget *widget)
 }
 
 /**
- * gtk_widget_set_css_classes: (attributes org.gtk.Method.set_property=css-classes)
- * @widget: a `GtkWidget`
+ * gtk_widget_set_css_classes:
+ * @widget: a widget
  * @classes: (transfer none) (array zero-terminated=1):
- *   %NULL-terminated list of style classes to apply to @widget.
+ *   `NULL`-terminated list of style classes
  *
- * Clear all style classes applied to @widget
- * and replace them with @classes.
+ * Replaces the current style classes of the widget with @classes.
  */
 void
 gtk_widget_set_css_classes (GtkWidget   *widget,
@@ -12859,13 +13273,39 @@ gtk_widget_set_css_classes (GtkWidget   *widget,
   g_object_notify_by_pspec (G_OBJECT (widget), widget_props[PROP_CSS_CLASSES]);
 }
 
+/**
+ * gtk_widget_get_color:
+ * @widget: a widget
+ * @color: (out): return location for the color
+ *
+ * Gets the current foreground color for the widget’s style.
+ *
+ * This function should only be used in snapshot
+ * implementations that need to do custom drawing
+ * with the foreground color.
+ *
+ * Since: 4.10
+ */
+void
+gtk_widget_get_color (GtkWidget *widget,
+                      GdkRGBA   *color)
+{
+  GtkWidgetPrivate *priv = gtk_widget_get_instance_private (widget);
+  GtkCssStyle *style;
+
+  g_return_if_fail (GTK_IS_WIDGET (widget));
+
+  style = gtk_css_node_get_style (priv->cssnode);
+  *color = *gtk_css_color_value_get_rgba (style->used->color);
+}
+
 /*< private >
  * gtk_widget_update_orientation:
- * @widget: a `GtkWidget` implementing `GtkOrientable`
+ * @widget: a widget implementing `GtkOrientable`
  * @orientation: the orientation
  *
  * Update the internal state associated to the given
- * @orientation of a `GtkWidget`.
+ * @orientation of a widget.
  */
 void
 gtk_widget_update_orientation (GtkWidget      *widget,
@@ -12891,10 +13331,10 @@ gtk_widget_update_orientation (GtkWidget      *widget,
 
 /**
  * gtk_widget_class_set_accessible_role:
- * @widget_class: a `GtkWidgetClass`
- * @accessible_role: the `GtkAccessibleRole` used by the @widget_class
+ * @widget_class: a widget class
+ * @accessible_role: the accessible role to use
  *
- * Sets the accessible role used by the given `GtkWidget` class.
+ * Sets the accessible role used by the given widget class.
  *
  * Different accessible roles have different states, and are
  * rendered differently by assistive technologies.
@@ -12906,6 +13346,7 @@ gtk_widget_class_set_accessible_role (GtkWidgetClass    *widget_class,
   GtkWidgetClassPrivate *priv;
 
   g_return_if_fail (GTK_IS_WIDGET_CLASS (widget_class));
+  g_return_if_fail (!gtk_accessible_role_is_abstract (accessible_role));
 
   priv = widget_class->priv;
   priv->accessible_role = accessible_role;
@@ -12913,9 +13354,9 @@ gtk_widget_class_set_accessible_role (GtkWidgetClass    *widget_class,
 
 /**
  * gtk_widget_class_get_accessible_role:
- * @widget_class: a `GtkWidgetClass`
+ * @widget_class: a widget class
  *
- * Retrieves the accessible role used by the given `GtkWidget` class.
+ * Retrieves the accessible role used by the given widget class.
  *
  * Different accessible roles have different states, and are rendered
  * differently by assistive technologies.
@@ -12927,12 +13368,9 @@ gtk_widget_class_set_accessible_role (GtkWidgetClass    *widget_class,
 GtkAccessibleRole
 gtk_widget_class_get_accessible_role (GtkWidgetClass *widget_class)
 {
-  GtkWidgetClassPrivate *priv;
+  g_return_val_if_fail (GTK_IS_WIDGET_CLASS (widget_class), GTK_ACCESSIBLE_ROLE_GENERIC);
 
-  g_return_val_if_fail (GTK_IS_WIDGET_CLASS (widget_class), GTK_ACCESSIBLE_ROLE_WIDGET);
-
-  priv = widget_class->priv;
-  return priv->accessible_role;
+  return widget_class->priv->accessible_role;
 }
 
 void
@@ -12959,4 +13397,47 @@ gtk_widget_set_active_state (GtkWidget *widget,
       if (priv->n_active == 0)
         gtk_widget_unset_state_flags (widget, GTK_STATE_FLAG_ACTIVE);
     }
+}
+
+/**
+ * gtk_widget_set_limit_events:
+ * @widget: a `GtkWidget`
+ * @limit_events: whether to limit events
+ *
+ * Sets whether the widget acts like a modal dialog,
+ * with respect to event delivery.
+ *
+ * Since: 4.18
+ */
+void
+gtk_widget_set_limit_events (GtkWidget *widget,
+                             gboolean   limit_events)
+{
+  GtkWidgetPrivate *priv = gtk_widget_get_instance_private (widget);
+
+  g_return_if_fail (GTK_IS_WIDGET (widget));
+
+  if (priv->limit_events == limit_events)
+    return;
+
+  priv->limit_events = limit_events;
+  g_object_notify_by_pspec (G_OBJECT (widget), widget_props[PROP_LIMIT_EVENTS]);
+}
+
+/**
+ * gtk_widget_get_limit_events:
+ * @widget: a `GtkWidget`
+ *
+ * Gets the value of the [property@Gtk.Widget:limit-events] property.
+ *
+ * Since: 4.18
+ */
+gboolean
+gtk_widget_get_limit_events (GtkWidget *widget)
+{
+  GtkWidgetPrivate *priv = gtk_widget_get_instance_private (widget);
+
+  g_return_val_if_fail (GTK_IS_WIDGET (widget), FALSE);
+
+  return priv->limit_events;
 }

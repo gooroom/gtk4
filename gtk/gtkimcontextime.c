@@ -37,19 +37,11 @@
 #include "gdk/gdkeventsprivate.h"
 #include "gdk/win32/gdkwin32.h"
 #include "gtk/gtkimmodule.h"
-#include "gtk/gtkstylecontextprivate.h"
-#include "gtk/gtkcssstyleprivate.h"
+#include "gtk/deprecated/gtkstylecontextprivate.h"
+#include "gtkwidgetprivate.h"
 
-/* avoid warning */
-#ifdef STRICT
-# undef STRICT
-# include <pango/pangowin32.h>
-# ifndef STRICT
-#   define STRICT 1
-# endif
-#else /* STRICT */
-#   include <pango/pangowin32.h>
-#endif /* STRICT */
+#undef STRICT
+#include <pango/pangowin32.h>
 
 /* Determines what happens when focus is lost while preedit is in process. */
 typedef enum {
@@ -72,7 +64,7 @@ struct _GtkIMContextIMEPrivate
    * cleared before commit() is called, otherwise it leads to an assertion
    * failure in Pango. However, since we emit the commit() signal while
    * handling the WM_IME_COMPOSITION message, the IME buffer will be non-empty,
-   * so we temporarily set this flag while emmiting the appropriate signals.
+   * so we temporarily set this flag while emitting the appropriate signals.
    *
    * See also:
    *   https://bugzilla.gnome.org/show_bug.cgi?id=787142
@@ -726,8 +718,9 @@ gtk_im_context_ime_set_preedit_font (GtkIMContext *context)
   gunichar wc;
   PangoContext *pango_context;
   PangoFont *font;
-  LOGFONT *logfont;
+  LOGFONTA *logfont;
   PangoFontDescription *font_desc;
+  GtkCssStyle *style;
 
   g_return_if_fail (GTK_IS_IM_CONTEXT_IME (context));
 
@@ -777,7 +770,8 @@ gtk_im_context_ime_set_preedit_font (GtkIMContext *context)
       lang = ""; break;
     }
 
-  font_desc = gtk_css_style_get_pango_font (gtk_style_context_lookup_style (gtk_widget_get_style_context (context_ime->client_widget)));
+  style = gtk_css_node_get_style (gtk_widget_get_css_node (context_ime->client_widget));
+  font_desc = gtk_css_style_get_pango_font (style);
 
   if (lang[0])
     {
@@ -816,7 +810,7 @@ gtk_im_context_ime_set_preedit_font (GtkIMContext *context)
 
   logfont = pango_win32_font_logfont (font);
   if (logfont)
-    ImmSetCompositionFont (himc, logfont);
+    ImmSetCompositionFontA (himc, logfont);
 
   g_object_unref (font);
 
@@ -871,21 +865,21 @@ gtk_im_context_ime_message_filter (GdkWin32Display *display,
             GtkNative *native = gtk_native_get_for_surface (context_ime->client_surface);
             if G_LIKELY (native)
               {
-                double x = 0.0;
-                double y = 0.0;
+                graphene_point_t p;
                 double decor_x = 0.0;
                 double decor_y = 0.0;
 
-                gtk_widget_translate_coordinates (context_ime->client_widget,
-                                                  GTK_WIDGET (native),
-                                                  0.0, 0.0, &x, &y);
+                if (!gtk_widget_compute_point (context_ime->client_widget,
+                                               GTK_WIDGET (native),
+                                               &GRAPHENE_POINT_INIT (0, 0), &p))
+                  graphene_point_init (&p, 0, 0);
 
                 gtk_native_get_surface_transform (native, &decor_x, &decor_y);
-                x += decor_x;
-                y += decor_y;
+                p.x += decor_x;
+                p.y += decor_y;
 
-                wx = (int) x;
-                wy = (int) y;
+                wx = (int) p.x;
+                wy = (int) p.y;
               }
 
             scale = gtk_widget_get_scale_factor (context_ime->client_widget);

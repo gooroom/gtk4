@@ -1,36 +1,52 @@
 project('gtk', 'c',
-        version: '4.8.3',
+        version: '4.18.6',
         default_options: [
           'buildtype=debugoptimized',
           'warning_level=1',
           # We only need c99, but glib needs GNU-specific features
           # https://github.com/mesonbuild/meson/issues/2289
-          'c_std=gnu99',
+          'c_std=gnu11',
+          'cpp_std=c++11',
         ],
-        meson_version : '>= 0.60.0',
+        meson_version : '>= 1.2.0',
         license: 'LGPL-2.1-or-later')
 
-glib_req           = '>= 2.66.0'
-pango_req          = '>= 1.50.0' # keep this in sync with .gitlab-ci/test-msys.sh
-harfbuzz_req	   = '>= 2.6.0'
-fribidi_req        = '>= 0.19.7'
-cairo_req          = '>= 1.14.0'
+glib_major_req = 2
+glib_minor_req = 80
+
+pango_major_req = 1
+pango_minor_req = 56
+
+# keep these numbers in sync with wrap files where there exist
+glib_req           = '>= @0@.@1@'.format(glib_major_req, glib_minor_req)
+pango_req          = '>= @0@.@1@'.format(pango_major_req, pango_minor_req)
+harfbuzz_req       = '>= 8.4.0'
+fribidi_req        = '>= 1.0.6'
+cairo_req          = '>= 1.18.2'
 gdk_pixbuf_req     = '>= 2.30.0'
-introspection_req  = '>= 1.39.0'
-wayland_proto_req  = '>= 1.25'
-wayland_req        = '>= 1.21.0'
-graphene_req       = '>= 1.9.1'
+wayland_proto_req  = '>= 1.41'
+wayland_req        = '>= 1.23.0'
+graphene_req       = '>= 1.10.0'
 epoxy_req          = '>= 1.4'
 cloudproviders_req = '>= 0.3.1'
 xkbcommon_req      = '>= 0.2.0'
 sysprof_req        = '>= 3.38.0'
+vulkan_req         = '>= 1.3'
+gstreamer_req      = '>= 1.24.0'
 
 fs = import('fs')
 gnome = import('gnome')
 pkg_config = import('pkgconfig')
 
-add_project_arguments('-DG_LOG_USE_STRUCTURED=1', language: 'c')
-add_project_arguments('-DGLIB_DISABLE_DEPRECATION_WARNINGS', language: 'c')
+add_project_arguments([
+    '-DG_LOG_USE_STRUCTURED=1',
+    '-DGLIB_VERSION_MIN_REQUIRED=GLIB_VERSION_@0@_@1@'.format(glib_major_req, glib_minor_req),
+    '-DGLIB_VERSION_MAX_ALLOWED=GLIB_VERSION_@0@_@1@'.format(glib_major_req, glib_minor_req),
+    '-DPANGO_VERSION_MIN_REQUIRED=G_ENCODE_VERSION(@0@,@1@)'.format(pango_major_req, pango_minor_req),
+    '-DPANGO_VERSION_MAX_ALLOWED=G_ENCODE_VERSION(@0@,@1@)'.format(pango_major_req, pango_minor_req),
+  ],
+  language: 'c'
+)
 
 # Making releases:
 #  1. new development cycle:
@@ -53,9 +69,16 @@ gtk_micro_version = gtk_version.split('.')[2].to_int()
 # If new API is added during a stable cycle, reset to 0
 gtk_interface_age = gtk_minor_version.is_odd() ? 0 : gtk_micro_version
 
-add_project_arguments('-DGTK_VERSION="@0@"'.format(meson.project_version()), language: 'c')
+add_project_arguments('-DGTK_VERSION="@0@"'.format(gtk_version), language: 'c')
 
 add_project_arguments('-D_GNU_SOURCE', language: 'c')
+
+if host_machine.system() == 'windows'
+  add_project_arguments(['-DUNICODE',
+                         '-D_UNICODE',
+                         '-DCOBJMACROS',
+                         '-D_WIN32_WINNT=_WIN32_WINNT_WIN10'], language: 'c')
+endif
 
 # Use debug/optimization flags to determine whether to enable debug or disable
 # cast checks
@@ -90,7 +113,7 @@ gtk_api_version = '4.0'
 module_suffix = []
 # GModule requires file extension to be .so, not .dylib on Mac.
 # https://gitlab.gnome.org/GNOME/glib/issues/520
-if ['darwin', 'ios'].contains(host_machine.system())
+if host_machine.system() == 'darwin'
   module_suffix = 'so'
 endif
 
@@ -99,20 +122,39 @@ wayland_enabled  = get_option('wayland-backend')
 broadway_enabled = get_option('broadway-backend')
 macos_enabled    = get_option('macos-backend')
 win32_enabled    = get_option('win32-backend')
+android_enabled  = get_option('android-backend')
+vulkan_enabled   = get_option('vulkan')
 
 os_unix   = false
 os_linux  = false
 os_win32  = false
 os_darwin = false
+os_android = false
+
+cc = meson.get_compiler('c')
 
 # Some windowing system backends depend on the platform we're
 # building for, so we need to ensure they are disabled; in other
 # cases, they are the only windowing system available, so we need
 # to ensure they are enabled
 if host_machine.system() == 'darwin'
+
+  if not cc.compiles('''
+    #include <Availability.h>
+    #if __MAC_OS_X_VERSION_MIN_REQUIRED < 101500L
+    # error message "Minimal macOS SDK version not met"
+    #endif
+    ''',
+    name: 'macOS SDK version >= 10.15',
+  )
+    error('macOS SDK 10.15 or newer is required to build GTK')
+  endif
+
   os_darwin = true
 elif host_machine.system() == 'windows'
   os_win32 = true
+elif host_machine.system() == 'android'
+  os_android = true
 elif host_machine.system() == 'linux'
   os_linux = true
 endif
@@ -120,6 +162,7 @@ os_unix = not os_win32
 
 if os_darwin
   wayland_enabled = false
+  vulkan_enabled = false
 else
   macos_enabled = false
 endif
@@ -129,6 +172,13 @@ if os_win32
   x11_enabled = false
 else
   win32_enabled = false
+endif
+
+if os_android
+  wayland_enabled = false
+  x11_enabled = false
+else
+  android_enabled = false
 endif
 
 gtk_prefix = get_option('prefix')
@@ -142,8 +192,6 @@ gtk_applicationsdir = join_paths(gtk_datadir, 'applications')
 gtk_schemasdir = join_paths(gtk_datadir, 'glib-2.0/schemas')
 gtk_appdatadir = join_paths(gtk_datadir, 'metainfo')
 
-cc = meson.get_compiler('c')
-
 cdata = configuration_data()
 cdata.set_quoted('PACKAGE_VERSION', meson.project_version())
 cdata.set_quoted('GTK_LOCALEDIR', gtk_localedir)
@@ -153,28 +201,13 @@ cdata.set_quoted('GTK_SYSCONFDIR', gtk_sysconfdir)
 cdata.set_quoted('GETTEXT_PACKAGE', 'gtk40')
 
 check_headers = [
-  'crt/externs.h',
   'dev/evdev/input.h',
-  'dlfcn.h',
   'ftw.h',
-  'inttypes.h',
   'linux/input.h',
-  'linux/memfd.h',
-  'locale.h',
-  'memory.h',
-  'stdint.h',
-  'stdlib.h',
-  'strings.h',
-  'string.h',
   'sys/mman.h',
-  'sys/param.h',
-  'sys/stat.h',
-  'sys/sysinfo.h',
-  'sys/systeminfo.h',
+  'sys/sysmacros.h',
   'sys/time.h',
-  'sys/types.h',
   'unistd.h',
-  'gio/gdesktopappinfo.h'
 ]
 
 foreach h : check_headers
@@ -187,23 +220,30 @@ endforeach
 libm = cc.find_library('m', required: false)
 
 check_functions = [
-  'dcgettext',
   'getpagesize',
   'getresuid',
-  'lstat',
+  'madvise',
   'memfd_create',
+  'mkostemp',
+  'mlock',
   'mmap',
   'posix_fallocate',
-  '_lock_file',
-  'flockfile',
-  'mkstemp',
-  'mallinfo2',
   'sincos',
   'sincosf',
+  'memmem',
 ]
 
 foreach func : check_functions
-  if cc.has_function(func, dependencies: libm)
+  if cc.has_function(func,
+                     args: '-D_GNU_SOURCE',
+                     prefix:
+                       '#include <stdlib.h>\n' +
+                       '#include <string.h>\n' +
+                       '#include <unistd.h>\n' +
+                       '#include <sys/mman.h>\n' +
+                       '#include <fcntl.h>\n' +
+                       '#include <math.h>',
+                     dependencies: libm)
     cdata.set('HAVE_' + func.underscorify().to_upper(), 1)
   endif
 endforeach
@@ -230,14 +270,6 @@ if cc.compiles(uint128_t_src, name : '__uint128_t available')
   cdata.set('HAVE_UINT128_T', 1)
 endif
 
-# Check for mlock and madvise
-if cc.has_function('mlock', prefix: '#include <sys/mman.h>')
-  cdata.set('HAVE_MLOCK', 1)
-endif
-if cc.has_function('madvise', prefix: '#include <sys/mman.h>')
-  cdata.set('HAVE_MADVISE', 1)
-endif
-
 # Disable deprecation checks for all libraries we depend on on stable branches.
 # This is so newer versions of those libraries don't cause more warnings with
 # a stable GTK version.
@@ -250,15 +282,31 @@ endif
 
 # Compiler flags
 if cc.get_id() == 'msvc'
-  # Compiler options taken from msvc_recommended_pragmas.h
-  # in GLib, based on _Win32_Programming_ by Rector and Newcomer
+  required_cflags = []
+  required_debug_cflags = '-Zc:preprocessor'
   test_cflags = [
-    '-FImsvc_recommended_pragmas.h',
+    '-FI@0@/build-aux/msvc/msvc_recommended_pragmas.h'.format(meson.project_source_root()),
     '-D_USE_MATH_DEFINES',
-    '-utf-8',
-    '-Zc:preprocessor'
+    required_debug_cflags
   ]
-  add_project_arguments(cc.get_supported_arguments(test_cflags), language: 'c')
+  # Extra warning flags and those that should be disabled because they are too common or
+  # break features.
+  test_cflags += [
+    '/wd4068', # unknown pragma, triggers for all gcc/clang pragmas
+    '/wd4116', # breaks G_ALIGNOF()
+    '/wd4090', # VC2017 is way too aggressive with this
+  ]
+
+  msvc_supported_cflags = cc.get_supported_arguments(test_cflags)
+  if debug
+    required_cflags += required_debug_cflags
+  endif
+  foreach f : required_cflags
+    if not msvc_supported_cflags.contains(f)
+      error('@0@ required for this build'.format(f))
+    endif
+  endforeach
+  add_project_arguments(msvc_supported_cflags, language: 'c')
 
   add_languages('cpp')
   cxx = meson.get_compiler('cpp')
@@ -271,6 +319,7 @@ elif cc.get_id() == 'gcc' or cc.get_id() == 'clang'
     '-Wno-c++11-extensions',
     '-Wno-missing-include-dirs',
     '-Wno-typedef-redefinition',
+    '-Wno-tautological-constant-out-of-range-compare',
     '-Wduplicated-branches',
     '-Wduplicated-cond',
     '-Wformat=2',
@@ -299,6 +348,7 @@ elif cc.get_id() == 'gcc' or cc.get_id() == 'clang'
     'address',
     'array-bounds',
     'empty-body',
+    'enum-int-mismatch',
     'implicit',
     'implicit-fallthrough',   # For non-gcc
     'implicit-fallthrough=5', # For GCC, only recognize the attribute and no comments
@@ -309,6 +359,7 @@ elif cc.get_id() == 'gcc' or cc.get_id() == 'clang'
     'missing-declarations',
     'missing-prototypes',
     'nonnull',
+    'override-init',
     'pointer-to-int-cast',
     'redundant-decls',
     'return-type',
@@ -317,6 +368,7 @@ elif cc.get_id() == 'gcc' or cc.get_id() == 'clang'
     'vla',
     'write-strings',
   ]
+
 
   if get_option('buildtype').startswith('debug')
     foreach warning: extra_warnings
@@ -339,25 +391,16 @@ else
   test_cflags = []
 endif
 
-common_cflags = cc.get_supported_arguments(test_cflags)
-
 # Symbol visibility
-
-if os_win32
-  visibility_define = '__declspec(dllexport) extern'
-else
-  visibility_define = '__attribute__((visibility("default"))) extern'
-endif
-
 if get_option('default_library') != 'static'
-  cdata.set('_GDK_EXTERN', visibility_define)
   if os_win32
     cdata.set('DLL_EXPORT', true)
-  endif
-  if cc.get_id() != 'msvc'
-    common_cflags += ['-fvisibility=hidden']
+  else
+    test_cflags += ['-fvisibility=hidden']
   endif
 endif
+
+common_cflags = cc.get_supported_arguments(test_cflags)
 
 common_ldflags = cc.get_supported_link_arguments([
   '-Wl,-Bsymbolic',
@@ -372,83 +415,55 @@ gtkinc = include_directories('gtk')
 testinc = include_directories('tests')
 
 # Dependencies
-glib_dep       = dependency('glib-2.0', version: glib_req,
-                            fallback : ['glib', 'libglib_dep'])
-gobject_dep    = dependency('gobject-2.0', version: glib_req,
-                            fallback : ['glib', 'libgobject_dep'])
+glib_dep       = dependency('glib-2.0', version: glib_req)
+gobject_dep    = dependency('gobject-2.0', version: glib_req)
 if os_win32
-  giowin32_dep = dependency('gio-windows-2.0', version: glib_req, required: win32_enabled,
-                            fallback : ['glib', 'libgio_dep'])
+  giowin32_dep = dependency('gio-windows-2.0', version: glib_req, required: win32_enabled)
 endif
 if os_unix
-  giounix_dep  = dependency('gio-unix-2.0', version: glib_req, required: false,
-                            fallback : ['glib', 'libgio_dep'])
+  giounix_dep  = dependency('gio-unix-2.0', version: glib_req, required: false)
 endif
-gmodule_dep    = dependency('gmodule-2.0', version: glib_req,
-                            fallback : ['glib', 'libgmodule_dep'])
+gmodule_dep    = dependency('gmodule-2.0', version: glib_req)
 cairo_dep      = dependency('cairo', version: cairo_req,
-                            fallback : ['cairo', 'libcairo_dep'],
                             default_options: ['zlib=enabled', 'tests=disabled'])
-cairogobj_dep  = dependency('cairo-gobject', version: cairo_req,
-                            fallback : ['cairo', 'libcairogobject_dep'])
-pango_dep      = dependency('pango', version: pango_req,
-                            fallback : ['pango', 'libpango_dep'])
+cairogobj_dep  = dependency('cairo-gobject', version: cairo_req)
+pango_dep      = dependency('pango', version: pango_req)
 fribidi_dep    = dependency('fribidi', version: fribidi_req,
-                            fallback : ['fribidi', 'libfribidi_dep'])
+                            default_options: ['docs=false'])
 harfbuzz_dep   = dependency('harfbuzz', version: harfbuzz_req,
-                            fallback: ['harfbuzz', 'libharfbuzz_dep'],
                             default_options: ['coretext=enabled'])
+hb_subset_dep  = dependency('harfbuzz-subset', version: harfbuzz_req)
 
 # Require PangoFT2 if on X11 or wayland
-require_pangoft2 = wayland_enabled or x11_enabled
-
-if require_pangoft2
-  pangoft_dep    = dependency('pangoft2', version: pango_req,
-                              fallback : ['pango', 'libpangoft2_dep'])
-else
-  pangoft_dep    = dependency('pangoft2', required: false)
-endif
+pangoft_dep    = dependency('pangoft2', version: pango_req,
+                            required: wayland_enabled or x11_enabled)
 
 if win32_enabled
   # for GTK_IM_CONTEXT_IME
   pangowin32_dep = dependency('pangowin32')
 endif
 
-is_msvc_like = cc.get_argument_syntax() == 'msvc'
+pangocairo_dep    = dependency('pangocairo', version: pango_req)
+pixbuf_dep        = dependency('gdk-pixbuf-2.0', version: gdk_pixbuf_req,
+                               default_options: ['png=enabled', 'jpeg=enabled', 'gif=enabled', 'builtin_loaders=all', 'man=false'])
+png_dep           = dependency('libpng', 'png')
+tiff_dep          = dependency('libtiff-4', 'tiff')
+jpeg_dep          = dependency('libjpeg', 'jpeg')
 
-pangocairo_dep = dependency('pangocairo', version: pango_req,
-                            fallback : ['pango', 'libpangocairo_dep'])
-pixbuf_dep     = dependency('gdk-pixbuf-2.0', version: gdk_pixbuf_req,
-                            fallback : ['gdk-pixbuf', 'gdkpixbuf_dep'],
-                            default_options: ['png=enabled', 'jpeg=enabled', 'builtin_loaders=png,jpeg', 'man=false'])
-png_dep        = dependency(is_msvc_like ? 'png' : 'libpng',
-                            fallback: ['libpng', 'libpng_dep'],
-                            required: true)
-tiff_dep       = dependency(is_msvc_like ? 'tiff' : 'libtiff-4',
-                            fallback: ['libtiff', 'libtiff4_dep'],
-                            required: true)
-jpeg_dep       = dependency(is_msvc_like ? 'jpeg' : 'libjpeg',
-                            fallback: ['libjpeg-turbo', 'jpeg_dep'],
-                            required: true)
-
-epoxy_dep      = dependency('epoxy', version: epoxy_req,
-                            fallback: ['libepoxy', 'libepoxy_dep'])
-harfbuzz_dep   = dependency('harfbuzz', version: '>= 2.1.0', required: false,
-                            fallback: ['harfbuzz', 'libharfbuzz_dep'],
-                            default_options: ['coretext=enabled'])
-xkbdep         = dependency('xkbcommon', version: xkbcommon_req, required: wayland_enabled)
-graphene_dep   = dependency('graphene-gobject-1.0', version: graphene_req,
-                            fallback: ['graphene', 'graphene_dep'],
-                            default_options: ['tests=false'])
-iso_codes_dep  = dependency('iso-codes', required: false)
-
-gidocgen_dep    = dependency('gi-docgen', version: '>= 2021.1',
-                             fallback: ['gi-docgen', 'dummy_dep'],
-                             required: get_option('gtk_doc') and get_option('introspection').enabled(),
-                             native: true)
-gi_dep         = dependency('gobject-introspection-1.0', version: introspection_req,
-                            required: get_option('introspection').enabled() and
-                                      get_option('build-tests'))
+epoxy_dep         = dependency('epoxy', version: epoxy_req)
+xkbdep            = dependency('xkbcommon', version: xkbcommon_req, required: wayland_enabled)
+graphene_dep      = dependency('graphene-gobject-1.0', version: graphene_req,
+                               default_options: ['tests=false', 'gobject_types=true'])
+iso_codes_dep     = dependency('iso-codes', required: false)
+gstplayer_dep     = dependency('gstreamer-player-1.0', version: gstreamer_req,
+                               required: get_option('media-gstreamer'),
+                               default_options: [
+                                 'python=disabled',
+                               ])
+gstgl_dep         = dependency('gstreamer-gl-1.0', version: gstreamer_req,
+                               required: get_option('media-gstreamer'))
+gstallocators_dep = dependency('gstreamer-allocators-1.0', version: gstreamer_req,
+                               required: get_option('media-gstreamer'))
 
 fontconfig_dep = [] # only used in x11 backend
 
@@ -514,23 +529,28 @@ if have_egl
 endif
 cdata.set('HAVE_HARFBUZZ', harfbuzz_dep.found())
 cdata.set('HAVE_PANGOFT', pangoft_dep.found())
+if win32_enabled
+  cdata.set('HAVE_PANGOWIN32', pangowin32_dep.found())
+  cdata.set('CONST_VTABLE', 1)
+endif
 
 wayland_pkgs = []
 if wayland_enabled
   wlclientdep    = dependency('wayland-client', version:  wayland_req,
-                              fallback: 'wayland',
-                              default_options: ['documentation=false'])
-  wlprotocolsdep = dependency('wayland-protocols', version: wayland_proto_req)
-  wlegldep       = dependency('wayland-egl',
-                              fallback: 'wayland')
-
-  wlproto_dir = wlprotocolsdep.get_variable('pkgdatadir')
+                              default_options: ['documentation=false', 'tests=false'])
+  wlprotocolsdep = dependency('wayland-protocols', version: wayland_proto_req,
+                              default_options: ['tests=false'])
+  wlegldep       = dependency('wayland-egl')
 
   wayland_pkgs = [
     'wayland-client @0@'.format(wayland_req),
     'xkbcommon @0@'.format(xkbcommon_req),
     'wayland-egl',
   ]
+
+  if wlprotocolsdep.version().version_compare('>=1.32')
+    cdata.set('HAVE_TOPLEVEL_STATE_SUSPENDED', 1)
+  endif
 endif
 
 x11_pkgs = []
@@ -618,12 +638,13 @@ endif
 # Check for bind_textdomain_codeset, including -lintl if GLib brings it in by
 # doing the same check as glib. We can't check that by linking to glib because
 # it might be a subproject and hence not built yet.
-if cc.has_function('ngettext')
+libintl_prefix = '#include <libintl.h>'
+if cc.has_function('ngettext', prefix: libintl_prefix)
   libintl_dep = []
   cdata.set('HAVE_BIND_TEXTDOMAIN_CODESET', 1)
 else
   libintl_dep = cc.find_library('intl', required : false)
-  if cc.has_function('bind_textdomain_codeset', dependencies: libintl_dep)
+  if cc.has_function('bind_textdomain_codeset', prefix: libintl_prefix, dependencies: libintl_dep)
     cdata.set('HAVE_BIND_TEXTDOMAIN_CODESET', 1)
   else
     # Don't use subproject('proxy-libintl').get_variable('intl_dep') because that
@@ -646,8 +667,11 @@ endif
 # Uses meson's custom vulkan dependency searching. Set the VULKAN_SDK env var
 # to use a custom path for the Vulkan SDK. Bugs that are found with it should
 # be reported upstream and fixed.
-vulkan_dep = dependency('vulkan', required: get_option('vulkan'))
-if vulkan_dep.found()
+vulkan_dep = dependency('vulkan',
+                        version: vulkan_req,
+                        required: vulkan_enabled)
+glslc = find_program('glslc', required: vulkan_enabled)
+if vulkan_dep.found() and glslc.found()
   have_vulkan = true
   vulkan_pkg_found = vulkan_dep.type_name() == 'pkgconfig'
 else
@@ -655,17 +679,30 @@ else
   vulkan_pkg_found = false
 endif
 
+libdrm_dep = dependency('libdrm', required: os_linux)
+# We only care about drm_fourcc.h for all the fourccs,
+# but not about linking to libdrm
+libdrm_dep = libdrm_dep.partial_dependency(includes: true, compile_args: true)
+cdata.set('HAVE_DRM_FOURCC_H', libdrm_dep.found())
+
+if not libdrm_dep.found()
+  have_drm_fourcc = cc.has_header('drm/drm_fourcc.h', required: os_android)
+  cdata.set('HAVE_DRM_DRM_FOURCC_H', have_drm_fourcc)
+endif
+
+cdata.set('HAVE_DMABUF', cc.has_header('linux/dma-buf.h'))
+
 cloudproviders_dep = dependency('cloudproviders',
   required: get_option('cloudproviders'),
   version: cloudproviders_req,
-  fallback: [
-    'libcloudproviders',
-    'libcloudproviders_dep',
-  ],
   default_options: [
     'vapigen=false',
   ])
 cdata.set('HAVE_CLOUDPROVIDERS', cloudproviders_dep.found())
+
+accesskit_dep = dependency('accesskit-c-0.15', required: get_option('accesskit').enabled())
+
+cdata.set('HAVE_ACCESSKIT', accesskit_dep.found())
 
 # libsysprof-capture support
 if not get_option('sysprof').disabled()
@@ -681,27 +718,11 @@ if not get_option('sysprof').disabled()
       'sysprofd=none',
       'help=false',
     ],
-    fallback: ['sysprof', 'libsysprof_capture_dep'],
   )
   cdata.set('HAVE_SYSPROF', libsysprof_capture_dep.found())
-  libsysprof_dep = dependency('sysprof-4',
-    required: false,
-    default_options: [
-      'agent=false',
-      'examples=false',
-      'gtk=false',
-      'tests=false',
-      'tools=false',
-      'libsysprof=true',
-      'sysprofd=none',
-      'help=false',
-    ],
-    fallback: ['sysprof', 'libsysprof_dep'],
-  )
   profiler_enabled = true
 else
   libsysprof_capture_dep = disabler()
-  libsysprof_dep = disabler()
   profiler_enabled = false
 endif
 
@@ -776,19 +797,88 @@ int main () {
   endif
 endif
 
+if os_unix
+  cpdb_dep = dependency('cpdb-frontend', version : '>=2.0', required: get_option('print-cpdb'))
+  cups_dep = dependency('cups', version : '>=2.0', required: get_option('print-cups'))
+endif
+
+# Introspection
+gir = find_program('g-ir-scanner', required : get_option('introspection'))
+
+if not gir.found() and get_option('introspection').enabled()
+  error('Introspection enabled, but g-ir-scanner not found.')
+endif
+
+build_gir = gir.found() and (get_option('introspection').enabled() or
+                             (get_option('introspection').allowed() and get_option('documentation')))
+
+# Resource building
+glib_compile_resources = find_program('glib-compile-resources')
+
+objcopy_supports_add_symbol = false
+objcopy_supports_section_alignment = false
+objcopy = find_program('objcopy', required : false)
+if objcopy.found()
+  objcopy_supports_add_symbol = run_command(objcopy, '--help', check: false).stdout().contains('--add-symbol')
+  objcopy_supports_section_alignment = run_command(objcopy, '--help', check: false).stdout().contains('--set-section-alignment')
+endif
+
+ld_is_bfd = false
+ld = find_program('ld', required : false)
+if ld.found()
+  ld_is_bfd = run_command(ld, '--version', check: false).stdout().startswith('GNU ld')
+endif
+
+if not meson.is_cross_build() and build_machine.cpu_family() == 'x86_64' and build_machine.system() == 'linux' and objcopy.found() and objcopy_supports_add_symbol and objcopy_supports_section_alignment and ld.found() and ld_is_bfd
+  can_use_objcopy_for_resources = true
+else
+  can_use_objcopy_for_resources = false
+endif
+
 project_build_root = meson.current_build_dir()
 
+gen_visibility_macros = find_program('build-aux/meson/gen-visibility-macros.py')
+
+gen_profile_conf = find_program('build-aux/meson/gen-profile-conf.py')
+
+profile = get_option('profile')
+if profile == 'auto'
+  if gtk_minor_version.is_even()
+    profile = 'default'
+  else
+    profile = 'devel'
+  endif
+endif
+
+profile_conf_h = declare_dependency(
+  sources: custom_target('profile-conf',
+    command: [gen_profile_conf, meson.project_source_root(), profile],
+    capture: true,
+    output: 'profile_conf.h',
+    build_by_default: true,
+    build_always_stale: true,
+  )
+)
+
+subdir('gdk/version')
 subdir('gtk/css')
 subdir('gdk')
 subdir('gsk')
 subdir('gtk')
 subdir('modules')
-if get_option('demos')
+subdir('tools')
+subdir('po')
+subdir('docs/reference')
+if os_android
+  subdir('gdk/android/glue')
+endif
+if get_option('build-demos')
   subdir('demos')
 endif
-subdir('tools')
 if get_option('build-tests')
   subdir('tests')
+endif
+if get_option('build-testsuite')
   subdir('testsuite')
 endif
 if get_option('build-examples')
@@ -821,28 +911,15 @@ endif
 gsk_packages = [ 'graphene-gobject-1.0 @0@'.format(graphene_req) ]
 gtk_packages = [ 'gio-2.0 @0@'.format(glib_req) ]
 
-gio_pkgname = os_unix ? 'gio-unix-2.0' : 'gio-2.0'
-gdk_private_packages = [
-  '@0@ @1@'.format(gio_pkgname, glib_req),
-  'epoxy @0@'.format(epoxy_req),
-] + x11_pkgs + wayland_pkgs + cairo_backends
-gsk_private_packages = [] # all already in gdk_private_packages
-pangoft2_pkgs = (wayland_enabled or x11_enabled) ? ['pangoft2'] : []
-gtk_private_packages = pangoft2_pkgs
-
-pkgs = []
-pkg_targets = []
-display_backends = []
-foreach backend: [ 'broadway', 'macos', 'wayland', 'win32', 'x11', ]
+enabled_backends = []
+foreach backend: [ 'android', 'broadway', 'macos', 'wayland', 'win32', 'x11', ]
   if get_variable('@0@_enabled'.format(backend))
-    pkgs += ['gtk4-@0@'.format(backend)]
-    pkg_targets += backend
-    display_backends += [ backend ]
+    enabled_backends += backend
   endif
 endforeach
 
 common_pc_variables = [
-  'targets=@0@'.format(' '.join(pkg_targets)),
+  'targets=@0@'.format(' '.join(enabled_backends)),
   'gtk_binary_version=@0@'.format(gtk_binary_version),
   'gtk_host=@0@-@1@'.format(host_machine.cpu_family(), host_machine.system()), # FIXME
 ]
@@ -857,13 +934,26 @@ pkg_config.generate(libgtk,
 )
 meson.override_dependency('gtk4', libgtk_dep)
 
-foreach pkg: pkgs
+foreach backend: enabled_backends
+  pkg = 'gtk4-@0@'.format(backend)
   pkg_config.generate(
     filebase: pkg,
     unescaped_variables: common_pc_variables,
     name: 'GTK',
     description: 'GTK Graphical UI Library',
-    requires: 'gtk4',
+    requires: ['gtk4', get_variable('@0@_public_deps'.format(backend), [])],
+  )
+  meson.override_dependency(pkg, libgtk_dep)
+endforeach
+
+foreach a11y_backend: gtk_a11y_backends
+  pkg = 'gtk4-@0@'.format(a11y_backend)
+  pkg_config.generate(
+    filebase: pkg,
+    unescaped_variables: common_pc_variables,
+    name: 'GTK',
+    description: gtk_a11y_backend_info[a11y_backend]['description'],
+    requires: ['gtk4', get_variable('@0@_public_deps'.format(a11y_backend), [])],
   )
   meson.override_dependency(pkg, libgtk_dep)
 endforeach
@@ -880,22 +970,23 @@ if os_unix
   meson.override_dependency('gtk4-unix-print', libgtk_dep)
 endif
 
-subdir('po')
 
-subdir('docs/reference')
+devenv = environment()
+devenv.set('GTK_PATH', meson.current_build_dir() / 'modules')
+meson.add_devenv(devenv)
 
 if not meson.is_cross_build()
   gnome.post_install(
     glib_compile_schemas: true,
     gio_querymodules: gio_module_dirs,
-    gtk_update_icon_cache: get_option('demos'),
+    gtk_update_icon_cache: get_option('build-demos'),
   )
 else
   message('Not executing post-install steps automatically when cross compiling')
 endif
 
 if not meson.is_subproject()
-    meson.add_dist_script('build-aux/meson/dist-data.py')
+  meson.add_dist_script('build-aux/meson/dist-data.py')
 endif
 
 if host_machine.system() != 'windows'
@@ -908,32 +999,31 @@ endif
 
 #### Summary ####
 
-summary('Display backends', display_backends)
-summary('Print backends', print_backends)
-summary('Media backends', media_backends)
+summary('Display backends', enabled_backends, section: 'Components')
+summary('Print backends', print_backends, section: 'Components')
+summary('Media backends', media_backends, section: 'Components')
 
 summary('Vulkan support', vulkan_dep.found(), section: 'Features')
 summary('Cloud support', cloudproviders_dep.found(), section: 'Features')
 summary('Sysprof support', libsysprof_capture_dep.found(), section: 'Features')
 summary('Colord support', colord_dep.found(), section: 'Features')
 summary('Tracker support', tracker3_dep.found(), section: 'Features')
+summary('AccessKit support', accesskit_dep.found(), section: 'Features')
 
 summary('Compiler', cc.get_id(), section: 'Toolchain')
 summary('Linker', cc.get_linker_id(), section: 'Toolchain')
 
-# Build
 summary('Debugging', get_option('debug'), section: 'Build')
 summary('Optimization', get_option('optimization'), section: 'Build')
 summary('Introspection', build_gir, section: 'Build')
-summary('Documentation', get_option('gtk_doc'), section: 'Build')
+summary('Documentation', get_option('documentation'), section: 'Build')
 summary('Man pages', get_option('man-pages'), section: 'Build')
+summary('Testsuite', get_option('build-testsuite'), section: 'Build')
 summary('Tests', get_option('build-tests'), section: 'Build')
-summary('Install tests', get_option('install-tests'), section: 'Build')
-summary('Demos', get_option('demos'), section: 'Build')
+summary('Demos', get_option('build-demos'), section: 'Build')
 summary('Examples', get_option('build-examples'), section: 'Build')
 
-# Directories
-summary('prefix', gtk_prefix, section: 'Directories')
-summary('includedir', gtk_includedir, section: 'Directories')
-summary('libdir', gtk_libdir, section: 'Directories')
-summary('datadir', gtk_datadir, section: 'Directories')
+summary('Prefix', gtk_prefix, section: 'Directories')
+summary('Includedir', gtk_includedir, section: 'Directories')
+summary('Libdir', gtk_libdir, section: 'Directories')
+summary('Datadir', gtk_datadir, section: 'Directories')

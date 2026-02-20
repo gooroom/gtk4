@@ -15,12 +15,10 @@
  * License along with this library. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef _GTK_INSPECTOR_RENDER_RECORDING_H_
-#define _GTK_INSPECTOR_RENDER_RECORDING_H_
+#pragma once
 
 #include <gdk/gdk.h>
 #include <gsk/gsk.h>
-#include "gsk/gskprofilerprivate.h"
 
 #include "inspector/recording.h"
 
@@ -43,7 +41,6 @@ typedef struct _GtkInspectorRenderRecording
   GdkRectangle area;
   cairo_region_t *clip_region;
   GskRenderNode *node;
-  char *profiler_info;
 } GtkInspectorRenderRecording;
 
 typedef struct _GtkInspectorRenderRecordingClass
@@ -55,7 +52,6 @@ GType           gtk_inspector_render_recording_get_type      (void);
 
 GtkInspectorRecording *
                 gtk_inspector_render_recording_new           (gint64                             timestamp,
-                                                              GskProfiler                       *profiler,
                                                               const GdkRectangle                *area,
                                                               const cairo_region_t              *clip_region,
                                                               GskRenderNode                     *node);
@@ -65,12 +61,8 @@ const cairo_region_t *
                 gtk_inspector_render_recording_get_clip_region (GtkInspectorRenderRecording     *recording);
 const cairo_rectangle_int_t *
                 gtk_inspector_render_recording_get_area      (GtkInspectorRenderRecording       *recording);
-const char *    gtk_inspector_render_recording_get_profiler_info
-                                                             (GtkInspectorRenderRecording       *recording);
-
 
 G_END_DECLS
 
-#endif // _GTK_INSPECTOR_RENDER_RECORDING_H_
 
 // vim: set et sw=2 ts=2:

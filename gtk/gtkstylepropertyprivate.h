@@ -15,13 +15,11 @@
  * License along with this library. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef __GTK_STYLEPROPERTY_PRIVATE_H__
-#define __GTK_STYLEPROPERTY_PRIVATE_H__
+#pragma once
 
 #include <gtk/css/gtkcss.h>
 #include "gtk/css/gtkcsstokenizerprivate.h"
 #include "gtk/css/gtkcssparserprivate.h"
-#include "gtkstylecontextprivate.h"
 #include "gtkcssvalueprivate.h"
 
 G_BEGIN_DECLS
@@ -69,4 +67,3 @@ GtkCssValue *            _gtk_style_property_parse_value   (GtkStyleProperty *  
 
 G_END_DECLS
 
-#endif /* __GTK_CSS_STYLEPROPERTY_PRIVATE_H__ */
