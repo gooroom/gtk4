@@ -1,3 +1,9 @@
+gtk4 (4.18.6+ds-2+grm5~alpha1) trixie; urgency=medium
+
+  * local package: Rebased on gooroom-5.0
+
+ -- Gooroom Autobuilder <jkwoo@gooroom.kr>  Fri, 20 Feb 2026 13:55:56 +0900
+
 gtk4 (4.18.6+ds-2) unstable; urgency=medium
 
   * Add packaging changes to previous changelog entry that were

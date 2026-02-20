@@ -2,3 +2,7 @@
 dh-exec-subst-unknown-variable env:DOC_PKG *
 # Not needed in compat level 13
 override_dh_auto_test-does-not-check-DEB_BUILD_OPTIONS [debian/rules:*]
+# Gooroom NMU overrides
+gtk4 source: no-nmu-in-changelog
+gtk4 source: source-nmu-has-incorrect-version-number *
+gtk4 source: latest-debian-changelog-entry-without-new-date

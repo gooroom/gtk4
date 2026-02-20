@@ -1,0 +1,50 @@
+Index: gtk+4.0.git/gdk/x11/gdkdrag-x11.c
+===================================================================
+--- gtk+4.0.git.orig/gdk/x11/gdkdrag-x11.c
++++ gtk+4.0.git/gdk/x11/gdkdrag-x11.c
+@@ -1964,7 +1964,7 @@ gdk_x11_drag_set_cursor (GdkDrag   *drag
+       gdk_device_grab (gdk_seat_get_pointer (x11_drag->grab_seat),
+                        x11_drag->ipc_surface,
+                        FALSE,
+-                       GDK_POINTER_MOTION_MASK | GDK_BUTTON_RELEASE_MASK,
++                       GDK_POINTER_MOTION_MASK | GDK_BUTTON_RELEASE_MASK | GDK_TOUCH_MASK,
+                        cursor, GDK_CURRENT_TIME);
+       G_GNUC_END_IGNORE_DEPRECATIONS;
+     }
+@@ -2088,6 +2088,23 @@ gdk_dnd_handle_motion_event (GdkDrag  *d
+ }
+ 
+ static gboolean
++gdk_dnd_handle_touch_end_event (GdkDrag  *drag,
++                                GdkEvent *event)
++{
++  GdkX11Drag *x11_drag = GDK_X11_DRAG (drag);
++
++  if ((gdk_drag_get_selected_action (drag) != 0) &&
++      (x11_drag->proxy_xid != None))
++    {
++      g_signal_emit_by_name (drag, "drop-performed");
++    }
++  else
++    gdk_drag_cancel (drag, GDK_DRAG_CANCEL_NO_TARGET);
++
++  return TRUE;
++}
++
++static gboolean
+ gdk_dnd_handle_grab_broken_event (GdkDrag  *drag,
+                                   GdkEvent *event)
+ {
+@@ -2148,8 +2165,12 @@ gdk_x11_drag_handle_event (GdkDrag
+   switch ((guint) event->event_type)
+     {
+     case GDK_MOTION_NOTIFY:
++    case GDK_TOUCH_UPDATE:
+       return gdk_dnd_handle_motion_event (drag, event);
+ 
++    case GDK_TOUCH_END:
++      return gdk_dnd_handle_touch_end_event (drag, event);
++
+     case GDK_BUTTON_RELEASE:
+       return gdk_dnd_handle_button_event (drag, event);
+ 
